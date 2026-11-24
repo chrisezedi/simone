@@ -1,0 +1,129 @@
+"""Tests for the brief document models (schema v1)."""
+
+from datetime import UTC, date, datetime
+
+import pytest
+from pydantic import ValidationError
+
+from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
+
+
+def make_claim(n: int) -> Claim:
+    return Claim(
+        id=f"C{n}",
+        text=f"claim {n}",
+        quotes=[Quote(source_id="S1", text="a quote that is long enough to count")],
+        source_ids=["S1"],
+        support="single_source",
+        disputed=False,
+        hook_potential=False,
+    )
+
+
+def make_key_point(n: int) -> KeyPoint:
+    return KeyPoint(id=f"K{n}", text=f"point {n}", claim_ids=["C1"])
+
+
+def make_brief(claims: int = 8, key_points: int = 5) -> Brief:
+    return Brief(
+        topic="why we procrastinate",
+        topic_type="evergreen",
+        researched_at=datetime(2026, 11, 24, 12, 0, tzinfo=UTC),
+        summary=Cited(text="summary", claim_ids=["C1"]),
+        angle=Cited(text="angle", claim_ids=["C2"]),
+        claims=[make_claim(n) for n in range(1, claims + 1)],
+        key_points=[make_key_point(n) for n in range(1, key_points + 1)],
+        caveats=[Cited(text="caveat", claim_ids=["C3"])],
+        sources=[
+            Source(
+                id="S1",
+                title="A source",
+                url="https://example.com/a",
+                publisher="example.com",
+                author=None,
+                published_date=None,
+            )
+        ],
+    )
+
+
+def test_brief_round_trips_json() -> None:
+    brief = make_brief()
+
+    restored = Brief.model_validate_json(brief.model_dump_json())
+
+    assert restored == brief
+
+
+def test_brief_round_trips_through_json_mode_dict() -> None:
+    brief = make_brief()
+    brief.sources[0].published_date = date(2025, 1, 2)
+    brief.sources[0].author = "A. Writer"
+
+    restored = Brief.model_validate(brief.model_dump(mode="json"))
+
+    assert restored == brief
+    assert restored.sources[0].published_date == date(2025, 1, 2)
+
+
+@pytest.mark.parametrize("count", [7, 16])
+def test_rejects_claim_counts_outside_8_to_15(count: int) -> None:
+    with pytest.raises(ValidationError):
+        make_brief(claims=count)
+
+
+@pytest.mark.parametrize("count", [8, 15])
+def test_accepts_claim_count_bounds(count: int) -> None:
+    assert len(make_brief(claims=count).claims) == count
+
+
+@pytest.mark.parametrize("count", [4, 9])
+def test_rejects_key_point_counts_outside_5_to_8(count: int) -> None:
+    with pytest.raises(ValidationError):
+        make_brief(key_points=count)
+
+
+@pytest.mark.parametrize("count", [5, 8])
+def test_accepts_key_point_count_bounds(count: int) -> None:
+    assert len(make_brief(key_points=count).key_points) == count
+
+
+def test_cited_requires_a_claim_id() -> None:
+    with pytest.raises(ValidationError):
+        Cited(text="x", claim_ids=[])
+
+
+def test_key_point_requires_a_claim_id() -> None:
+    with pytest.raises(ValidationError):
+        KeyPoint(id="K1", text="x", claim_ids=[])
+
+
+def test_claim_requires_quotes_and_source_ids() -> None:
+    quote = Quote(source_id="S1", text="q")
+    with pytest.raises(ValidationError):
+        Claim(
+            id="C1", text="x", quotes=[], source_ids=["S1"],
+            support="single_source", disputed=False, hook_potential=False,
+        )  # fmt: skip
+    with pytest.raises(ValidationError):
+        Claim(
+            id="C1", text="x", quotes=[quote], source_ids=[],
+            support="single_source", disputed=False, hook_potential=False,
+        )  # fmt: skip
+
+
+def test_brief_requires_at_least_one_source() -> None:
+    data = make_brief().model_dump(mode="json")
+    data["sources"] = []
+    with pytest.raises(ValidationError):
+        Brief.model_validate(data)
+
+
+def test_author_and_published_date_are_nullable() -> None:
+    source = Source(
+        id="S1", title="t", url="https://e.com", publisher="e.com",
+        author=None, published_date=None,
+    )  # fmt: skip
+
+    assert source.author is None
+    assert source.published_date is None
