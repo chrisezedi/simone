@@ -62,9 +62,13 @@ def new_brief_id() -> str:
         return "b_" + _encode_base32((_last_ms << _RANDOM_BITS) | _last_random, 26)
 
 
+ReasoningEffort = Literal["none", "low", "medium", "high"]
+
+
 class StepPin(BaseModel):
     model: str
     provider: str
+    reasoning_effort: ReasoningEffort = "low"
 
 
 class Pins(BaseModel):

@@ -1,5 +1,6 @@
 """Shared fixtures. Database fixtures only ever touch the ``simone_test`` database."""
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,6 +30,16 @@ def reset_schema(engine: sa.Engine) -> None:
     with engine.begin() as connection:
         connection.execute(sa.text("DROP SCHEMA IF EXISTS public CASCADE"))
         connection.execute(sa.text("CREATE SCHEMA public"))
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Tests marked ``live`` hit real services; they run only with SIMONE_LIVE=1."""
+    if os.environ.get("SIMONE_LIVE") == "1":
+        return
+    skip_live = pytest.mark.skip(reason="live test: set SIMONE_LIVE=1 to run")
+    for item in items:
+        if "live" in item.keywords:
+            item.add_marker(skip_live)
 
 
 @pytest.fixture(scope="session")
