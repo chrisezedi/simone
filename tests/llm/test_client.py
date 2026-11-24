@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 import httpx2
 import pytest
+from langfuse import Langfuse
 from pydantic import BaseModel, Field
 
 from simone.config import PINS, Settings
@@ -402,3 +403,8 @@ def test_error_detail_format() -> None:
 def test_error_detail_without_status() -> None:
     err = LLMCallError("plan", "timeout", "slow")
     assert err.error_detail() == "openrouter:plan: timeout (no status)"
+
+
+def test_exposes_the_langfuse_client_it_configured() -> None:
+    client, _ = build()
+    assert isinstance(client.langfuse, Langfuse)

@@ -1,6 +1,8 @@
 """Stage 3, Extract: one LLM call per source, turning page text into candidate claims."""
 
 import logging
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -10,6 +12,7 @@ from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.prompts import load_prompt
 from simone.pipeline.search_stage import SourceDoc
 from simone.pipeline.untrusted import source_block
+from simone.tracing import NoopSpan, Span
 
 logger = logging.getLogger(__name__)
 
@@ -107,19 +110,30 @@ def extract(source: SourceDoc, topic: str, llm: StructuredLLM) -> list[ClaimCand
     return [ClaimCandidate(source.id, c.text, c.quote, c.hedged) for c in output.claims]
 
 
-def extract_all(sources: list[SourceDoc], topic: str, llm: StructuredLLM) -> ExtractStageResult:
+def extract_all(
+    sources: list[SourceDoc],
+    topic: str,
+    llm: StructuredLLM,
+    *,
+    observe: Callable[[SourceDoc], AbstractContextManager[Span]] | None = None,
+) -> ExtractStageResult:
+    """``observe`` opens a tracing observation around each source's extract call."""
     claims: list[IdentifiedCandidate] = []
     dropped: list[DroppedSource] = []
     first_error: LLMCallError | None = None
     for source in sources:
-        try:
-            candidates = extract(source, topic, llm)
-        except LLMCallError as error:
-            logger.warning("extract failed for %s: %s", source.id, error.error_detail())
-            dropped.append(DroppedSource(source.id, error.error_detail()))
-            if first_error is None:
-                first_error = error
-            continue
+        with observe(source) if observe is not None else nullcontext(NoopSpan()) as span:
+            try:
+                candidates = extract(source, topic, llm)
+            except LLMCallError as error:
+                logger.warning("extract failed for %s: %s", source.id, error.error_detail())
+                dropped.append(DroppedSource(source.id, error.error_detail()))
+                span.set_output({"claims": 0, "error": error.error_detail()})
+                span.mark_error(error.error_detail())
+                if first_error is None:
+                    first_error = error
+                continue
+            span.set_output({"claims": len(candidates)})
         for candidate in candidates:
             claims.append(
                 IdentifiedCandidate(

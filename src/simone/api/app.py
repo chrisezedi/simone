@@ -41,6 +41,7 @@ from simone.db.connection import SessionFactory, make_engine, session_factory
 from simone.llm.client import LLMClient
 from simone.pipeline.run import PipelineDeps, PipelineRunner, make_runner
 from simone.search.exa_search import ExaSearch
+from simone.tracing import LangfuseTracer
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +177,7 @@ class BuiltRunner:
 
 
 def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltRunner:
-    """The real pipeline: LLMClient (Langfuse tracing on) + ExaSearch. Makes no network calls."""
+    """The real pipeline: LLMClient, a LangfuseTracer on its client, ExaSearch. No network calls."""
     llm = LLMClient(settings, PINS, tracing_enabled=True)
     search = ExaSearch(settings.exa_api_key, PINS)
     deps = PipelineDeps(
@@ -185,6 +186,7 @@ def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltR
         sessions=factory,
         clock=lambda: datetime.now(UTC),
         pins=PINS,
+        tracer=LangfuseTracer(llm.langfuse),  # the client LLMClient configured, not a second one
     )
     return BuiltRunner(run=make_runner(deps), flush=llm.flush)
 

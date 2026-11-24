@@ -231,6 +231,11 @@ class LLMClient:
             http_client=http_client,
         )
 
+    @property
+    def langfuse(self) -> Langfuse:
+        """The Langfuse client the OpenAI wrapper reports to; the tracer must reuse it."""
+        return self._langfuse
+
     def flush(self) -> None:
         """Send queued Langfuse data (call before the process exits)."""
         self._langfuse.flush()

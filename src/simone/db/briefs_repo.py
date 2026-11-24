@@ -161,6 +161,19 @@ def set_topic_type(session: Session, brief_id: str, topic_type: TopicType) -> bo
     return updated is not None
 
 
+def set_langfuse_trace_id(session: Session, brief_id: str, trace_id: str) -> bool:
+    """Record the run's Langfuse trace id; ``False`` when the brief is not running."""
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
+        .values(langfuse_trace_id=trace_id, updated_at=sa.func.now())
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        updated: str | None = session.execute(stmt).scalar_one_or_none()
+    return updated is not None
+
+
 def finish_brief(
     session: Session,
     brief_id: str,

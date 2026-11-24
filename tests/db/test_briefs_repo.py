@@ -24,6 +24,7 @@ from simone.db.briefs_repo import (
     insert_verdicts,
     list_briefs,
     new_brief_id,
+    set_langfuse_trace_id,
     set_topic_type,
 )
 from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
@@ -154,6 +155,37 @@ class TestSetTopicType:
 
     def test_unknown_id_returns_false(self, session: Session) -> None:
         assert set_topic_type(session, "b_missing", "current") is False
+
+
+class TestSetLangfuseTraceId:
+    def stored(self, session: Session, brief_id: str) -> str | None:
+        value: str | None = session.execute(
+            sa.text("SELECT langfuse_trace_id FROM briefs WHERE id = :id"), {"id": brief_id}
+        ).scalar_one()
+        return value
+
+    def test_sets_on_running_brief(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        before = updated_at(session, brief_id)
+
+        assert set_langfuse_trace_id(session, brief_id, "a" * 32) is True
+
+        assert self.stored(session, brief_id) == "a" * 32
+        assert updated_at(session, brief_id) > before
+
+    def test_guarded_on_non_running(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        finish_brief(
+            session, brief_id, status="error", passed=None, brief=None,
+            error_detail="boom", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+
+        assert set_langfuse_trace_id(session, brief_id, "a" * 32) is False
+
+        assert self.stored(session, brief_id) is None
+
+    def test_unknown_id_returns_false(self, session: Session) -> None:
+        assert set_langfuse_trace_id(session, "b_missing", "a" * 32) is False
 
 
 class TestFinishBrief:
