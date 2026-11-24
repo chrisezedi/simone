@@ -19,6 +19,8 @@ from simone.search.exa_search import SearchError, SearchHit, SearchResponse
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
 TOPIC = "why we procrastinate"
+QUOTE = "one two three four five six seven eight"
+BODY = f"Intro. {QUOTE}. Outro."
 QUERIES = ["q basics", "q surprise", "q counter", "q recent"]
 
 
@@ -29,6 +31,7 @@ class FakeLLM:
     extract_errors: dict[str, Exception] = field(default_factory=dict)
     users: list[str] = field(default_factory=list)
     extract_users: list[str] = field(default_factory=list)
+    claims_per_source: int = 8
 
     def structured[T: BaseModel](
         self, step: StepName, *, system: str, user: str, schema: type[T]
@@ -54,12 +57,11 @@ class FakeLLM:
         for source_id, error in self.extract_errors.items():
             if f'<source id="{source_id}"' in user:
                 raise error
-        quote = "one two three four five six seven eight"
-        claim = {"text": "A fact.", "quote": quote, "hedged": False}
-        return schema.model_validate({"claims": [claim]})
+        claim = {"text": "A fact.", "quote": QUOTE, "hedged": False}
+        return schema.model_validate({"claims": [claim] * self.claims_per_source})
 
 
-def hit(url: str, rank: int, text: str | None = "body") -> SearchHit:
+def hit(url: str, rank: int, text: str | None = BODY) -> SearchHit:
     return SearchHit(
         url=url, title=f"T {url}", author=None, published_date=None, text=text, rank=rank
     )
@@ -101,14 +103,14 @@ def deps_for(factory: SessionFactory, llm: FakeLLM, search: FakeSearch) -> Pipel
     return PipelineDeps(llm=llm, search=search, sessions=factory, clock=lambda: NOW, pins=PINS)
 
 
-def test_happy_path_ends_incomplete_after_extract(factory: SessionFactory) -> None:
+def test_happy_path_ends_incomplete_after_verify(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     llm = FakeLLM(topic_type="current")
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
     assert record.status == "error"
-    assert record.error_detail == "pipeline incomplete: after extract"
+    assert record.error_detail == "pipeline incomplete: after verify"
     assert record.topic_type == "current"
     assert record.pins == PINS
     assert search.asked == QUERIES
@@ -183,7 +185,7 @@ def test_make_runner_binds_deps(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     runner = make_runner(deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])))
     runner(brief_id, TOPIC)
-    assert load(factory, brief_id).error_detail == "pipeline incomplete: after extract"
+    assert load(factory, brief_id).error_detail == "pipeline incomplete: after verify"
 
 
 def test_failing_source_does_not_fail_the_run(factory: SessionFactory) -> None:
@@ -192,7 +194,7 @@ def test_failing_source_does_not_fail_the_run(factory: SessionFactory) -> None:
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
-    assert record.error_detail == "pipeline incomplete: after extract"
+    assert record.error_detail == "pipeline incomplete: after verify"
     assert len(llm.extract_users) == 2
 
 
@@ -208,3 +210,24 @@ def test_all_sources_failing_extract_is_an_error(factory: SessionFactory) -> Non
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
     assert (record.status, record.error_detail) == ("error", "openrouter:extract: credits (402)")
+
+
+def test_fewer_than_eight_verified_claims_is_insufficient(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM(claims_per_source=7)
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, FakeSearch([hit("https://a.com/1", 1)])))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("insufficient", "7 verified claims (needs 8)")
+
+
+def test_unverifiable_quotes_are_dropped_and_logged(
+    factory: SessionFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    brief_id = new_brief(factory)
+    search = FakeSearch([hit("https://a.com/1", 1, text="A page that never says the quote.")])
+    with caplog.at_level(logging.INFO):
+        run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("insufficient", "0 verified claims (needs 8)")
+    assert "C1" in caplog.text
+    assert "not_found" in caplog.text

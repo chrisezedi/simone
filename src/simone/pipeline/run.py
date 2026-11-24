@@ -1,4 +1,4 @@
-"""Pipeline entry points: Plan -> Search -> Extract, then an ``error`` until later stages land."""
+"""Pipeline entry points: Plan -> Search -> Extract -> Verify, then an ``error`` for now."""
 
 import logging
 from collections.abc import Callable
@@ -13,10 +13,13 @@ from simone.llm.errors import LLMCallError
 from simone.pipeline.extract import AllSourcesFailedError, extract_all
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.plan import plan
+from simone.pipeline.quotes import verify_all
 from simone.pipeline.search_stage import SearchProvider, run_search
 from simone.search.exa_search import SearchError
 
 logger = logging.getLogger(__name__)
+
+MIN_VERIFIED_CLAIMS = 8
 
 # (brief_id, topic) -> None. Implementations never raise.
 PipelineRunner = Callable[[str, str], None]
@@ -82,9 +85,27 @@ def _run_stages(brief_id: str, topic: str, deps: PipelineDeps) -> None:
     if not found.sources:
         _finish(deps, brief_id, "insufficient", "no usable sources")
         return
-    extract_all(found.sources, topic, deps.llm)
-    # Temporary until the verify/synthesize stages land.
-    _finish(deps, brief_id, "error", "pipeline incomplete: after extract")
+    extracted = extract_all(found.sources, topic, deps.llm)
+    verified = verify_all(extracted.claims, found.sources)
+    for drop in verified.dropped:
+        logger.info(
+            "run %s dropped %s (%s, %s): %r",
+            brief_id,
+            drop.id,
+            drop.source_id,
+            drop.reason,
+            drop.quote,
+        )
+    if len(verified.claims) < MIN_VERIFIED_CLAIMS:
+        _finish(
+            deps,
+            brief_id,
+            "insufficient",
+            f"{len(verified.claims)} verified claims (needs {MIN_VERIFIED_CLAIMS})",
+        )
+        return
+    # Temporary until the synthesize stage lands.
+    _finish(deps, brief_id, "error", "pipeline incomplete: after verify")
 
 
 def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:
