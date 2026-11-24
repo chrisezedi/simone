@@ -3,7 +3,7 @@
 from collections import Counter
 from dataclasses import dataclass
 
-from simone.pipeline.extract import IdentifiedCandidate
+from simone.pipeline.cross_check import MergedClaim
 from simone.pipeline.quotes import normalise, verify_quote
 from simone.pipeline.schemas import Brief, Claim, Quote
 from simone.pipeline.search_stage import SourceDoc
@@ -76,6 +76,9 @@ def _uncited_sources(brief: Brief) -> list[str]:
 
 def _quote_matches(claim: Claim) -> list[str]:
     problems: list[str] = []
+    duplicated = _duplicates(claim.source_ids)
+    if duplicated:
+        problems.append(f"{claim.id} lists source {', '.join(duplicated)} more than once")
     if len(claim.quotes) != len(claim.source_ids):
         problems.append(
             f"{claim.id} has {len(claim.quotes)} quotes for {len(claim.source_ids)} source ids"
@@ -95,20 +98,31 @@ def _contains_verbatim(claim_text: str, verified_text: str) -> bool:
     return needle in haystack or needle[:1].upper() + needle[1:] in haystack
 
 
-def _matches_verified(claim: Claim, candidate: IdentifiedCandidate | None) -> list[str]:
-    if candidate is None:
-        return [f"{claim.id} is not a verified claim"]
+def _matches_cross_checked(claim: Claim, merged: MergedClaim | None) -> list[str]:
+    if merged is None:
+        return [f"{claim.id} is not a cross-checked claim"]
     problems: list[str] = []
     if claim.disputed:
-        if not _contains_verbatim(claim.text, candidate.text):
-            problems.append(f"{claim.id} text does not contain the verified claim")
-    elif claim.text != candidate.text:
-        problems.append(f"{claim.id} text differs from the verified claim")
-    if claim.source_ids != [candidate.source_id]:
-        problems.append(f"{claim.id} source_ids differ from the verified claim")
-    if claim.quotes != [Quote(source_id=candidate.source_id, text=candidate.quote)]:
-        problems.append(f"{claim.id} quotes differ from the verified claim")
+        if not _contains_verbatim(claim.text, merged.text):
+            problems.append(f"{claim.id} text does not contain the cross-checked claim")
+    elif claim.text != merged.text:
+        problems.append(f"{claim.id} text differs from the cross-checked claim")
+    if claim.disputed != merged.disputed:
+        problems.append(f"{claim.id} disputed differs from the cross-checked claim")
+    if claim.source_ids != merged.source_ids:
+        problems.append(f"{claim.id} source_ids differ from the cross-checked claim")
+    if claim.quotes != merged.quotes:
+        problems.append(f"{claim.id} quotes differ from the cross-checked claim")
     return problems
+
+
+def _support_problems(claim: Claim, origin_of: dict[str, str]) -> list[str]:
+    """``corroborated`` holds exactly when the sources span 2 or more distinct origins."""
+    origins = {origin_of.get(sid, sid) for sid in claim.source_ids}
+    expected = "corroborated" if len(origins) >= 2 else "single_source"
+    if claim.support == expected:
+        return []
+    return [f"{claim.id} is {claim.support} but its sources span {len(origins)} origin(s)"]
 
 
 def _hook_problems(claim: Claim) -> list[str]:
@@ -155,10 +169,17 @@ def _quote_reason(quote: Quote, page: SourceDoc) -> str | None:
 
 
 def validate_brief(
-    brief: Brief, *, verified: list[IdentifiedCandidate], sources: list[SourceDoc]
+    brief: Brief,
+    *,
+    merged: list[MergedClaim],
+    origin_of: dict[str, str],
+    sources: list[SourceDoc],
 ) -> ValidationResult:
-    """Check the final brief; M3 is the per-claim quote re-verification against the pages."""
-    candidates = {c.id: c for c in verified}
+    """Check the final brief against the cross-checked claims.
+
+    M3 is the per-claim quote re-verification against each quote's own source page.
+    """
+    cross_checked = {c.id: c for c in merged}
     pages = {s.id: s for s in sources}
     problems = [
         *_unique_ids(brief),
@@ -169,7 +190,8 @@ def validate_brief(
     m3: list[ClaimQuoteVerdict] = []
     for claim in brief.claims:
         problems += _quote_matches(claim)
-        problems += _matches_verified(claim, candidates.get(claim.id))
+        problems += _matches_cross_checked(claim, cross_checked.get(claim.id))
+        problems += _support_problems(claim, origin_of)
         problems += _hook_problems(claim)
         verdict, quote_problems = _reverify(claim, pages)
         m3.append(verdict)

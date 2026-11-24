@@ -46,7 +46,13 @@ MAX_ATTEMPTS = 3
 BACKOFF_SECONDS = (1.0, 4.0)
 MAX_RETRY_AFTER_SECONDS = 60.0
 SCHEMA_RETRIES = 1
-MAX_TOKENS: dict[StepName, int] = {"plan": 4000, "extract": 4000, "synthesize": 16000}
+MAX_TOKENS: dict[StepName, int] = {
+    "plan": 4000,
+    "extract": 4000,
+    "cross_check": 16000,
+    "synthesize": 16000,
+    "reflect": 16000,
+}
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 DETAIL_LIMIT = 500
 

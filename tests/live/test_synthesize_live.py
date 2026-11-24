@@ -9,6 +9,7 @@ import pytest
 
 from simone.config import PINS, load_settings_from_env
 from simone.llm.client import LLMClient
+from simone.pipeline.cross_check import cross_check
 from simone.pipeline.extract import extract_all
 from simone.pipeline.plan import plan
 from simone.pipeline.quotes import verify_all
@@ -29,7 +30,8 @@ def test_synthesize_on_a_real_topic() -> None:
     extracted = extract_all(found.sources, TOPIC, client)
     verified = verify_all(extracted.claims, found.sources)
     print(f"verified {len(verified.claims)} of {len(extracted.claims)}")
-    brief = synthesize(TOPIC, planned.topic_type, now, verified.claims, found.sources, client)
+    cross = cross_check(verified.claims, found.sources, TOPIC, client)
+    brief = synthesize(TOPIC, planned.topic_type, now, cross, found.sources, client)
     client.flush()
 
     print(f"\nANGLE: {brief.angle.text}\nSUMMARY: {brief.summary.text}")

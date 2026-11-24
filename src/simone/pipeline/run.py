@@ -1,9 +1,9 @@
-"""Pipeline entry points: Plan, Search, Extract, Verify, Synthesize, Validate, Save."""
+"""Pipeline entry points: Plan, Search, Extract, Verify, Synthesize, Reflect, Validate, Save."""
 
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
 
@@ -22,6 +22,7 @@ from simone.db.briefs_repo import (
 )
 from simone.db.connection import SessionFactory
 from simone.llm.errors import LLMCallError
+from simone.pipeline.cross_check import CrossCheckResult, cross_check
 from simone.pipeline.extract import (
     AllSourcesFailedError,
     DroppedSource,
@@ -31,8 +32,10 @@ from simone.pipeline.extract import (
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.plan import plan
 from simone.pipeline.quotes import DroppedClaim, QuoteStageResult, verify_all
+from simone.pipeline.reflect import ReflectorProblem, reflect
+from simone.pipeline.schemas import Brief
 from simone.pipeline.search_stage import SearchProvider, SearchStageResult, run_search
-from simone.pipeline.synthesize import SynthesisError, synthesize
+from simone.pipeline.synthesize import Revision, SynthesisError, synthesize
 from simone.pipeline.validate import ValidationResult, validate_brief
 from simone.rulebook import RULEBOOK_VERSION, check_name
 from simone.search.exa_search import SearchError
@@ -50,6 +53,14 @@ logger = logging.getLogger(__name__)
 
 MIN_VERIFIED_CLAIMS = 8
 DROP_RATE_SCORE = "Quote drop rate"
+CORROBORATED_SCORE = "Corroborated claims"
+CONTRADICTIONS_SCORE = "Contradictions"
+REFLECTION_ROUNDS_SCORE = "Reflection rounds"
+SELECTED_DRAFT_SCORE = "Selected draft"
+REFLECTOR_PROBLEMS_SCORE = "Reflector problems"
+MAX_REVISIONS = 2
+REFLECTOR_CRITERIA = ("M3", "M4", "M5", "M7")
+REJECTING_CRITERIA = frozenset({"M3", "M4"})  # claim-level problems that remove the claim
 
 # (brief_id, topic) -> None. Implementations never raise.
 PipelineRunner = Callable[[str, str], None]
@@ -235,6 +246,112 @@ def _drop_rate_scores(
     return scores
 
 
+def _cross_check_scores(trace_id: str, cross: CrossCheckResult) -> list[Score]:
+    corroborated = sum(1 for c in cross.claims if c.support == "corroborated")
+    return [
+        Score(
+            CORROBORATED_SCORE,
+            float(corroborated),
+            "NUMERIC",
+            f"{corroborated} of {len(cross.claims)} merged claims",
+            {},
+            f"{trace_id}-corroborated",
+        ),
+        Score(
+            CONTRADICTIONS_SCORE,
+            float(len(cross.contradictions)),
+            "NUMERIC",
+            None,
+            {},
+            f"{trace_id}-contradictions",
+        ),
+    ]
+
+
+@dataclass(frozen=True)
+class _Draft:
+    number: int  # 1-based
+    brief: Brief
+    m1_problems: list[str]
+    reflector_problems: list[ReflectorProblem] | None  # None: its review failed or has not run
+
+    @property
+    def problem_count(self) -> int:
+        return len(self.reflector_problems or []) + len(self.m1_problems)
+
+    @property
+    def reviewed(self) -> bool:
+        return self.reflector_problems is not None
+
+
+def _select_draft(drafts: list[_Draft]) -> _Draft:
+    """Rank drafts; the first of these that differs decides.
+
+    1. A draft without a claim the reviewer rejected (M3 or M4, in any round) comes first, so
+       the pick never restores a drifted or false claim.
+    2. M1-clean drafts come before M1-broken ones, reviewed or not.
+    3. A reviewed draft comes before one whose review failed.
+    4. Fewest problems (an unreviewed draft counts its M1 problems), then the later draft.
+    """
+    rejected = {
+        problem.target
+        for draft in drafts
+        for problem in draft.reflector_problems or []
+        if problem.criterion in REJECTING_CRITERIA
+    }
+
+    def rank(draft: _Draft) -> tuple[bool, bool, bool, int, int]:
+        has_rejected = any(claim.id in rejected for claim in draft.brief.claims)
+        return (
+            has_rejected,
+            bool(draft.m1_problems),
+            not draft.reviewed,
+            draft.problem_count,
+            -draft.number,
+        )
+
+    return min(drafts, key=rank)
+
+
+def _problem_text(problem: ReflectorProblem) -> str:
+    return f"{problem.criterion} {problem.target}: {problem.problem} Fix: {problem.fix}"
+
+
+def _reflection_scores(
+    trace_id: str, rounds: int, selected: _Draft, draft_count: int
+) -> list[Score]:
+    scores = [
+        Score(
+            REFLECTION_ROUNDS_SCORE,
+            float(rounds),
+            "NUMERIC",
+            None,
+            {},
+            f"{trace_id}-reflection-rounds",
+        ),
+        Score(
+            SELECTED_DRAFT_SCORE,
+            float(selected.number),
+            "NUMERIC",
+            f"draft {selected.number} of {draft_count}",
+            {},
+            f"{trace_id}-selected-draft",
+        ),
+    ]
+    if selected.reviewed:  # no count for a draft the reflector never reviewed
+        scores.append(
+            Score(
+                REFLECTOR_PROBLEMS_SCORE,
+                float(len(selected.reflector_problems or [])),
+                "NUMERIC",
+                None,
+                {},
+                f"{trace_id}-reflector-problems",
+            )
+        )
+    return scores
+
+
 def _report_scores(tracer: Tracer, trace_id: str | None, scores: list[Score]) -> None:
     """Best effort, after the commit: whatever goes wrong here never touches the brief."""
     if trace_id is None or not scores:
@@ -342,30 +459,146 @@ def _run_stages(
         if _finish(deps, brief_id, "insufficient", detail):
             _report_scores(tracer, trace_id, drop_scores)
         return _status_output("insufficient", detail)
-    verified_ids = [c.id for c in verified.claims]
+    with run.stage(
+        "cross-check-claims",
+        "chain",
+        input={
+            "claim_ids": [c.id for c in verified.claims],
+            "source_ids": [src.id for src in found.sources],
+        },
+    ) as s:
+        cross = cross_check(verified.claims, found.sources, topic, deps.llm)
+        s.set_output(
+            {
+                "source_groups": cross.source_group_count,
+                "claim_groups": cross.claim_group_count,
+                "merged_claims": len(cross.claims),
+                "corroborated": sum(1 for c in cross.claims if c.support == "corroborated"),
+                "contradictions": len(cross.contradictions),
+            }
+        )
+    cross_scores = [] if trace_id is None else _cross_check_scores(trace_id, cross)
+    if len(cross.claims) < MIN_VERIFIED_CLAIMS:
+        detail = f"{len(cross.claims)} claims after cross-check (needs {MIN_VERIFIED_CLAIMS})"
+        detail += _dropped_sources_note(extracted.dropped)
+        if _finish(deps, brief_id, "insufficient", detail):
+            _report_scores(tracer, trace_id, [*drop_scores, *cross_scores])
+        return _status_output("insufficient", detail)
     with run.stage(
         "synthesize-brief",
         "chain",
         input={
             "topic": topic,
             "topic_type": planned.topic_type,
-            "verified_claim_ids": verified_ids,
+            "merged_claim_ids": [c.id for c in cross.claims],
         },
     ) as s:
-        brief = synthesize(
-            topic, planned.topic_type, started_at, verified.claims, found.sources, deps.llm
-        )
+        first = synthesize(topic, planned.topic_type, started_at, cross, found.sources, deps.llm)
         s.set_output(
             {
-                "claims": len(brief.claims),
-                "key_points": len(brief.key_points),
-                "sources": len(brief.sources),
+                "claims": len(first.claims),
+                "key_points": len(first.key_points),
+                "sources": len(first.sources),
             }
         )
+
+    def check(draft: Brief) -> list[str]:
+        return validate_brief(
+            draft, merged=cross.claims, origin_of=cross.origin_of, sources=found.sources
+        ).problems
+
+    drafts = [_Draft(1, first, check(first), None)]
+    rounds = 0
+    # Claims the reviewer rejected (wording drifts from the quote, or false) are never offered
+    # to a later revision, so a revision cannot put them back (live finding, 2026-11-24).
+    rejected: set[str] = set()
+    while True:
+        latest = drafts[-1]
+        rounds += 1
+        with run.stage("reflect-draft", "chain", input={"draft": latest.number}) as s:
+            try:
+                found_problems = reflect(latest.brief, sources=found.sources, llm=deps.llm)
+            except LLMCallError as error:
+                # Reflection improves a brief but is not a gate: keep the best draft so far.
+                logger.warning("reflect failed for run %s: %s", brief_id, error.error_detail())
+                s.mark_error(error.error_detail())
+                break
+            latest = replace(latest, reflector_problems=found_problems)
+            drafts[-1] = latest
+            by_criterion = {
+                c: sum(1 for p in found_problems if p.criterion == c) for c in REFLECTOR_CRITERIA
+            }
+            s.set_output(
+                {**by_criterion, "M1": len(latest.m1_problems), "total": latest.problem_count}
+            )
+            s.set_metadata(
+                {
+                    "problems": [
+                        {
+                            "criterion": p.criterion,
+                            "target": p.target,
+                            "problem": p.problem,
+                            "fix": p.fix,
+                        }
+                        for p in found_problems
+                    ],
+                    "m1_problems": latest.m1_problems,
+                }
+            )
+        if latest.problem_count == 0 or len(drafts) > MAX_REVISIONS:
+            break
+        rejected |= {p.target for p in found_problems if p.criterion in REJECTING_CRITERIA} & {
+            c.id for c in cross.claims
+        }
+        offered = replace(cross, claims=[c for c in cross.claims if c.id not in rejected])
+        if len(offered.claims) < MIN_VERIFIED_CLAIMS:
+            logger.info("run %s: too few claims left to revise; keeping best draft", brief_id)
+            break
+        feedback = Revision(
+            draft=latest.brief,
+            problems=[
+                *(_problem_text(p) for p in found_problems),
+                *(f"M1 format check: {text}" for text in latest.m1_problems),
+            ],
+        )
+        with run.stage("revise-draft", "chain", input={"draft": latest.number + 1}) as s:
+            try:
+                revised = synthesize(
+                    topic,
+                    planned.topic_type,
+                    started_at,
+                    offered,
+                    found.sources,
+                    deps.llm,
+                    feedback=feedback,
+                )
+            except (LLMCallError, SynthesisError) as error:
+                logger.warning("revise failed for run %s: %s", brief_id, error.error_detail())
+                s.mark_error(error.error_detail())
+                break
+            before = [c.id for c in latest.brief.claims]
+            after = [c.id for c in revised.claims]
+            s.set_output(
+                {
+                    "added_claim_ids": [i for i in after if i not in before],
+                    "removed_claim_ids": [i for i in before if i not in after],
+                }
+            )
+        drafts.append(_Draft(latest.number + 1, revised, check(revised), None))
+    selected = _select_draft(drafts)
+    brief = selected.brief
+    run.set_metadata(
+        {
+            "draft_problem_counts": [d.problem_count if d.reviewed else None for d in drafts],
+            "selected_draft": selected.number,
+        }
+    )
     with run.stage(
         "validate-brief", "guardrail", input={"claim_ids": [c.id for c in brief.claims]}
     ) as s:
-        result = validate_brief(brief, verified=verified.claims, sources=found.sources)
+        result = validate_brief(
+            brief, merged=cross.claims, origin_of=cross.origin_of, sources=found.sources
+        )
         s.set_output(
             {
                 "m1_passed": result.m1_passed,
@@ -375,7 +608,7 @@ def _run_stages(
                 ],
             }
         )
-    # Feature-1 temporary scope: passed is the code verdicts only (the judge arrives in feature 3).
+    # Temporary scope: passed is the code verdicts only (judges: eval track, feature 7).
     passed = result.m1_passed and all(v.passed for v in result.m3)
     rows = _verdict_rows(result)
 
@@ -395,7 +628,16 @@ def _run_stages(
     if not completed:
         return STOPPED  # the brief is no longer running
     if trace_id is not None:
-        _report_scores(tracer, trace_id, [*_check_scores(trace_id, rows), *drop_scores])
+        _report_scores(
+            tracer,
+            trace_id,
+            [
+                *_check_scores(trace_id, rows),
+                *drop_scores,
+                *cross_scores,
+                *_reflection_scores(trace_id, rounds, selected, len(drafts)),
+            ],
+        )
     return _Outcome(brief.model_dump(mode="json"))
 
 

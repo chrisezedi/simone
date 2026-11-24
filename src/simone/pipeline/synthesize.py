@@ -1,26 +1,43 @@
 """Stage 6, Synthesize: one LLM call picks claims and writes cited text; code builds the Brief.
 
 The model never sees page text or quotes and never writes quotes, source ids, support,
-disputed or hook_potential: code fills those from the verified claims.
+disputed or hook_potential: code fills those from the cross-checked claims. The model only
+names hook candidates; contradiction caveats are written by code.
 """
 
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from html import escape
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from simone.pipeline.extract import IdentifiedCandidate
+from simone.pipeline.cross_check import Contradiction, CrossCheckResult, MergedClaim
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.prompts import load_prompt
-from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
+from simone.pipeline.quotes import normalise
+from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Source
 from simone.pipeline.search_stage import SourceDoc
 
 MIN_CLAIMS = 8
 MAX_CLAIMS = 15
+MAX_HOOKS = 3
+MAX_CAVEATS = 6
 
 _CLOSING_TAG = re.compile(r"</(\s*claim)", re.IGNORECASE)
+_FEEDBACK_CLOSING_TAG = re.compile(
+    r"</(\s*(?:previous_draft|problems|problem|claim_ids|hooks|summary|angle|key_point|caveat))",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class Revision:
+    """What a revision starts from: the previous draft and every problem found in it."""
+
+    draft: Brief
+    problems: list[str]
 
 
 class SynthesisError(Exception):
@@ -103,8 +120,9 @@ class SynthOutput(BaseModel):
     summary: CitedOut
     angle: CitedOut
     key_points: list[CitedOut] = Field(min_length=5, max_length=8)
-    caveats: list[CitedOut] = Field(max_length=6)
+    caveats: list[CitedOut] = Field(max_length=MAX_CAVEATS)
     attributions: list[Attribution]
+    hook_claim_ids: list[str] = Field(max_length=MAX_HOOKS)
 
     @field_validator("claim_ids")
     @classmethod
@@ -113,28 +131,67 @@ class SynthOutput(BaseModel):
             raise ValueError("claim_ids must be unique")
         return ids
 
+    @field_validator("hook_claim_ids")
+    @classmethod
+    def _check_hooks_unique(cls, ids: list[str]) -> list[str]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("hook_claim_ids must be unique")
+        return ids
 
-def _claim_element(claim: IdentifiedCandidate, source: SourceDoc | None) -> str:
+
+def _attrs(attrs: dict[str, str]) -> str:
+    return " ".join(f'{key}="{escape(value)}"' for key, value in attrs.items())
+
+
+def _source_element(source_id: str, source: SourceDoc | None) -> str:
+    return (
+        "<source "
+        + _attrs(
+            {
+                "source_id": source_id,
+                "source_title": source.title if source else "unknown",
+                "source_publisher": source.publisher if source else "unknown",
+                "source_author": source.author if source and source.author else "unknown",
+            }
+        )
+        + "/>"
+    )
+
+
+def _conflicts_with(claim_id: str, contradictions: list[Contradiction]) -> list[str]:
+    """Ids of the other claims that contradict this one, in first-seen order."""
+    found: dict[str, None] = {}
+    for contradiction in contradictions:
+        if claim_id in contradiction.claim_ids:
+            found.update((cid, None) for cid in contradiction.claim_ids if cid != claim_id)
+    return list(found)
+
+
+def _claim_element(
+    claim: MergedClaim, sources: dict[str, SourceDoc], contradictions: list[Contradiction]
+) -> str:
     text = _CLOSING_TAG.sub(r"<\\/\1", claim.text)
     attrs = {
         "id": claim.id,
-        "hedged": "true" if claim.hedged else "false",
-        "source_id": claim.source_id,
-        "source_title": source.title if source else "unknown",
-        "source_publisher": source.publisher if source else "unknown",
-        "source_author": (source.author if source and source.author else "unknown"),
+        "support": claim.support,
+        "disputed": "true" if claim.disputed else "false",
     }
-    rendered = " ".join(f'{key}="{escape(value)}"' for key, value in attrs.items())
-    return f"<claim {rendered}>{text}</claim>"
+    conflicts = _conflicts_with(claim.id, contradictions)
+    if conflicts:
+        attrs["conflicts_with"] = " ".join(conflicts)
+    head = _attrs(attrs)
+    listed = "\n".join(_source_element(sid, sources.get(sid)) for sid in claim.source_ids)
+    return f"<claim {head}>\n{text}\n{listed}\n</claim>"
 
 
 def _user_message(
     topic: str,
     researched_at: datetime,
-    verified: list[IdentifiedCandidate],
+    merged: list[MergedClaim],
     sources: dict[str, SourceDoc],
+    contradictions: list[Contradiction],
 ) -> str:
-    elements = "\n".join(_claim_element(c, sources.get(c.source_id)) for c in verified)
+    elements = "\n".join(_claim_element(c, sources, contradictions) for c in merged)
     return (
         f"<topic>{topic}</topic>\n"
         f"<today>{researched_at.date().isoformat()}</today>\n"
@@ -142,50 +199,116 @@ def _user_message(
     )
 
 
+def _feedback_text(value: str) -> str:
+    return _FEEDBACK_CLOSING_TAG.sub(r"<\\/\1", value)
+
+
+def _feedback_message(feedback: Revision, contradictions: list[Contradiction]) -> str:
+    draft = feedback.draft
+    # Code re-adds contradiction caveats on every draft, so only the model's own are shown.
+    # They keep their number in the Brief ("caveat <n>"), which is what the reflector targets.
+    code_written = {normalise(c.explanation) for c in contradictions}
+
+    def cites(ids: list[str]) -> str:
+        return escape(", ".join(ids))
+
+    hooks = [claim.id for claim in draft.claims if claim.hook_potential]
+    lines = [
+        "<previous_draft>",
+        f"<claim_ids>{cites([claim.id for claim in draft.claims])}</claim_ids>",
+        f"<hooks>{cites(hooks)}</hooks>",
+        f'<summary cites="{cites(draft.summary.claim_ids)}">'
+        f"{_feedback_text(draft.summary.text)}</summary>",
+        f'<angle cites="{cites(draft.angle.claim_ids)}">{_feedback_text(draft.angle.text)}</angle>',
+        *(
+            f'<key_point id="{kp.id}" cites="{cites(kp.claim_ids)}">'
+            f"{_feedback_text(kp.text)}</key_point>"
+            for kp in draft.key_points
+        ),
+        *(
+            f'<caveat id="caveat {i}" cites="{cites(caveat.claim_ids)}">'
+            f"{_feedback_text(caveat.text)}</caveat>"
+            for i, caveat in enumerate(draft.caveats, start=1)
+            if normalise(caveat.text) not in code_written
+        ),
+        "</previous_draft>",
+        "<problems>",
+        *(f"<problem>{_feedback_text(problem)}</problem>" for problem in feedback.problems),
+        "</problems>",
+    ]
+    return "\n".join(lines)
+
+
 def synthesize(
     topic: str,
     topic_type: Literal["evergreen", "current"],
     researched_at: datetime,
-    verified: list[IdentifiedCandidate],
+    cross: CrossCheckResult,
     sources: list[SourceDoc],
     llm: StructuredLLM,
+    feedback: Revision | None = None,
 ) -> Brief:
     source_by_id = {source.id: source for source in sources}
-    output = llm.structured(
-        "synthesize",
-        system=load_prompt("synthesize"),
-        user=_user_message(topic, researched_at, verified, source_by_id),
-        schema=SynthOutput,
-    )
-    verified_by_id = {c.id: c for c in verified}
+    system = load_prompt("synthesize")
+    user = _user_message(topic, researched_at, cross.claims, source_by_id, cross.contradictions)
+    if feedback is not None:
+        system = f"{system}\n\n{load_prompt('revise')}"
+        user = f"{user}\n{_feedback_message(feedback, cross.contradictions)}"
+    output = llm.structured("synthesize", system=system, user=user, schema=SynthOutput)
+    merged_by_id = {c.id: c for c in cross.claims}
     source_names: dict[str, str] = {}
     for attribution in output.attributions:
         source_names.setdefault(attribution.claim_id, attribution.source_name)
+    hooks = set(output.hook_claim_ids)
 
     # An unknown id is skipped here but left in summary/key_points/caveats, so Validate (M1)
     # flags the dangling reference.
     claims: list[Claim] = []
     for claim_id in output.claim_ids:
-        candidate = verified_by_id.get(claim_id)
-        if candidate is None or candidate.source_id not in source_by_id:
+        merged = merged_by_id.get(claim_id)
+        if merged is None or any(sid not in source_by_id for sid in merged.source_ids):
             continue
-        text = candidate.text
+        text = merged.text
         name = source_names.get(claim_id)
-        if candidate.hedged and name:
-            text = f"According to {name}, {lower_first(candidate.text)}"
+        if merged.disputed and name:
+            text = f"According to {name}, {lower_first(merged.text)}"
         claims.append(
             Claim(
-                id=candidate.id,
+                id=merged.id,
                 text=text,
-                quotes=[Quote(source_id=candidate.source_id, text=candidate.quote)],
-                source_ids=[candidate.source_id],
-                support="single_source",
-                disputed=candidate.hedged,
-                hook_potential=False,  # feature-1 temporary scope
+                quotes=merged.quotes,
+                source_ids=merged.source_ids,
+                support=merged.support,
+                disputed=merged.disputed,
+                hook_potential=(
+                    merged.id in hooks and merged.support == "corroborated" and not merged.disputed
+                ),
             )
         )
     if len(claims) < MIN_CLAIMS:
         raise SynthesisError()
+
+    # Contradiction caveats are written by code, and only when every claim in the contradiction
+    # is in the brief, so a caveat never cites a claim the brief does not have.
+    chosen = {claim.id for claim in claims}
+    contradiction_caveats = [
+        Cited(
+            text=contradiction.explanation, claim_ids=list(dict.fromkeys(contradiction.claim_ids))
+        )
+        for contradiction in cross.contradictions
+        if all(cid in chosen for cid in contradiction.claim_ids)
+    ]
+    caveats: list[Cited] = []
+    seen_caveats: set[str] = set()
+    for caveat in [
+        *contradiction_caveats,
+        *(Cited(text=c.text, claim_ids=c.claim_ids) for c in output.caveats),
+    ]:
+        key = normalise(caveat.text)
+        if key not in seen_caveats:
+            seen_caveats.add(key)
+            caveats.append(caveat)
+    caveats = caveats[:MAX_CAVEATS]
 
     cited_ids = list(dict.fromkeys(sid for claim in claims for sid in claim.source_ids))
     brief_sources = [
@@ -210,6 +333,6 @@ def synthesize(
             KeyPoint(id=f"K{i}", text=kp.text, claim_ids=kp.claim_ids)
             for i, kp in enumerate(output.key_points, start=1)
         ],
-        caveats=[Cited(text=c.text, claim_ids=c.claim_ids) for c in output.caveats],
+        caveats=caveats,
         sources=brief_sources,
     )

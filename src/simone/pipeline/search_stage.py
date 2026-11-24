@@ -5,6 +5,7 @@ from datetime import date
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from simone.pipeline.origins import publisher_of
 from simone.search.exa_search import SearchHit, SearchResponse
 
 MAX_SOURCES = 8
@@ -46,11 +47,6 @@ def _normalise_title(title: str) -> str:
     return " ".join(title.casefold().split())
 
 
-def _publisher(url: str) -> str:
-    host = (urlsplit(url.strip()).hostname or "").lower()
-    return host.removeprefix("www.")
-
-
 def _interleave(per_query: list[list[SearchHit]]) -> list[SearchHit]:
     """Rank 1 of every query, then rank 2 of every query, and so on."""
     ordered: list[SearchHit] = []
@@ -88,7 +84,7 @@ def run_search(queries: list[str], search: SearchProvider) -> SearchStageResult:
                 id=f"S{len(sources) + 1}",
                 title=hit.title if hit.title and hit.title.strip() else hit.url,
                 url=hit.url,
-                publisher=_publisher(hit.url),
+                publisher=publisher_of(hit.url),
                 author=hit.author,
                 published_date=hit.published_date,
                 text=text,

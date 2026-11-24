@@ -30,7 +30,13 @@ PINS = Pins(
     steps={
         "plan": StepPin(model="openai/gpt-6-luna", provider="openai"),
         "extract": StepPin(model="openai/gpt-6-luna", provider="openai"),
+        "cross_check": StepPin(
+            model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
+        ),
         "synthesize": StepPin(
+            model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
+        ),
+        "reflect": StepPin(
             model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
         ),
     },

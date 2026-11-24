@@ -1,14 +1,16 @@
-"""The rulebook: its version and the criteria the code checks.
+"""The rulebook: its version, the criteria the code checks and the reviewer-facing criteria text.
 
-Feature 1 defines only the two code-checked criteria; later features add the judge-facing text.
+Version 2 adds only the reviewer criteria text (M3 judge side, M4, M5, M7) that the reflector is
+given. Judges come later, in the eval track, so verdicts are still only written for the code
+checks (M1, M3).
 """
 
 from dataclasses import dataclass
 from typing import Literal
 
-RULEBOOK_VERSION = 1
+RULEBOOK_VERSION = 2
 
-CriterionId = Literal["M1", "M3"]
+CriterionId = Literal["M1", "M3", "M4", "M5", "M7"]
 
 
 @dataclass(frozen=True)
@@ -16,7 +18,7 @@ class Criterion:
     id: CriterionId
     name: str
     fails_when: str
-    checked_by: Literal["code"]
+    checked_by: Literal["code", "judge"]
 
 
 CRITERIA: tuple[Criterion, ...] = (
@@ -39,6 +41,49 @@ CRITERIA: tuple[Criterion, ...] = (
 )
 
 
+_REVIEWER_CRITERIA: tuple[Criterion, ...] = (
+    Criterion(
+        id="M3",
+        name="Quote supports fact",
+        fails_when=(
+            "a quote does not support its claim at the same strength: a hedge is added or "
+            "dropped, the wording is stronger or weaker, or the claim has a new fact"
+        ),
+        checked_by="judge",
+    ),
+    Criterion(
+        id="M4",
+        name="Accuracy",
+        fails_when="a claim is false or a known myth, even if a source said it",
+        checked_by="judge",
+    ),
+    Criterion(
+        id="M5",
+        name="No overstating",
+        fails_when=(
+            "a key point, the summary, the angle or a caveat adds to or overstates what its "
+            "cited claims say, including added mechanisms or reasons"
+        ),
+        checked_by="judge",
+    ),
+    Criterion(
+        id="M7",
+        name="Attribution",
+        fails_when=(
+            "a disputed claim isn't tied to a specific named source that is one of its cited "
+            "sources (title, publisher or author) or named in its quote; 'studies show' or "
+            "'experts say' fail"
+        ),
+        checked_by="judge",
+    ),
+)
+
+
+def reviewer_criteria() -> tuple[Criterion, ...]:
+    """The judged criteria (M3, M4, M5, M7) as shown to the reflector and, later, the judges."""
+    return _REVIEWER_CRITERIA
+
+
 def criterion(criterion_id: CriterionId) -> Criterion:
     for item in CRITERIA:
         if item.id == criterion_id:
@@ -46,12 +91,16 @@ def criterion(criterion_id: CriterionId) -> Criterion:
     raise KeyError(criterion_id)
 
 
-CheckSource = Literal["code"]
+CheckSource = Literal["code", "judge"]
 
 # Plain-words names shown to people (API responses). The short ids stay the stable keys.
 _CHECK_NAMES: dict[tuple[CriterionId, CheckSource], str] = {
     ("M1", "code"): "Format check",
     ("M3", "code"): "Quote check",
+    ("M3", "judge"): "Quote supports fact",
+    ("M4", "judge"): "Accuracy check",
+    ("M5", "judge"): "Overstatement check",
+    ("M7", "judge"): "Attribution check",
 }
 
 

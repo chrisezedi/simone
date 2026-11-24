@@ -288,3 +288,18 @@ def test_prompt_keeps_the_sources_own_strength(prompt: str) -> None:
     assert "keep the source's own strength" in prompt
     assert "do not add" in prompt and "unless the page" in prompt
     assert "do not remove hedges" in prompt
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "state the finding itself",
+        "the authors suggest",
+        "the article describes",
+        "this study shows",
+        "worked example",
+        '"will" stays "will"',
+    ],
+)
+def test_prompt_states_finding_and_keeps_strength(phrase: str) -> None:
+    assert phrase.lower() in load_prompt("extract").lower()

@@ -27,7 +27,9 @@ from simone.db.briefs_repo import (
 )
 from simone.db.connection import SessionFactory, session_factory
 from simone.llm.errors import ErrorKind, LLMCallError, StepName
-from simone.pipeline.extract import ExtractOutput, IdentifiedCandidate
+from simone.pipeline.cross_check import CrossCheckOutput, MergedClaim
+from simone.pipeline.extract import ExtractOutput
+from simone.pipeline.reflect import ReflectOutput
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
 from simone.pipeline.schemas import Brief
 from simone.pipeline.search_stage import SourceDoc
@@ -58,6 +60,18 @@ class FakeLLM:
     synth_users: list[str] = field(default_factory=list)
     summary_claim_ids: list[str] | None = None
     on_synthesize: Callable[[], None] | None = None
+    cross_groups: list[list[str]] = field(default_factory=list)
+    cross_contradictions: list[tuple[list[str], str]] = field(default_factory=list)
+    cross_error: Exception | None = None
+    cross_users: list[str] = field(default_factory=list)
+    # Reflection: one list of problem criteria per reflect call (no entry means no problems).
+    reflect_script: list[list[str]] = field(default_factory=list)
+    reflect_errors: dict[int, Exception] = field(default_factory=dict)  # by reflect call index
+    reflect_users: list[str] = field(default_factory=list)
+    # Revisions: per synthesize call index (0 is the first draft).
+    synth_ids_by_call: dict[int, list[str]] = field(default_factory=dict)
+    summary_ids_by_call: dict[int, list[str]] = field(default_factory=dict)
+    synth_errors_by_call: dict[int, Exception] = field(default_factory=dict)
 
     def structured[T: BaseModel](
         self, step: StepName, *, system: str, user: str, schema: type[T]
@@ -67,6 +81,10 @@ class FakeLLM:
             return self._extract(user, schema)
         if step == "synthesize":
             return self._synthesize(user, schema)
+        if step == "cross_check":
+            return self._cross_check(user, schema)
+        if step == "reflect":
+            return self._reflect(user, schema)
         assert step == "plan"
         self.users.append(user)
         if self.error is not None:
@@ -79,22 +97,63 @@ class FakeLLM:
             }
         )
 
+    def _cross_check[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        assert schema is CrossCheckOutput
+        self.cross_users.append(user)
+        if self.cross_error is not None:
+            raise self.cross_error
+        return schema.model_validate(
+            {
+                "source_groups": [],
+                "claim_groups": [
+                    {"claim_ids": ids, "canonical_claim_id": ids[0]} for ids in self.cross_groups
+                ],
+                "contradictions": [
+                    {"claim_ids": ids, "explanation": why} for ids, why in self.cross_contradictions
+                ],
+            }
+        )
+
+    def _reflect[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        assert schema is ReflectOutput
+        index = len(self.reflect_users)
+        self.reflect_users.append(user)
+        if index in self.reflect_errors:
+            raise self.reflect_errors[index]
+        criteria = self.reflect_script[index] if index < len(self.reflect_script) else []
+        # An entry is a criterion ("M5", targets K1) or "criterion:target" (e.g. "M3:C8").
+        problems = [
+            {
+                "criterion": c.split(":")[0],
+                "target": c.split(":")[1] if ":" in c else "K1",
+                "problem": f"problem {i}",
+                "fix": f"fix {i}",
+            }
+            for i, c in enumerate(criteria, start=1)
+        ]
+        return schema.model_validate({"problems": problems})
+
     def _synthesize[T: BaseModel](self, user: str, schema: type[T]) -> T:
         assert schema is SynthOutput
+        call = len(self.synth_users)
         self.synth_users.append(user)
         if self.on_synthesize is not None:
             self.on_synthesize()
+        if call in self.synth_errors_by_call:
+            raise self.synth_errors_by_call[call]
         if self.synth_error is not None:
             raise self.synth_error
-        ids = self.synth_ids or [f"C{n}" for n in range(1, 9)]
+        ids = self.synth_ids_by_call.get(call) or self.synth_ids or [f"C{n}" for n in range(1, 9)]
+        summary_ids = self.summary_ids_by_call.get(call) or self.summary_claim_ids or ids[:1]
         return schema.model_validate(
             {
                 "claim_ids": ids,
-                "summary": {"text": "S.", "claim_ids": self.summary_claim_ids or ids[:1]},
+                "summary": {"text": "S.", "claim_ids": summary_ids},
                 "angle": {"text": "A.", "claim_ids": ids[:1]},
                 "key_points": [{"text": "K.", "claim_ids": ids[:1]}] * 5,
                 "caveats": [],
                 "attributions": [],
+                "hook_claim_ids": [],
             }
         )
 
@@ -475,6 +534,86 @@ def test_unverifiable_quotes_are_dropped_and_logged(
     assert "not_found" in caplog.text
 
 
+# --- cross-check ---------------------------------------------------------------------------
+
+
+def test_merged_claims_reach_the_brief_with_one_quote_per_source(
+    factory: SessionFactory,
+) -> None:
+    llm = FakeLLM(cross_groups=[["C1", "C9"]])  # S1's and S2's claim are the same fact
+    brief_id = new_brief(factory)
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources()))
+    record = load(factory, brief_id)
+    assert (record.status, record.passed) == ("complete", True)
+    assert record.brief is not None
+    first = record.brief.claims[0]
+    assert (first.id, first.support, first.source_ids) == ("C1", "corroborated", ["S1", "S2"])
+    assert [(q.source_id, q.text) for q in first.quotes] == [("S1", QUOTE), ("S2", QUOTE)]
+    assert 'support="corroborated"' in llm.synth_users[0]
+    assert 'id="C9"' not in llm.synth_users[0]  # merged into C1
+
+
+def test_same_publisher_copies_do_not_corroborate(factory: SessionFactory) -> None:
+    llm = FakeLLM(cross_groups=[["C1", "C9"]])
+    search = FakeSearch([hit("https://a.com/1", 1), hit("https://www.a.com/2", 2)])
+    brief_id = new_brief(factory)
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
+    record = load(factory, brief_id)
+    assert (record.status, record.passed) == ("complete", True)
+    assert record.brief is not None
+    assert record.brief.claims[0].support == "single_source"
+
+
+def test_contradiction_becomes_a_caveat_in_the_brief(factory: SessionFactory) -> None:
+    llm = FakeLLM(cross_contradictions=[(["C1", "C2"], "They disagree.")])
+    brief_id = new_brief(factory)
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources()))
+    record = load(factory, brief_id)
+    assert (record.status, record.passed) == ("complete", True)
+    assert record.brief is not None
+    assert [(c.text, c.claim_ids) for c in record.brief.caveats] == [
+        ("They disagree.", ["C1", "C2"])
+    ]
+    assert [c.disputed for c in record.brief.claims[:3]] == [True, True, False]
+
+
+def test_fewer_than_eight_merged_claims_is_insufficient(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM(claims_per_source=4, cross_groups=[["C1", "C5"]])  # 8 verified, 7 merged
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources()))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "insufficient",
+        "7 claims after cross-check (needs 8)",
+    )
+    assert llm.synth_users == []
+
+
+def test_insufficient_after_cross_check_lists_dropped_sources(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    failing: dict[str, Exception] = {"S3": LLMCallError("extract", "http", "busy", 503)}
+    llm = FakeLLM(claims_per_source=4, cross_groups=[["C1", "C5"]], extract_errors=failing)
+    search = FakeSearch([hit(f"https://{h}.com/1", n) for n, h in enumerate("abc", start=1)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "insufficient",
+        "7 claims after cross-check (needs 8); 1 sources failed: openrouter:extract: http (503)",
+    )
+
+
+def test_cross_check_llm_error_becomes_error_detail(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM(cross_error=LLMCallError("cross_check", "schema", "bad", None))
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources()))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "error",
+        "openrouter:cross_check: schema (no status)",
+    )
+    assert llm.synth_users == []
+
+
 def test_synthesis_error_becomes_error_detail(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     llm = FakeLLM(synth_ids=["C98", "C99"] + [f"C{n}" for n in range(1, 8)])
@@ -539,9 +678,13 @@ def test_m3_failure_makes_passed_false(
     factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fake_validate(
-        brief: Brief, *, verified: list[IdentifiedCandidate], sources: list[SourceDoc]
+        brief: Brief,
+        *,
+        merged: list[MergedClaim],
+        origin_of: dict[str, str],
+        sources: list[SourceDoc],
     ) -> ValidationResult:
-        del verified, sources
+        del merged, origin_of, sources
         m3 = [
             ClaimQuoteVerdict(c.id, c.id != "C2", None if c.id != "C2" else "not_found")
             for c in brief.claims
@@ -632,7 +775,9 @@ class TestRunTrace:
             ("extract-claims", "chain"),
             ("extract-claims", "chain"),
             ("verify-quotes", "guardrail"),
+            ("cross-check-claims", "chain"),
             ("synthesize-brief", "chain"),
+            ("reflect-draft", "chain"),
             ("validate-brief", "guardrail"),
         ]
         assert all(node.closed and node.error is None for node in root.walk())
@@ -690,12 +835,55 @@ class TestRunTrace:
         assert verify.output == {"verified": 16, "dropped": []}
         synth = root.child("synthesize-brief")
         assert synth.input == {
-            "topic": TOPIC, "topic_type": "evergreen", "verified_claim_ids": all_ids,
+            "topic": TOPIC, "topic_type": "evergreen", "merged_claim_ids": all_ids,
         }  # fmt: skip
         assert synth.output == {"claims": 8, "key_points": 5, "sources": 1}
         validate = root.child("validate-brief")
         assert validate.input == {"claim_ids": [f"C{n}" for n in range(1, 9)]}
         assert validate.output == {"m1_passed": True, "problems": [], "m3_failed": []}
+
+    def test_cross_check_reports_its_counts(self, factory: SessionFactory) -> None:
+        tracer = RecordingTracer()
+        llm = FakeLLM(
+            cross_groups=[["C1", "C9"]], cross_contradictions=[(["C2", "C3"], "They disagree.")]
+        )
+        traced_run(factory, llm, two_sources(), tracer)
+        root = tracer.root
+        assert root is not None
+        node = root.child("cross-check-claims")
+        assert node.input == {
+            "claim_ids": [f"C{n}" for n in range(1, 17)],
+            "source_ids": ["S1", "S2"],
+        }
+        assert node.output == {
+            "source_groups": 0,
+            "claim_groups": 1,
+            "merged_claims": 15,
+            "corroborated": 1,
+            "contradictions": 1,
+        }
+        assert node.closed and node.error is None
+        synth = root.child("synthesize-brief")
+        assert synth.input == {
+            "topic": TOPIC,
+            "topic_type": "evergreen",
+            "merged_claim_ids": [
+                "C1",
+                *[f"C{n}" for n in range(2, 9)],
+                *[f"C{n}" for n in range(10, 17)],
+            ],
+        }
+
+    def test_cross_check_failure_marks_its_observation_and_the_root(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer()
+        llm = FakeLLM(cross_error=LLMCallError("cross_check", "schema", "bad", None))
+        traced_run(factory, llm, two_sources(), tracer)
+        root = tracer.root
+        assert root is not None
+        assert root.child("cross-check-claims").error == "LLMCallError"
+        assert root.error == "openrouter:cross_check: schema (no status)"
 
     def test_dropped_claims_are_reported_with_reasons(self, factory: SessionFactory) -> None:
         tracer = RecordingTracer()
@@ -849,8 +1037,57 @@ class TestRunScores:
             )
             for s in ("S1", "S2")
         ]  # fmt: skip
-        assert scores == [m1, *m3, *drops]
+        corroborated = Score(
+            "Corroborated claims", 0.0, "NUMERIC", "0 of 16 merged claims", {},
+            f"{'c' * 32}-corroborated",
+        )  # fmt: skip
+        contradictions = Score(
+            "Contradictions", 0.0, "NUMERIC", None, {}, f"{'c' * 32}-contradictions"
+        )
+        reflection = [
+            Score("Reflection rounds", 1.0, "NUMERIC", None, {}, f"{'c' * 32}-reflection-rounds"),
+            Score(
+                "Selected draft", 1.0, "NUMERIC", "draft 1 of 1", {}, f"{'c' * 32}-selected-draft"
+            ),
+            Score("Reflector problems", 0.0, "NUMERIC", None, {}, f"{'c' * 32}-reflector-problems"),
+        ]
+        assert scores == [m1, *m3, *drops, corroborated, contradictions, *reflection]
         assert [s.name for s in scores][:2] == ["Format check", "Quote check"]
+
+    def test_cross_check_scores_count_corroborated_claims_and_contradictions(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer(trace_id="c" * 32)
+        llm = FakeLLM(
+            cross_groups=[["C1", "C9"], ["C2", "C10"]],
+            cross_contradictions=[(["C3", "C4"], "They disagree.")],
+        )
+        traced_run(factory, llm, two_sources(), tracer)
+        [(_, scores)] = tracer.sent
+        assert scores[-5:-3] == [
+            Score(
+                "Corroborated claims", 2.0, "NUMERIC", "2 of 14 merged claims", {},
+                f"{'c' * 32}-corroborated",
+            ),
+            Score("Contradictions", 1.0, "NUMERIC", None, {}, f"{'c' * 32}-contradictions"),
+        ]  # fmt: skip
+
+    def test_insufficient_after_cross_check_reports_cross_check_scores(
+        self, factory: SessionFactory
+    ) -> None:
+        brief_id = new_brief(factory)
+        seen: list[str] = []
+        tracer = RecordingTracer(on_scores=lambda: seen.append(load(factory, brief_id).status))
+        llm = FakeLLM(claims_per_source=4, cross_groups=[["C1", "C5"]])
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources(), tracer))
+        assert seen == ["insufficient"]
+        [(_, scores)] = tracer.sent
+        assert [(s.name, s.value) for s in scores] == [
+            ("Quote drop rate", 0.0),
+            ("Quote drop rate", 0.0),
+            ("Corroborated claims", 1.0),
+            ("Contradictions", 0.0),
+        ]
 
     def test_failed_checks_carry_their_reason(self, factory: SessionFactory) -> None:
         llm = FakeLLM(summary_claim_ids=["C99"])
@@ -880,7 +1117,7 @@ class TestRunScores:
         run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search, tracer))
         assert seen == ["insufficient"]
         [(_, scores)] = tracer.sent
-        assert [(s.name, s.value) for s in scores] == [("Quote drop rate", 1.0)]
+        assert [(s.name, s.value) for s in scores] == [("Quote drop rate", 1.0)]  # none verified
 
     def test_no_scores_without_a_trace_id(self, factory: SessionFactory) -> None:
         tracer = RecordingTracer(trace_id=None)
@@ -919,3 +1156,303 @@ class TestTracerFailures:
         brief_id = new_brief(factory)
         run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), two_sources(), ScoreFails()))
         assert load(factory, brief_id).status == "complete"
+
+
+# --- reflection: the loop, the selection, graceful degradation ------------------------------
+
+DRAFT_IDS = {
+    0: [f"C{n}" for n in range(1, 9)],
+    1: [*[f"C{n}" for n in range(1, 8)], "C9"],
+    2: [*[f"C{n}" for n in range(1, 8)], "C10"],
+}
+
+
+def reflecting(
+    script: list[list[str]],
+    reflect_errors: dict[int, Exception] | None = None,
+    synth_errors_by_call: dict[int, Exception] | None = None,
+    summary_ids_by_call: dict[int, list[str]] | None = None,
+    synth_ids_by_call: dict[int, list[str]] | None = None,
+) -> FakeLLM:
+    """A FakeLLM whose drafts differ in their last claim; the reflector follows the script."""
+    return FakeLLM(
+        reflect_script=script,
+        reflect_errors=reflect_errors or {},
+        synth_ids_by_call=synth_ids_by_call or DRAFT_IDS,
+        synth_errors_by_call=synth_errors_by_call or {},
+        summary_ids_by_call=summary_ids_by_call or {},
+    )
+
+
+def saved_ids(factory: SessionFactory, brief_id: str) -> list[str]:
+    brief = load(factory, brief_id).brief
+    assert brief is not None
+    return [c.id for c in brief.claims]
+
+
+def run_two_sources(factory: SessionFactory, llm: FakeLLM) -> tuple[str, RecordingTracer]:
+    tracer = RecordingTracer(trace_id="c" * 32)
+    return traced_run(factory, llm, two_sources(), tracer), tracer
+
+
+class TestReflectionLoop:
+    # Live finding 2026-11-24: revision 2 re-added C16, C27 and C31 that the reviewer had
+    # rejected in round 1, and the saved draft contained them. Rejected claims must stay out.
+    def test_a_claim_rejected_for_m3_or_m4_is_not_offered_to_later_revisions(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = reflecting([["M3:C8"], ["M4:C9"], []])
+        run_two_sources(factory, llm)
+        assert '<claim id="C8"' in llm.synth_users[0]
+        assert '<claim id="C8"' not in llm.synth_users[1]
+        assert '<claim id="C8"' not in llm.synth_users[2]
+        assert '<claim id="C9"' not in llm.synth_users[2]
+
+    def test_m5_and_m7_problems_do_not_remove_claims(self, factory: SessionFactory) -> None:
+        llm = reflecting([["M5:C8", "M7:C8"], []])
+        run_two_sources(factory, llm)
+        assert '<claim id="C8"' in llm.synth_users[1]
+
+    def test_no_revision_when_rejections_leave_fewer_than_eight_claims(
+        self, factory: SessionFactory
+    ) -> None:
+        many = [f"M3:C{n}" for n in range(1, 20)]
+        llm = reflecting([many, []])
+        brief_id, _ = run_two_sources(factory, llm)
+        assert len(llm.synth_users) == 1  # the loop stops; draft 1 is kept
+        assert load(factory, brief_id).status == "complete"
+
+    # Scenario review: the fewest-problems rule used to restore a draft with a claim the
+    # reviewer had rejected (false or drifted) just because it had fewer other problems.
+    def test_a_draft_with_a_rejected_claim_loses_to_one_without_it(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = reflecting(
+            [["M4:C8", "M5", "M5"], ["M5"] * 4, ["M5"] * 5],
+            synth_ids_by_call={0: DRAFT_IDS[0], 1: DRAFT_IDS[1], 2: DRAFT_IDS[2]},
+        )
+        brief_id, tracer = run_two_sources(factory, llm)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
+        assert tracer.root is not None
+        assert tracer.root.metadata == {"draft_problem_counts": [3, 4, 5], "selected_draft": 2}
+
+    def test_a_rejected_claim_in_every_draft_falls_back_to_the_usual_rules(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = reflecting(
+            [["M3:C1", "M5", "M5"], ["M5"], ["M5"] * 2],
+            synth_ids_by_call={0: DRAFT_IDS[0], 1: DRAFT_IDS[0], 2: DRAFT_IDS[0]},
+        )
+        brief_id, _ = run_two_sources(factory, llm)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
+
+    # An M1-clean draft whose review failed beats an M1-broken reviewed draft.
+    def test_an_unreviewed_m1_clean_draft_beats_a_reviewed_m1_broken_one(
+        self, factory: SessionFactory
+    ) -> None:
+        error = LLMCallError("reflect", "timeout", "slow", None)
+        llm = reflecting([["M5"]], reflect_errors={1: error}, summary_ids_by_call={0: ["C99"]})
+        brief_id, tracer = run_two_sources(factory, llm)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
+        assert tracer.root is not None
+        assert tracer.root.metadata == {"draft_problem_counts": [2, None], "selected_draft": 2}
+        [(_, scores)] = tracer.sent
+        assert "Reflector problems" not in [score.name for score in scores]
+        assert "Selected draft" in [score.name for score in scores]
+
+    def test_a_clean_first_draft_is_reflected_once_and_saved(self, factory: SessionFactory) -> None:
+        llm = reflecting([[]])
+        brief_id, _ = run_two_sources(factory, llm)
+        assert (len(llm.synth_users), len(llm.reflect_users)) == (1, 1)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
+
+    def test_a_problem_draft_is_revised_and_a_clean_revision_stops_the_loop(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = reflecting([["M5", "M3"], []])
+        brief_id, _ = run_two_sources(factory, llm)
+        assert (len(llm.synth_users), len(llm.reflect_users)) == (2, 2)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
+
+    def test_at_most_two_revisions_and_three_reflect_calls(self, factory: SessionFactory) -> None:
+        llm = reflecting([["M5"], ["M5"], ["M5"], ["M5"]])
+        run_two_sources(factory, llm)
+        assert (len(llm.synth_users), len(llm.reflect_users)) == (3, 3)
+
+    def test_the_revision_is_given_the_previous_draft_and_every_problem(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = reflecting([["M5", "M7"], []])
+        run_two_sources(factory, llm)
+        revise_user = llm.synth_users[1]
+        assert "<previous_draft>" in revise_user and "<problems>" in revise_user
+        assert "problem 1" in revise_user and "fix 2" in revise_user
+        assert "M5" in revise_user and "M7" in revise_user
+        assert "<previous_draft>" not in llm.synth_users[0]
+
+    def test_code_problems_are_fed_to_the_revision_too(self, factory: SessionFactory) -> None:
+        llm = reflecting([[], []], summary_ids_by_call={0: ["C99"]})
+        run_two_sources(factory, llm)
+        # draft 1 is clean for the reflector but has an M1 problem, so it is still revised
+        assert len(llm.synth_users) == 2
+        assert "summary cites C99, which does not exist" in llm.synth_users[1]
+
+    def test_the_fewest_problems_wins(self, factory: SessionFactory) -> None:
+        llm = reflecting([["M5"] * 3, ["M5"], ["M5"] * 2])
+        brief_id, _ = run_two_sources(factory, llm)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
+
+    def test_ties_go_to_the_later_draft(self, factory: SessionFactory) -> None:
+        llm = reflecting([["M5"], ["M5"], ["M5"]])
+        brief_id, _ = run_two_sources(factory, llm)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[2]
+
+    def test_a_draft_with_an_m1_problem_is_set_aside_even_with_fewer_problems(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = reflecting([["M5"] * 5, [], ["M5"] * 6], summary_ids_by_call={1: ["C99"]})
+        brief_id, _ = run_two_sources(factory, llm)
+        record = load(factory, brief_id)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[0]  # draft 3 has 6, draft 1 has 5
+        assert (record.status, record.passed) == ("complete", True)
+
+    def test_when_every_draft_has_an_m1_problem_the_fewest_is_saved_and_fails(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = reflecting(
+            [["M5"] * 3, ["M5"], ["M5"] * 2],
+            summary_ids_by_call={0: ["C99"], 1: ["C99"], 2: ["C99"]},
+        )
+        brief_id, _ = run_two_sources(factory, llm)
+        record = load(factory, brief_id)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
+        assert (record.status, record.passed) == ("complete", False)
+
+    def test_reflector_problems_are_not_stored_as_verdicts(self, factory: SessionFactory) -> None:
+        llm = reflecting([["M3", "M4", "M5", "M7"], []])
+        brief_id, _ = run_two_sources(factory, llm)
+        record = load(factory, brief_id)
+        assert {(v.criterion, v.source) for v in record.verdicts} == {
+            ("M1", "code"),
+            ("M3", "code"),
+        }
+        assert len(record.verdicts) == 1 + 8
+        assert record.rulebook_version == RULEBOOK_VERSION == 2
+        assert all(v.rulebook_version == 2 for v in record.verdicts)
+
+    def test_a_reflect_failure_on_the_first_draft_keeps_it_and_the_run_completes(
+        self, factory: SessionFactory
+    ) -> None:
+        error = LLMCallError("reflect", "schema", "bad", None)
+        llm = reflecting([], reflect_errors={0: error})
+        brief_id, tracer = run_two_sources(factory, llm)
+        record = load(factory, brief_id)
+        assert (record.status, record.passed) == ("complete", True)
+        assert len(llm.synth_users) == 1
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
+        assert tracer.root is not None
+        assert tracer.root.child("reflect-draft").error == "openrouter:reflect: schema (no status)"
+
+    def test_a_revise_failure_keeps_the_best_draft_so_far(self, factory: SessionFactory) -> None:
+        error = LLMCallError("synthesize", "timeout", "slow", None)
+        llm = reflecting([["M5", "M5"], [], []], synth_errors_by_call={1: error})
+        brief_id, tracer = run_two_sources(factory, llm)
+        assert load(factory, brief_id).status == "complete"
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
+        assert len(llm.reflect_users) == 1
+        assert tracer.root is not None
+        assert tracer.root.child("revise-draft").error is not None
+
+    def test_a_synthesis_error_in_a_revision_keeps_the_best_draft(
+        self, factory: SessionFactory
+    ) -> None:
+        # the revision keeps only 2 resolvable claims, so no brief can be built from it
+        llm = reflecting([["M5"], []], synth_ids_by_call={1: ["C98", "C99", *DRAFT_IDS[0][:7]]})
+        brief_id, _ = run_two_sources(factory, llm)
+        assert load(factory, brief_id).status == "complete"
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
+
+    def test_a_reflect_failure_on_a_revision_drops_that_draft_and_keeps_the_earlier_one(
+        self, factory: SessionFactory
+    ) -> None:
+        error = LLMCallError("reflect", "timeout", "slow", None)
+        llm = reflecting([["M5"] * 4], reflect_errors={1: error})
+        brief_id, _ = run_two_sources(factory, llm)
+        assert (len(llm.synth_users), len(llm.reflect_users)) == (2, 2)
+        assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
+
+    def test_a_failing_first_synthesis_still_ends_the_run_in_error(
+        self, factory: SessionFactory
+    ) -> None:
+        error = LLMCallError("synthesize", "schema", "bad", None)
+        llm = reflecting([], synth_errors_by_call={0: error})
+        brief_id, _ = run_two_sources(factory, llm)
+        assert load(factory, brief_id).status == "error"
+        assert llm.reflect_users == []
+
+
+class TestReflectionTrace:
+    def test_each_round_has_reflect_and_revise_stages(self, factory: SessionFactory) -> None:
+        _, tracer = run_two_sources(factory, reflecting([["M5"], []]))
+        assert tracer.root is not None
+        names = [(c.name, c.kind) for c in tracer.root.children][6:]
+        assert names == [
+            ("synthesize-brief", "chain"),
+            ("reflect-draft", "chain"),
+            ("revise-draft", "chain"),
+            ("reflect-draft", "chain"),
+            ("validate-brief", "guardrail"),
+        ]
+        assert all(node.closed and node.error is None for node in tracer.root.walk())
+
+    def test_reflect_draft_reports_the_draft_and_problem_counts_by_criterion(
+        self, factory: SessionFactory
+    ) -> None:
+        _, tracer = run_two_sources(factory, reflecting([["M3", "M5", "M5"], []]))
+        assert tracer.root is not None
+        first, second = [c for c in tracer.root.children if c.name == "reflect-draft"]
+        assert first.input == {"draft": 1} and second.input == {"draft": 2}
+        assert first.output == {"M3": 1, "M4": 0, "M5": 2, "M7": 0, "M1": 0, "total": 3}
+        assert second.output == {"M3": 0, "M4": 0, "M5": 0, "M7": 0, "M1": 0, "total": 0}
+        listed = strings_in(first.metadata["problems"])
+        assert {"problem 1", "problem 2", "problem 3"} <= set(listed)
+
+    def test_revise_draft_reports_the_claims_added_and_removed(
+        self, factory: SessionFactory
+    ) -> None:
+        _, tracer = run_two_sources(factory, reflecting([["M5"], []]))
+        assert tracer.root is not None
+        revise = tracer.root.child("revise-draft")
+        assert revise.input == {"draft": 2}
+        assert revise.output == {"added_claim_ids": ["C9"], "removed_claim_ids": ["C8"]}
+
+    def test_run_metadata_has_the_problem_counts_and_the_selected_draft(
+        self, factory: SessionFactory
+    ) -> None:
+        _, tracer = run_two_sources(factory, reflecting([["M5"] * 3, ["M5"], ["M5"] * 2]))
+        assert tracer.root is not None
+        assert tracer.root.metadata == {"draft_problem_counts": [3, 1, 2], "selected_draft": 2}
+
+    def test_a_failed_reflect_has_no_count_in_the_metadata(self, factory: SessionFactory) -> None:
+        error = LLMCallError("reflect", "timeout", "slow", None)
+        _, tracer = run_two_sources(factory, reflecting([["M5"] * 2], reflect_errors={1: error}))
+        assert tracer.root is not None
+        assert tracer.root.metadata == {"draft_problem_counts": [2, None], "selected_draft": 1}
+
+    def test_reflection_scores_follow_the_commit(self, factory: SessionFactory) -> None:
+        brief_id = new_brief(factory)
+        seen: list[str] = []
+        tracer = RecordingTracer(
+            trace_id="c" * 32, on_scores=lambda: seen.append(load(factory, brief_id).status)
+        )
+        llm = reflecting([["M5"] * 3, ["M5"], ["M5"] * 2])
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources(), tracer))
+        assert seen == ["complete"]
+        [(_, scores)] = tracer.sent
+        assert scores[-3:] == [
+            Score("Reflection rounds", 3.0, "NUMERIC", None, {}, f"{'c' * 32}-reflection-rounds"),
+            Score(
+                "Selected draft", 2.0, "NUMERIC", "draft 2 of 3", {}, f"{'c' * 32}-selected-draft"
+            ),
+            Score("Reflector problems", 1.0, "NUMERIC", None, {}, f"{'c' * 32}-reflector-problems"),
+        ]

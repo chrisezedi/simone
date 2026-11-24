@@ -1,0 +1,210 @@
+"""Stage 5, Cross-check: one LLM call finds duplicate claims; code applies it.
+
+The model sees claim text and source details only (never page text or quotes) and returns ids.
+It never writes claim text: a merged claim takes the canonical member's own text, and code
+builds quotes, source ids, support and disputed. Model mistakes are cleaned up, never trusted.
+"""
+
+import re
+from dataclasses import dataclass
+from html import escape
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+from simone.pipeline.extract import IdentifiedCandidate
+from simone.pipeline.llm_protocol import StructuredLLM
+from simone.pipeline.origins import origin_map, origin_seed
+from simone.pipeline.prompts import load_prompt
+from simone.pipeline.schemas import Quote
+from simone.pipeline.search_stage import SourceDoc
+
+_CLOSING_TAG = re.compile(r"</(\s*claim)", re.IGNORECASE)
+
+
+class SourceGroupOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_ids: list[str]
+    reason: str
+
+
+class ClaimGroupOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim_ids: list[str]
+    canonical_claim_id: str
+
+
+class ContradictionOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    claim_ids: list[str]
+    explanation: str
+
+
+class CrossCheckOutput(BaseModel):
+    # No size or uniqueness constraints: strict structured output does not support them, and
+    # code sanitises the lists instead.
+    model_config = ConfigDict(extra="forbid")
+
+    source_groups: list[SourceGroupOut]
+    claim_groups: list[ClaimGroupOut]
+    contradictions: list[ContradictionOut]
+
+
+@dataclass(frozen=True)
+class MergedClaim:
+    id: str
+    text: str
+    quotes: list[Quote]
+    source_ids: list[str]
+    support: Literal["corroborated", "single_source"]
+    disputed: bool
+
+
+@dataclass(frozen=True)
+class Contradiction:
+    claim_ids: list[str]
+    explanation: str
+
+
+@dataclass(frozen=True)
+class CrossCheckResult:
+    claims: list[MergedClaim]
+    origin_of: dict[str, str]
+    contradictions: list[Contradiction]
+    # Counts after clean-up, for the trace only.
+    source_group_count: int = 0
+    claim_group_count: int = 0
+
+
+def _claim_element(claim: IdentifiedCandidate, source: SourceDoc | None) -> str:
+    text = _CLOSING_TAG.sub(r"<\\/\1", claim.text)
+    attrs = {
+        "id": claim.id,
+        "hedged": "true" if claim.hedged else "false",
+        "source_id": claim.source_id,
+        "source_title": source.title if source else "unknown",
+        "source_publisher": source.publisher if source else "unknown",
+        "source_author": (source.author if source and source.author else "unknown"),
+    }
+    rendered = " ".join(f'{key}="{escape(value)}"' for key, value in attrs.items())
+    return f"<claim {rendered}>{text}</claim>"
+
+
+def _user_message(
+    topic: str, claims: list[IdentifiedCandidate], sources: dict[str, SourceDoc]
+) -> str:
+    elements = "\n".join(_claim_element(c, sources.get(c.source_id)) for c in claims)
+    return f"<topic>{topic}</topic>\n<claims>\n{elements}\n</claims>"
+
+
+def _valid_groups(
+    output: CrossCheckOutput, by_id: dict[str, IdentifiedCandidate]
+) -> list[tuple[list[str], str]]:
+    """Clean claim groups: (member ids in the model's order, canonical id)."""
+    taken: set[str] = set()
+    groups: list[tuple[list[str], str]] = []
+    for raw in output.claim_groups:
+        members = [cid for cid in dict.fromkeys(raw.claim_ids) if cid in by_id and cid not in taken]
+        if len(members) < 2:
+            continue
+        taken.update(members)
+        canonical = raw.canonical_claim_id if raw.canonical_claim_id in members else members[0]
+        groups.append((members, canonical))
+    return groups
+
+
+def _quotes_and_sources(
+    members: list[str], canonical: str, by_id: dict[str, IdentifiedCandidate]
+) -> tuple[list[Quote], list[str]]:
+    """One quote per source: the canonical member's, else the first member from that source."""
+    quote_for: dict[str, str] = {}
+    for cid in [canonical, *members]:
+        member = by_id[cid]
+        quote_for.setdefault(member.source_id, member.quote)
+    source_order = list(
+        dict.fromkeys([by_id[canonical].source_id, *(by_id[m].source_id for m in members)])
+    )
+    return [Quote(source_id=sid, text=quote_for[sid]) for sid in source_order], source_order
+
+
+def cross_check(
+    claims: list[IdentifiedCandidate],
+    sources: list[SourceDoc],
+    topic: str,
+    llm: StructuredLLM,
+) -> CrossCheckResult:
+    source_by_id = {source.id: source for source in sources}
+    output = llm.structured(
+        "cross_check",
+        system=load_prompt("cross_check"),
+        user=_user_message(topic, claims, source_by_id),
+        schema=CrossCheckOutput,
+    )
+    by_id = {c.id: c for c in claims}
+    position = {c.id: i for i, c in enumerate(claims)}
+    origin_of = origin_map(
+        {s.id: origin_seed(s.url) for s in sources}, [g.source_ids for g in output.source_groups]
+    )
+
+    groups = _valid_groups(output, by_id)
+    merged_id: dict[str, str] = {}  # every claim id -> the id of the claim it ends up in
+    for members, canonical in groups:
+        for cid in members:
+            merged_id[cid] = canonical
+    for claim in claims:
+        merged_id.setdefault(claim.id, claim.id)
+
+    # Contradictions, mapped onto merged claim ids.
+    contradictions: list[Contradiction] = []
+    in_conflict: set[str] = set()
+    for raw in output.contradictions:
+        ids = list(dict.fromkeys(merged_id[c] for c in raw.claim_ids if c in merged_id))
+        explanation = raw.explanation.strip()
+        if not explanation:
+            continue
+        if len(ids) == 1 and len({c for c in raw.claim_ids if c in merged_id}) >= 2:
+            # Claims that were merged into one disagree with each other: the merged claim is
+            # disputed (so it cannot be a hook) rather than losing that information.
+            in_conflict.add(ids[0])
+            continue
+        if len(ids) < 2:
+            continue
+        contradictions.append(Contradiction(ids, explanation))
+        in_conflict.update(ids)
+
+    def build(members: list[str], canonical: str) -> MergedClaim:
+        quotes, source_ids = _quotes_and_sources(members, canonical, by_id)
+        origins = {origin_of.get(sid, sid) for sid in source_ids}
+        return MergedClaim(
+            id=canonical,
+            text=by_id[canonical].text,
+            quotes=quotes,
+            source_ids=source_ids,
+            support="corroborated" if len(origins) >= 2 else "single_source",
+            disputed=any(by_id[m].hedged for m in members) or canonical in in_conflict,
+        )
+
+    # A merged claim sits where its earliest member was, so the original order is kept.
+    placed: list[tuple[int, MergedClaim]] = []
+    grouped = {cid for members, _ in groups for cid in members}
+    for members, canonical in groups:
+        placed.append((min(position[m] for m in members), build(members, canonical)))
+    for claim in claims:
+        if claim.id not in grouped:
+            placed.append((position[claim.id], build([claim.id], claim.id)))
+    placed.sort(key=lambda item: item[0])
+    source_group_count = sum(
+        1
+        for g in output.source_groups
+        if len({sid for sid in g.source_ids if sid in source_by_id}) >= 2
+    )
+    return CrossCheckResult(
+        [m for _, m in placed],
+        origin_of,
+        contradictions,
+        source_group_count=source_group_count,
+        claim_group_count=len(groups),
+    )

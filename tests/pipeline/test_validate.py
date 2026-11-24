@@ -1,10 +1,11 @@
 """validate_brief: each M1 invariant failing on its own, plus the per-claim M3 quote check."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
 
-from simone.pipeline.extract import IdentifiedCandidate
+from simone.pipeline.cross_check import MergedClaim
 from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
 from simone.pipeline.search_stage import SourceDoc
 from simone.pipeline.validate import ValidationResult, validate_brief
@@ -38,13 +39,15 @@ class World:
 
     def __init__(self, claims: int = 8) -> None:
         numbers = list(range(1, claims + 1))
-        self.verified = [
-            IdentifiedCandidate(
+        self.origin_of = {"S1": "s1.example.com", "S2": "s2.example.com"}
+        self.merged = [
+            MergedClaim(
                 id=f"C{n}",
-                source_id=source_of(n),
                 text=f"Fact number {n} is true.",
-                quote=quote_text(n),
-                hedged=False,
+                quotes=[Quote(source_id=source_of(n), text=quote_text(n))],
+                source_ids=[source_of(n)],
+                support="single_source",
+                disputed=False,
             )
             for n in numbers
         ]
@@ -62,13 +65,13 @@ class World:
                 Claim(
                     id=c.id,
                     text=c.text,
-                    quotes=[Quote(source_id=c.source_id, text=c.quote)],
-                    source_ids=[c.source_id],
-                    support="single_source",
-                    disputed=False,
+                    quotes=c.quotes,
+                    source_ids=c.source_ids,
+                    support=c.support,
+                    disputed=c.disputed,
                     hook_potential=False,
                 )
-                for c in self.verified
+                for c in self.merged
             ],
             key_points=[KeyPoint(id=f"K{i}", text="K.", claim_ids=["C3"]) for i in range(1, 6)],
             caveats=[Cited(text="Caveat.", claim_ids=["C4"])],
@@ -81,9 +84,22 @@ class World:
     def validate(self, brief: Brief | None = None) -> ValidationResult:
         return validate_brief(
             brief if brief is not None else self.brief,
-            verified=self.verified,
+            merged=self.merged,
+            origin_of=self.origin_of,
             sources=self.sources,
         )
+
+
+def corroborate(world: "World", claim_id: str = "C1") -> Brief:
+    """C1 backed by S1 and S2: its S2 quote is C2's sentence, which S2's page contains."""
+    quotes = [Quote(source_id="S1", text=quote_text(1)), Quote(source_id="S2", text=quote_text(2))]
+    index = next(i for i, c in enumerate(world.merged) if c.id == claim_id)
+    world.merged[index] = replace(
+        world.merged[index], quotes=quotes, source_ids=["S1", "S2"], support="corroborated"
+    )
+    return replace_claim(
+        world.brief, claim_id, quotes=quotes, source_ids=["S1", "S2"], support="corroborated"
+    )
 
 
 def replace_claim(brief: Brief, claim_id: str, **changes: object) -> Brief:
@@ -102,8 +118,8 @@ def test_valid_brief_passes() -> None:
 class TestUniqueIds:
     def test_duplicate_claim_id(self) -> None:
         world = World()
-        duplicate = world.verified[0]
-        world.verified[1] = duplicate  # same id, text and quote as C1
+        duplicate = world.merged[0]
+        world.merged[1] = duplicate  # same id, text and quote as C1
         claims = [world.brief.claims[0], world.brief.claims[0].model_copy()]
         claims += world.brief.claims[2:]
         angle = Cited(text="A.", claim_ids=["C1"])  # C2 no longer exists
@@ -210,8 +226,8 @@ class TestQuotesReverified:
     def test_quote_too_short_fails(self) -> None:
         world = World()
         short = "alpha1 beta1 gamma1"
-        world.verified[0] = IdentifiedCandidate("C1", "S1", "Fact number 1 is true.", short, False)
         quotes = [Quote(source_id="S1", text=short)]
+        world.merged[0] = replace(world.merged[0], quotes=quotes)
         result = world.validate(replace_claim(world.brief, "C1", quotes=quotes))
         assert result.m1_passed is False
         assert [(v.claim_id, v.reason) for v in result.m3 if not v.passed] == [("C1", "too_short")]
@@ -222,21 +238,19 @@ class TestClaimMatchesVerifiedCandidate:
         world = World()
         result = world.validate(replace_claim(world.brief, "C1", text="Something else."))
         assert result.m1_passed is False
-        assert result.problems == ["C1 text differs from the verified claim"]
+        assert result.problems == ["C1 text differs from the cross-checked claim"]
 
     def test_unknown_claim_id(self) -> None:
         world = World()
-        world.verified[0] = IdentifiedCandidate(
-            "C50", "S1", "Fact number 1 is true.", quote_text(1), False
-        )
+        world.merged[0] = replace(world.merged[0], id="C50")
         result = world.validate()
-        assert result.problems == ["C1 is not a verified claim"]
+        assert result.problems == ["C1 is not a cross-checked claim"]
 
     def test_quote_text_changed(self) -> None:
         world = World()
         altered = Quote(source_id="S1", text=quote_text(3))  # real, but not C1's quote
         result = world.validate(replace_claim(world.brief, "C1", quotes=[altered]))
-        assert result.problems == ["C1 quotes differ from the verified claim"]
+        assert result.problems == ["C1 quotes differ from the cross-checked claim"]
 
     def test_source_ids_changed(self) -> None:
         world = World()
@@ -245,13 +259,11 @@ class TestClaimMatchesVerifiedCandidate:
         brief = replace_claim(world.brief, "C1", source_ids=["S2"], quotes=quotes)
         result = world.validate(brief)
         assert result.m1_passed is False
-        assert "C1 source_ids differ from the verified claim" in result.problems
+        assert "C1 source_ids differ from the cross-checked claim" in result.problems
 
     def test_disputed_text_may_wrap_the_verified_text(self) -> None:
         world = World()
-        world.verified[0] = IdentifiedCandidate(
-            "C1", "S1", "MRI shows it is true.", quote_text(1), True
-        )
+        world.merged[0] = replace(world.merged[0], text="MRI shows it is true.", disputed=True)
         text = "According to Nature, MRI shows it is true."
         result = world.validate(replace_claim(world.brief, "C1", text=text, disputed=True))
         assert result.m1_passed is True
@@ -259,25 +271,24 @@ class TestClaimMatchesVerifiedCandidate:
 
     def test_disputed_first_letter_case_is_ignored(self) -> None:
         world = World()
-        world.verified[0] = IdentifiedCandidate(
-            "C1", "S1", "Sleep helps memory.", quote_text(1), True
-        )
+        world.merged[0] = replace(world.merged[0], text="Sleep helps memory.", disputed=True)
         text = "According to Dr X, sleep helps memory."
         result = world.validate(replace_claim(world.brief, "C1", text=text, disputed=True))
         assert result.problems == []
 
     def test_disputed_text_without_the_verified_text_fails(self) -> None:
         world = World()
+        world.merged[0] = replace(world.merged[0], disputed=True)
         result = world.validate(
             replace_claim(world.brief, "C1", text="According to X, nothing.", disputed=True)
         )
-        assert result.problems == ["C1 text does not contain the verified claim"]
+        assert result.problems == ["C1 text does not contain the cross-checked claim"]
 
     def test_undisputed_text_must_be_exact(self) -> None:
         world = World()
         text = "According to X, fact number 1 is true."
         result = world.validate(replace_claim(world.brief, "C1", text=text))
-        assert result.problems == ["C1 text differs from the verified claim"]
+        assert result.problems == ["C1 text differs from the cross-checked claim"]
 
 
 class TestHookPotential:
@@ -289,16 +300,83 @@ class TestHookPotential:
 
     def test_hook_must_not_be_disputed(self) -> None:
         world = World()
-        brief = replace_claim(
-            world.brief, "C1", hook_potential=True, support="corroborated", disputed=True
-        )
+        brief = replace_claim(corroborate(world), "C1", hook_potential=True, disputed=True)
+        world.merged[0] = replace(world.merged[0], disputed=True)
         result = world.validate(brief)
         assert result.problems == ["C1 has hook_potential but is disputed"]
 
     def test_corroborated_undisputed_hook_is_fine(self) -> None:
         world = World()
-        brief = replace_claim(world.brief, "C1", hook_potential=True, support="corroborated")
+        brief = replace_claim(corroborate(world), "C1", hook_potential=True)
         assert world.validate(brief).m1_passed is True
+
+
+class TestSupport:
+    def test_corroborated_across_two_origins_passes(self) -> None:
+        world = World()
+        result = world.validate(corroborate(world))
+        assert result.m1_passed is True
+        assert all(v.passed for v in result.m3)
+
+    def test_two_sources_from_one_origin_cannot_be_corroborated(self) -> None:
+        world = World()
+        brief = corroborate(world)
+        world.origin_of = {"S1": "same-work", "S2": "same-work"}
+        result = world.validate(brief)
+        assert result.m1_passed is False
+        assert result.problems == ["C1 is corroborated but its sources span 1 origin(s)"]
+
+    def test_two_independent_origins_cannot_be_single_source(self) -> None:
+        world = World()
+        brief = replace_claim(corroborate(world), "C1", support="single_source")
+        result = world.validate(brief)
+        assert result.problems == ["C1 is single_source but its sources span 2 origin(s)"]
+
+    def test_one_source_cannot_be_corroborated(self) -> None:
+        world = World()
+        result = world.validate(replace_claim(world.brief, "C1", support="corroborated"))
+        assert result.problems == ["C1 is corroborated but its sources span 1 origin(s)"]
+
+    def test_source_missing_from_origin_map_counts_as_its_own_origin(self) -> None:
+        world = World()
+        brief = corroborate(world)
+        world.origin_of = {}
+        assert world.validate(brief).m1_passed is True
+
+    def test_disputed_flag_must_match_cross_check(self) -> None:
+        world = World()
+        world.merged[0] = replace(world.merged[0], disputed=True)
+        result = world.validate()
+        assert "C1 disputed differs from the cross-checked claim" in result.problems
+
+
+class TestOneQuotePerSource:
+    def test_quote_of_a_corroborated_claim_is_checked_against_its_own_source(self) -> None:
+        world = World()
+        brief = corroborate(world)
+        # C3's sentence is only on S1's page, so a quote of it "from S2" must fail.
+        wrong = [
+            Quote(source_id="S1", text=quote_text(1)),
+            Quote(source_id="S2", text=quote_text(3)),
+        ]
+        world.merged[0] = replace(world.merged[0], quotes=wrong)
+        result = world.validate(replace_claim(brief, "C1", quotes=wrong))
+        assert result.m1_passed is False
+        assert [(v.claim_id, v.reason) for v in result.m3 if not v.passed] == [("C1", "not_found")]
+        assert result.problems == ["C1 quote from S2 failed verification: not_found"]
+
+    def test_missing_quote_for_a_source(self) -> None:
+        world = World()
+        brief = corroborate(world)
+        one = [brief.claims[0].quotes[0]]
+        result = world.validate(replace_claim(brief, "C1", quotes=one))
+        assert "C1 has 1 quotes for 2 source ids" in result.problems
+
+    def test_source_listed_twice(self) -> None:
+        world = World()
+        brief = replace_claim(world.brief, "C1", source_ids=["S1", "S1"])
+        result = world.validate(brief)
+        assert "C1 lists source S1 more than once" in result.problems
 
 
 class TestCounts:
@@ -313,8 +391,8 @@ class TestCounts:
 
     def test_too_many_claims(self) -> None:
         world = World(claims=15)
-        extra = IdentifiedCandidate("C16", "S1", "Fact 16.", quote_text(1), False)
-        world.verified.append(extra)
+        extra = replace(world.merged[0], id="C16", text="Fact 16.")
+        world.merged.append(extra)
         claim = world.brief.claims[0].model_copy(update={"id": "C16", "text": "Fact 16."})
         brief = world.brief.model_copy(update={"claims": [*world.brief.claims, claim]})
         result = world.validate(brief)

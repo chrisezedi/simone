@@ -129,10 +129,11 @@ def test_dropped_hits_do_not_block_duplicates_of_usable_ones() -> None:
     assert urls(run_search(["a", "b"], search)) == ["https://a.com/1"]
 
 
-def test_publisher_strips_leading_www_only() -> None:
+def test_publisher_is_the_registrable_domain() -> None:
+    # Was hostname-without-www; feature 2 makes it the registrable domain (spec, S4).
     search = fake({"a": [hit("https://www.bbc.com/news/1", 1), hit("https://news.bbc.co.uk/x", 2)]})
     result = run_search(["a"], search)
-    assert [s.publisher for s in result.sources] == ["bbc.com", "news.bbc.co.uk"]
+    assert [s.publisher for s in result.sources] == ["bbc.com", "bbc.co.uk"]
 
 
 def test_source_carries_metadata_and_text() -> None:
