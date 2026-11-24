@@ -1,4 +1,4 @@
-"""Pipeline entry points: Plan, Search, Extract, Verify, Synthesize, then an ``error`` for now."""
+"""Pipeline entry points: Plan, Search, Extract, Verify, Synthesize, Validate, Save."""
 
 import logging
 from collections.abc import Callable
@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Literal
 
 from simone.config import PINS
-from simone.db.briefs_repo import Pins, finish_brief, set_topic_type
+from simone.db.briefs_repo import Pins, VerdictRow, complete_brief, finish_brief, set_topic_type
 from simone.db.connection import SessionFactory
 from simone.llm.errors import LLMCallError
 from simone.pipeline.extract import AllSourcesFailedError, extract_all
@@ -16,6 +16,8 @@ from simone.pipeline.plan import plan
 from simone.pipeline.quotes import verify_all
 from simone.pipeline.search_stage import SearchProvider, run_search
 from simone.pipeline.synthesize import SynthesisError, synthesize
+from simone.pipeline.validate import ValidationResult, validate_brief
+from simone.rulebook import RULEBOOK_VERSION
 from simone.search.exa_search import SearchError
 
 logger = logging.getLogger(__name__)
@@ -77,6 +79,29 @@ def _finish(
         )
 
 
+def _verdict_rows(result: ValidationResult) -> list[VerdictRow]:
+    m1 = VerdictRow(
+        criterion="M1",
+        source="code",
+        claim_id=None,
+        verdict="pass" if result.m1_passed else "fail",
+        reason="; ".join(result.problems) or None,
+        rulebook_version=RULEBOOK_VERSION,
+    )
+    m3 = [
+        VerdictRow(
+            criterion="M3",
+            source="code",
+            claim_id=v.claim_id,
+            verdict="pass" if v.passed else "fail",
+            reason=v.reason,
+            rulebook_version=RULEBOOK_VERSION,
+        )
+        for v in result.m3
+    ]
+    return [m1, *m3]
+
+
 def _run_stages(brief_id: str, topic: str, deps: PipelineDeps) -> None:
     planned = plan(topic, deps.llm, today=deps.clock().date())
     with deps.sessions() as session:
@@ -105,9 +130,23 @@ def _run_stages(brief_id: str, topic: str, deps: PipelineDeps) -> None:
             f"{len(verified.claims)} verified claims (needs {MIN_VERIFIED_CLAIMS})",
         )
         return
-    synthesize(topic, planned.topic_type, deps.clock(), verified.claims, found.sources, deps.llm)
-    # Temporary until the validate stage lands (task 10).
-    _finish(deps, brief_id, "error", "pipeline incomplete: after synthesize")
+    brief = synthesize(
+        topic, planned.topic_type, deps.clock(), verified.claims, found.sources, deps.llm
+    )
+    result = validate_brief(brief, verified=verified.claims, sources=found.sources)
+    # Feature-1 temporary scope: passed is the code verdicts only (the judge arrives in feature 3).
+    passed = result.m1_passed and all(v.passed for v in result.m3)
+    with deps.sessions() as session:
+        # False means the brief is no longer running: stop quietly.
+        complete_brief(
+            session,
+            brief_id,
+            brief=brief,
+            passed=passed,
+            verdicts=_verdict_rows(result),
+            rulebook_version=RULEBOOK_VERSION,
+            pins=deps.pins,
+        )
 
 
 def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:

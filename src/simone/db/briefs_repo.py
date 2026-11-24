@@ -205,26 +205,75 @@ def finish_brief(
     return True
 
 
-def insert_verdicts(session: Session, brief_id: str, verdicts: list[VerdictRow]) -> None:
-    """Insert verdict rows for a brief in one transaction."""
+def _insert_verdict_rows(session: Session, brief_id: str, verdicts: list[VerdictRow]) -> None:
     if not verdicts:
         return
+    session.execute(
+        insert(VerdictRecordRow),
+        [
+            {
+                "brief_id": brief_id,
+                "criterion": v.criterion,
+                "source": v.source,
+                "claim_id": v.claim_id,
+                "verdict": v.verdict,
+                "reason": v.reason,
+                "rulebook_version": v.rulebook_version,
+            }
+            for v in verdicts
+        ],
+    )
+
+
+def insert_verdicts(session: Session, brief_id: str, verdicts: list[VerdictRow]) -> None:
+    """Insert verdict rows for a brief in one transaction."""
     with _unit_of_work(session):
-        session.execute(
-            insert(VerdictRecordRow),
-            [
-                {
-                    "brief_id": brief_id,
-                    "criterion": v.criterion,
-                    "source": v.source,
-                    "claim_id": v.claim_id,
-                    "verdict": v.verdict,
-                    "reason": v.reason,
-                    "rulebook_version": v.rulebook_version,
-                }
-                for v in verdicts
-            ],
+        _insert_verdict_rows(session, brief_id, verdicts)
+
+
+def complete_brief(
+    session: Session,
+    brief_id: str,
+    *,
+    brief: Brief,
+    passed: bool,
+    verdicts: list[VerdictRow],
+    rulebook_version: int,
+    pins: Pins,
+) -> bool:
+    """Complete a running brief: status update, verdict rows and event in one transaction.
+
+    Returns ``False`` (writing nothing) when the brief is not running. Any database failure rolls
+    everything back and re-raises.
+    """
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
+        .values(
+            status="complete",
+            passed=passed,
+            brief=brief.model_dump(mode="json"),
+            error_detail=None,
+            rulebook_version=rulebook_version,
+            pins=pins.model_dump(mode="json"),
+            heartbeat_at=None,
+            updated_at=sa.func.now(),
         )
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        updated: str | None = session.execute(stmt).scalar_one_or_none()
+        if updated is None:
+            return False
+        _insert_verdict_rows(session, brief_id, verdicts)
+        session.execute(
+            insert(BriefEventRow).values(
+                brief_id=brief_id,
+                kind="status_changed",
+                detail={"from": "running", "to": "complete"},
+            )
+        )
+    return True
 
 
 def get_brief(session: Session, brief_id: str) -> BriefRecord | None:

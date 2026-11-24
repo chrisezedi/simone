@@ -14,6 +14,7 @@ from simone.config import Settings, load_settings
 from simone.db.briefs_repo import (
     Pins,
     VerdictRow,
+    complete_brief,
     create_running_brief,
     finish_brief,
     insert_verdicts,
@@ -266,7 +267,46 @@ def seed_complete_brief(engine: sa.Engine) -> str:
     return brief_id
 
 
+def seed_validated_brief(engine: sa.Engine) -> str:
+    factory = session_factory(engine)
+    with factory() as db:
+        brief_id = create_running_brief(db, topic="validated", origin="api", forced=False)
+        verdicts = [
+            VerdictRow(
+                criterion="M1", source="code", claim_id=None, verdict="fail",
+                reason="K3 cites C99, which does not exist", rulebook_version=1,
+            ),
+            VerdictRow(
+                criterion="M3", source="code", claim_id="C1", verdict="pass",
+                reason=None, rulebook_version=1,
+            ),
+        ]  # fmt: skip
+        assert complete_brief(
+            db, brief_id, brief=make_brief(), passed=False, verdicts=verdicts,
+            rulebook_version=1, pins=PINS,
+        )  # fmt: skip
+    return brief_id
+
+
 class TestGetBrief:
+    def test_returns_verdicts_of_a_completed_brief(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        brief_id = seed_validated_brief(migrated_engine)
+        body = client.get(f"/briefs/{brief_id}").json()
+        assert (body["status"], body["passed"], body["rulebook_version"]) == ("complete", False, 1)
+        assert body["brief"]["topic"] == "why we procrastinate"
+        assert body["verdicts"] == [
+            {
+                "criterion": "M1", "source": "code", "claim_id": None, "verdict": "fail",
+                "reason": "K3 cites C99, which does not exist",
+            },
+            {
+                "criterion": "M3", "source": "code", "claim_id": "C1", "verdict": "pass",
+                "reason": None,
+            },
+        ]  # fmt: skip
+
     def test_returns_contract_fields(self, client: TestClient, migrated_engine: sa.Engine) -> None:
         brief_id = seed_complete_brief(migrated_engine)
         response = client.get(f"/briefs/{brief_id}")

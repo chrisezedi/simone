@@ -17,6 +17,7 @@ from simone.db.briefs_repo import (
     Status,
     StepPin,
     VerdictRow,
+    complete_brief,
     create_running_brief,
     finish_brief,
     get_brief,
@@ -307,6 +308,92 @@ class TestVerdicts:
                 {"id": brief_id},
             )
         assert isinstance(excinfo.value.orig, psycopg.errors.CheckViolation)
+
+
+def verdict_count(session: Session, brief_id: str) -> int:
+    result = session.execute(
+        sa.text("SELECT count(*) FROM verdicts WHERE brief_id = :id"), {"id": brief_id}
+    ).scalar_one()
+    assert isinstance(result, int)
+    return result
+
+
+def two_verdicts() -> list[VerdictRow]:
+    return [
+        VerdictRow(
+            criterion="M1", source="code", claim_id=None, verdict="pass",
+            reason=None, rulebook_version=1,
+        ),
+        VerdictRow(
+            criterion="M3", source="code", claim_id="C1", verdict="fail",
+            reason="not_found", rulebook_version=1,
+        ),
+    ]  # fmt: skip
+
+
+class TestCompleteBrief:
+    def test_writes_status_verdicts_and_event_together(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        brief = make_brief()
+        verdicts = two_verdicts()
+
+        ok = complete_brief(
+            session, brief_id, brief=brief, passed=False, verdicts=verdicts,
+            rulebook_version=1, pins=PINS,
+        )  # fmt: skip
+
+        assert ok is True
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert (record.status, record.passed, record.rulebook_version) == ("complete", False, 1)
+        assert record.brief == brief
+        assert record.pins == PINS
+        assert record.verdicts == verdicts
+        assert events(session, brief_id) == ["created", "status_changed"]
+        assert row(session, brief_id)[2] is False  # heartbeat cleared
+
+    def test_returns_false_and_writes_nothing_when_not_running(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        assert finish_brief(
+            session, brief_id, status="error", passed=None, brief=None,
+            error_detail="first", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+
+        ok = complete_brief(
+            session, brief_id, brief=make_brief(), passed=True, verdicts=two_verdicts(),
+            rulebook_version=1, pins=PINS,
+        )  # fmt: skip
+
+        assert ok is False
+        assert verdict_count(session, brief_id) == 0
+        assert events(session, brief_id) == ["created", "status_changed"]
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert (record.status, record.error_detail) == ("error", "first")
+
+    def test_unknown_id_returns_false(self, session: Session) -> None:
+        assert not complete_brief(
+            session, "b_missing", brief=make_brief(), passed=True, verdicts=[],
+            rulebook_version=1, pins=PINS,
+        )  # fmt: skip
+
+    def test_database_failure_rolls_everything_back(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        # Postgres text cannot hold a NUL character, so this insert fails after the update ran.
+        bad = VerdictRow(
+            criterion="M1", source="code", claim_id=None, verdict="fail",
+            reason="a\x00b", rulebook_version=1,
+        )  # fmt: skip
+
+        with pytest.raises(sa.exc.DBAPIError):
+            complete_brief(
+                session, brief_id, brief=make_brief(), passed=True, verdicts=[bad],
+                rulebook_version=1, pins=PINS,
+            )  # fmt: skip
+
+        assert row(session, brief_id)[0] == "running"
+        assert verdict_count(session, brief_id) == 0
+        assert events(session, brief_id) == ["created"]
 
 
 class TestGetBrief:

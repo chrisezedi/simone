@@ -1,6 +1,7 @@
 """run_pipeline tests: fakes for LLM, search and clock; a real simone_test database."""
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 
@@ -10,12 +11,22 @@ from pydantic import BaseModel
 from sqlmodel import Session
 
 from simone.config import PINS
-from simone.db.briefs_repo import BriefRecord, create_running_brief, finish_brief, get_brief
+from simone.db.briefs_repo import (
+    BriefRecord,
+    VerdictRow,
+    create_running_brief,
+    finish_brief,
+    get_brief,
+)
 from simone.db.connection import SessionFactory, session_factory
 from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.extract import ExtractOutput
+from simone.pipeline.extract import ExtractOutput, IdentifiedCandidate
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
+from simone.pipeline.schemas import Brief
+from simone.pipeline.search_stage import SourceDoc
 from simone.pipeline.synthesize import SynthOutput
+from simone.pipeline.validate import ClaimQuoteVerdict, ValidationResult
+from simone.rulebook import RULEBOOK_VERSION
 from simone.search.exa_search import SearchError, SearchHit, SearchResponse
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
@@ -36,6 +47,8 @@ class FakeLLM:
     synth_error: Exception | None = None
     synth_ids: list[str] | None = None
     synth_users: list[str] = field(default_factory=list)
+    summary_claim_ids: list[str] | None = None
+    on_synthesize: Callable[[], None] | None = None
 
     def structured[T: BaseModel](
         self, step: StepName, *, system: str, user: str, schema: type[T]
@@ -60,13 +73,15 @@ class FakeLLM:
     def _synthesize[T: BaseModel](self, user: str, schema: type[T]) -> T:
         assert schema is SynthOutput
         self.synth_users.append(user)
+        if self.on_synthesize is not None:
+            self.on_synthesize()
         if self.synth_error is not None:
             raise self.synth_error
         ids = self.synth_ids or [f"C{n}" for n in range(1, 9)]
         return schema.model_validate(
             {
                 "claim_ids": ids,
-                "summary": {"text": "S.", "claim_ids": ids[:1]},
+                "summary": {"text": "S.", "claim_ids": self.summary_claim_ids or ids[:1]},
                 "angle": {"text": "A.", "claim_ids": ids[:1]},
                 "key_points": [{"text": "K.", "claim_ids": ids[:1]}] * 5,
                 "caveats": [],
@@ -126,14 +141,16 @@ def deps_for(factory: SessionFactory, llm: FakeLLM, search: FakeSearch) -> Pipel
     return PipelineDeps(llm=llm, search=search, sessions=factory, clock=lambda: NOW, pins=PINS)
 
 
-def test_happy_path_ends_incomplete_after_synthesize(factory: SessionFactory) -> None:
+def test_happy_path_completes_with_validated_brief(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     llm = FakeLLM(topic_type="current")
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
-    assert record.status == "error"
-    assert record.error_detail == "pipeline incomplete: after synthesize"
+    assert (record.status, record.passed, record.error_detail) == ("complete", True, None)
+    assert record.rulebook_version == RULEBOOK_VERSION
+    assert record.brief is not None
+    assert len(record.brief.claims) == 8
     assert record.topic_type == "current"
     assert record.pins == PINS
     assert search.asked == QUERIES
@@ -211,7 +228,7 @@ def test_make_runner_binds_deps(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     runner = make_runner(deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])))
     runner(brief_id, TOPIC)
-    assert load(factory, brief_id).error_detail == "pipeline incomplete: after synthesize"
+    assert load(factory, brief_id).status == "complete"
 
 
 def test_failing_source_does_not_fail_the_run(factory: SessionFactory) -> None:
@@ -220,7 +237,7 @@ def test_failing_source_does_not_fail_the_run(factory: SessionFactory) -> None:
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
-    assert record.error_detail == "pipeline incomplete: after synthesize"
+    assert record.status == "complete"
     assert len(llm.extract_users) == 2
 
 
@@ -279,3 +296,81 @@ def test_synthesize_llm_error_becomes_error_detail(factory: SessionFactory) -> N
         "error",
         "openrouter:synthesize: schema (no status)",
     )
+
+
+def run_one(factory: SessionFactory, llm: FakeLLM) -> tuple[str, BriefRecord]:
+    brief_id = new_brief(factory)
+    search = FakeSearch([hit("https://a.com/1", 1)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
+    return brief_id, load(factory, brief_id)
+
+
+def test_verdict_rows_are_one_m1_and_one_m3_per_claim(factory: SessionFactory) -> None:
+    _, record = run_one(factory, FakeLLM())
+    expected = [
+        VerdictRow(
+            criterion="M1", source="code", claim_id=None, verdict="pass",
+            reason=None, rulebook_version=RULEBOOK_VERSION,
+        ),
+        *[
+            VerdictRow(
+                criterion="M3", source="code", claim_id=f"C{n}", verdict="pass",
+                reason=None, rulebook_version=RULEBOOK_VERSION,
+            )
+            for n in range(1, 9)
+        ],
+    ]  # fmt: skip
+    assert sorted(record.verdicts, key=lambda v: (v.criterion, v.claim_id or "")) == sorted(
+        expected, key=lambda v: (v.criterion, v.claim_id or "")
+    )
+
+
+def test_m1_failure_still_saves_the_brief_with_passed_false(factory: SessionFactory) -> None:
+    llm = FakeLLM(summary_claim_ids=["C99"])
+    _, record = run_one(factory, llm)
+    assert (record.status, record.passed) == ("complete", False)
+    assert record.brief is not None
+    [m1] = [v for v in record.verdicts if v.criterion == "M1"]
+    assert (m1.verdict, m1.claim_id) == ("fail", None)
+    assert m1.reason == "summary cites C99, which does not exist"
+    assert all(v.verdict == "pass" for v in record.verdicts if v.criterion == "M3")
+
+
+def test_m3_failure_makes_passed_false(
+    factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_validate(
+        brief: Brief, *, verified: list[IdentifiedCandidate], sources: list[SourceDoc]
+    ) -> ValidationResult:
+        del verified, sources
+        m3 = [
+            ClaimQuoteVerdict(c.id, c.id != "C2", None if c.id != "C2" else "not_found")
+            for c in brief.claims
+        ]
+        return ValidationResult(m1_passed=True, problems=[], m3=m3)
+
+    monkeypatch.setattr("simone.pipeline.run.validate_brief", fake_validate)
+    _, record = run_one(factory, FakeLLM())
+    assert (record.status, record.passed) == ("complete", False)
+    failed = [v for v in record.verdicts if v.verdict == "fail"]
+    assert [(v.criterion, v.claim_id, v.reason) for v in failed] == [("M3", "C2", "not_found")]
+
+
+def test_stops_quietly_when_brief_stops_running_during_synthesize(
+    factory: SessionFactory,
+) -> None:
+    brief_id = new_brief(factory)
+
+    def interrupt() -> None:
+        with factory() as db:
+            finish_brief(
+                db, brief_id, status="error", passed=None, brief=None,
+                error_detail="interrupted", rulebook_version=None, pins=PINS,
+            )  # fmt: skip
+
+    llm = FakeLLM(on_synthesize=interrupt)
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, FakeSearch([hit("https://a.com/1", 1)])))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("error", "interrupted")
+    assert record.verdicts == []
+    assert record.brief is None
