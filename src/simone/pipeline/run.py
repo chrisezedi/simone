@@ -1,11 +1,19 @@
-"""Pipeline entry points. The stub marks every brief as an error until the real pipeline lands."""
+"""Pipeline entry points: Plan -> Search for now, then an ``error`` until later stages land."""
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal
 
 from simone.config import PINS
-from simone.db.briefs_repo import finish_brief
+from simone.db.briefs_repo import Pins, finish_brief, set_topic_type
 from simone.db.connection import SessionFactory
+from simone.llm.errors import LLMCallError
+from simone.pipeline.llm_protocol import StructuredLLM
+from simone.pipeline.plan import plan
+from simone.pipeline.search_stage import SearchProvider, run_search
+from simone.search.exa_search import SearchError
 
 logger = logging.getLogger(__name__)
 
@@ -32,5 +40,71 @@ def run_stub_pipeline(session_factory: SessionFactory) -> PipelineRunner:
                 )
         except Exception:
             logger.exception("stub pipeline failed for %s", brief_id)
+
+    return run
+
+
+@dataclass(frozen=True)
+class PipelineDeps:
+    llm: StructuredLLM
+    search: SearchProvider
+    sessions: SessionFactory
+    clock: Callable[[], datetime]
+    pins: Pins
+
+
+def _finish(
+    deps: PipelineDeps,
+    brief_id: str,
+    status: Literal["insufficient", "error"],
+    error_detail: str,
+) -> bool:
+    with deps.sessions() as session:
+        return finish_brief(
+            session,
+            brief_id,
+            status=status,
+            passed=None,
+            brief=None,
+            error_detail=error_detail,
+            rulebook_version=None,
+            pins=deps.pins,
+        )
+
+
+def _run_stages(brief_id: str, topic: str, deps: PipelineDeps) -> None:
+    planned = plan(topic, deps.llm, today=deps.clock().date())
+    with deps.sessions() as session:
+        if not set_topic_type(session, brief_id, planned.topic_type):
+            return  # the brief is no longer running: stop quietly
+    found = run_search(planned.queries, deps.search)
+    if not found.sources:
+        _finish(deps, brief_id, "insufficient", "no usable sources")
+        return
+    # Temporary until the extract/verify/synthesize stages land.
+    _finish(deps, brief_id, "error", "pipeline incomplete: after search")
+
+
+def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:
+    """Run one brief to a final status. Never raises."""
+    try:
+        _run_stages(brief_id, topic, deps)
+    except (LLMCallError, SearchError) as error:
+        _finish_safely(deps, brief_id, error.error_detail())
+    except Exception as error:
+        logger.exception("pipeline run %s crashed", brief_id)
+        _finish_safely(deps, brief_id, f"internal: {type(error).__name__}")
+
+
+def _finish_safely(deps: PipelineDeps, brief_id: str, error_detail: str) -> None:
+    try:
+        _finish(deps, brief_id, "error", error_detail)
+    except Exception:
+        logger.exception("could not record the failure of pipeline run %s", brief_id)
+
+
+def make_runner(deps: PipelineDeps) -> PipelineRunner:
+    def run(brief_id: str, topic: str) -> None:
+        run_pipeline(brief_id, topic, deps)
 
     return run

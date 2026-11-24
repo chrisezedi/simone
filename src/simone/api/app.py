@@ -6,9 +6,11 @@ Start it (localhost only)::
 """
 
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated
 
 import uvicorn
@@ -27,7 +29,7 @@ from simone.api.models import (
     ErrorOut,
     VerdictOut,
 )
-from simone.config import ConfigError, Settings, load_settings, load_settings_from_env
+from simone.config import PINS, ConfigError, Settings, load_settings, load_settings_from_env
 from simone.db.briefs_repo import (
     Origin,
     Status,
@@ -36,7 +38,9 @@ from simone.db.briefs_repo import (
     list_briefs,
 )
 from simone.db.connection import SessionFactory, make_engine, session_factory
-from simone.pipeline.run import PipelineRunner, run_stub_pipeline
+from simone.llm.client import LLMClient
+from simone.pipeline.run import PipelineDeps, PipelineRunner, make_runner
+from simone.search.exa_search import ExaSearch
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +93,11 @@ class _Pool:
 
 
 def create_app(
-    *, settings: Settings, session_factory: SessionFactory, runner: PipelineRunner
+    *,
+    settings: Settings,
+    session_factory: SessionFactory,
+    runner: PipelineRunner,
+    on_shutdown: Callable[[], None] | None = None,
 ) -> FastAPI:
     pool = _Pool()
 
@@ -104,6 +112,8 @@ def create_app(
         finally:
             executor, pool.executor = pool.executor, None
             executor.shutdown(wait=True)
+            if on_shutdown is not None:
+                on_shutdown()  # after the runs finish, so their Langfuse data is sent
 
     app = FastAPI(title="Simone", lifespan=lifespan)
     app.add_exception_handler(RequestValidationError, _on_validation_error)
@@ -159,21 +169,45 @@ def create_app(
     return app
 
 
+@dataclass(frozen=True)
+class BuiltRunner:
+    run: PipelineRunner
+    flush: Callable[[], None]
+
+
+def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltRunner:
+    """The real pipeline: LLMClient (Langfuse tracing on) + ExaSearch. Makes no network calls."""
+    llm = LLMClient(settings, PINS, tracing_enabled=True)
+    search = ExaSearch(settings.exa_api_key, PINS)
+    deps = PipelineDeps(
+        llm=llm,
+        search=search,
+        sessions=factory,
+        clock=lambda: datetime.now(UTC),
+        pins=PINS,
+    )
+    return BuiltRunner(run=make_runner(deps), flush=llm.flush)
+
+
+def _build(settings: Settings) -> FastAPI:
+    factory = session_factory(make_engine(settings.database_url))
+    built = build_pipeline_runner(settings, factory)
+    return create_app(
+        settings=settings, session_factory=factory, runner=built.run, on_shutdown=built.flush
+    )
+
+
 def build_app_from_environ(environ: Mapping[str, str]) -> FastAPI:
-    """Build the production app from environment variables (stub pipeline for now).
+    """Build the production app from environment variables.
 
     Raises ConfigError naming the first missing or invalid variable.
     """
-    settings = load_settings(environ)
-    factory = session_factory(make_engine(settings.database_url))
-    return create_app(settings=settings, session_factory=factory, runner=run_stub_pipeline(factory))
+    return _build(load_settings(environ))
 
 
 def build_app() -> FastAPI:
     """Build the production app from the process environment and ``.env``."""
-    settings = load_settings_from_env()
-    factory = session_factory(make_engine(settings.database_url))
-    return create_app(settings=settings, session_factory=factory, runner=run_stub_pipeline(factory))
+    return _build(load_settings_from_env())
 
 
 def main() -> None:

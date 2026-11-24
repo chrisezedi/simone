@@ -1,0 +1,169 @@
+"""run_pipeline tests: fakes for LLM, search and clock; a real simone_test database."""
+
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+
+import pytest
+import sqlalchemy as sa
+from pydantic import BaseModel
+from sqlmodel import Session
+
+from simone.config import PINS
+from simone.db.briefs_repo import BriefRecord, create_running_brief, finish_brief, get_brief
+from simone.db.connection import SessionFactory, session_factory
+from simone.llm.errors import LLMCallError, StepName
+from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
+from simone.search.exa_search import SearchError, SearchHit, SearchResponse
+
+NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
+TOPIC = "why we procrastinate"
+QUERIES = ["q basics", "q surprise", "q counter", "q recent"]
+
+
+@dataclass
+class FakeLLM:
+    topic_type: str = "evergreen"
+    error: Exception | None = None
+    users: list[str] = field(default_factory=list)
+
+    def structured[T: BaseModel](
+        self, step: StepName, *, system: str, user: str, schema: type[T]
+    ) -> T:
+        del system
+        assert step == "plan"
+        self.users.append(user)
+        if self.error is not None:
+            raise self.error
+        return schema.model_validate(
+            {
+                "topic_type": self.topic_type,
+                "topic_type_confidence": "high",
+                "queries": QUERIES,
+            }
+        )
+
+
+def hit(url: str, rank: int, text: str | None = "body") -> SearchHit:
+    return SearchHit(
+        url=url, title=f"T {url}", author=None, published_date=None, text=text, rank=rank
+    )
+
+
+@dataclass
+class FakeSearch:
+    hits: list[SearchHit]
+    error: Exception | None = None
+    asked: list[str] = field(default_factory=list)
+
+    def search(self, query: str) -> SearchResponse:
+        self.asked.append(query)
+        if self.error is not None:
+            raise self.error
+        return SearchResponse(self.hits if len(self.asked) == 1 else [], 0.007)
+
+
+@pytest.fixture
+def factory(session: Session, migrated_engine: sa.Engine) -> SessionFactory:
+    """Session factory on the test database (the ``session`` fixture empties the tables)."""
+    del session
+    return session_factory(migrated_engine)
+
+
+def new_brief(factory: SessionFactory) -> str:
+    with factory() as db:
+        return create_running_brief(db, topic=TOPIC, origin="api", forced=False)
+
+
+def load(factory: SessionFactory, brief_id: str) -> BriefRecord:
+    with factory() as db:
+        record = get_brief(db, brief_id)
+    assert record is not None
+    return record
+
+
+def deps_for(factory: SessionFactory, llm: FakeLLM, search: FakeSearch) -> PipelineDeps:
+    return PipelineDeps(llm=llm, search=search, sessions=factory, clock=lambda: NOW, pins=PINS)
+
+
+def test_happy_path_ends_incomplete_after_search(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM(topic_type="current")
+    search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
+    record = load(factory, brief_id)
+    assert record.status == "error"
+    assert record.error_detail == "pipeline incomplete: after search"
+    assert record.topic_type == "current"
+    assert record.pins == PINS
+    assert search.asked == QUERIES
+    assert f"<today>{NOW.date().isoformat()}</today>" in llm.users[0]
+    assert date(2026, 11, 24).isoformat() in llm.users[0]
+
+
+def test_zero_usable_sources_is_insufficient(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    search = FakeSearch([hit("https://a.com/1", 1, text=None)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("insufficient", "no usable sources")
+    assert record.topic_type == "evergreen"
+    assert record.pins == PINS
+
+
+def test_llm_error_becomes_error_detail(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM(error=LLMCallError("plan", "credits", "no money", 402))
+    search = FakeSearch([])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("error", "openrouter:plan: credits (402)")
+    assert search.asked == []
+
+
+def test_search_error_becomes_error_detail(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    search = FakeSearch([], error=SearchError("credits", "out of credits", 402))
+    run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("error", "exa: credits (402)")
+
+
+def test_unexpected_exception_is_logged_and_never_raised(
+    factory: SessionFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    brief_id = new_brief(factory)
+    search = FakeSearch([], error=KeyError("secret detail"))
+    with caplog.at_level(logging.ERROR):
+        run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("error", "internal: KeyError")
+    assert "KeyError" in caplog.text
+    assert brief_id in caplog.text
+
+
+def test_stops_quietly_when_brief_is_no_longer_running(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    with factory() as db:
+        finish_brief(
+            db,
+            brief_id,
+            status="error",
+            passed=None,
+            brief=None,
+            error_detail="interrupted",
+            rulebook_version=None,
+            pins=PINS,
+        )
+    search = FakeSearch([hit("https://a.com/1", 1)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
+    record = load(factory, brief_id)
+    assert record.error_detail == "interrupted"
+    assert search.asked == []
+
+
+def test_make_runner_binds_deps(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    runner = make_runner(deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])))
+    runner(brief_id, TOPIC)
+    assert load(factory, brief_id).error_detail == "pipeline incomplete: after search"
