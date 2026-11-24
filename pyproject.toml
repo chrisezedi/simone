@@ -1,0 +1,41 @@
+[project]
+name = "simone"
+version = "0.1.0"
+description = "Simone: topic in, quote-verified research brief out."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic==2.14.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.25,<0.12"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "live: hits real external services; run with SIMONE_LIVE=1",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "ANN"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src"]
+disallow_any_explicit = true
+warn_unreachable = true

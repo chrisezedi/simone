@@ -1,0 +1,48 @@
+# Secrets (never commit; .env.example is the template)
+.env
+.env.*
+!.env.example
+
+# Python environment and bytecode
+.venv/
+__pycache__/
+*.py[cod]
+
+# Tool caches and coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Build output
+dist/
+build/
+*.egg-info/
+
+# Archify diagram scratch folders (under docs/design)
+.archify/
+
+# Office lock files (e.g. ~$simone_research_test_topics.xlsx)
+~$*
+
+# Claude Code local settings (machine-specific; may hold permissions)
+.claude/settings.local.json
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+
+# Test topics spreadsheet (kept out of git; contains held-out topics)
+simone_research_test_topics.xlsx
+
+# Archify check receipts (build leftovers; the .html diagrams are kept)
+docs/design/*.finalize.json
+docs/design/*.finalize-summary.json
+docs/design/*.delivery.json
+docs/design/*.browser-check.json
+
+# Installed agent skills (reinstall from skills-lock.json)
+.agents/
+.claude/skills/

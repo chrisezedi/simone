@@ -1,0 +1,35 @@
+# Glossary
+
+Domain terms used in this project. Updated as new concepts are introduced.
+
+| Term | Definition |
+|------|-----------|
+| Brief (research brief) | The structured output Simone produces for one topic: summary, angle, claims, key points, caveats and sources. |
+| Claim | One atomic fact, carrying one verbatim quote per cited source and the IDs of those sources. |
+| Key point | One ordered beat of the video outline, built only from claims it cites. |
+| Quote | At least 8 words copied verbatim from a source's retrieved text that back a claim. It is verified by code at extraction and again on the final brief. |
+| Corroborated | A claim backed by sources from 2 or more independent origins (distinct registrable domains, with copies of the same work counted once). |
+| Single source | A claim backed by only one independent source. |
+| Disputed | A claim where sources disagree or the source itself hedges. It must be attributed to a specific named source. |
+| Attribution | Naming the specific source that makes a disputed claim, e.g. "According to the WHO…". |
+| Hook potential | A flag on a corroborated, undisputed, surprising claim suitable for opening a video. The scriptwriter writes the hook. |
+| Topic type | Simone's classification of a topic as `evergreen` (timeless) or `current` (news; sources from the last 30 days only). |
+| Rulebook | The single versioned definition of the quality criteria. The reflector and the judges each build their prompts from it. |
+| Reflector | The LLM step inside the pipeline that critiques drafts and sends revision feedback, up to 2 rounds. |
+| Judge | An independent LLM grader (different model family) that decides pass or fail on a mandatory criterion. |
+| Mandatory criterion | A blocking quality check (M1, M3, M4, M5, M7). Any failure means the brief does not pass. |
+| Passed | A `complete` brief whose effective verdicts on every mandatory criterion are pass. Only passed briefs reach the scriptwriter. |
+| Override | A human change to one criterion's verdict, with a required note. The original verdict is kept. |
+| Insufficient | Status for a topic without enough credible material: its premise was rejected, or fewer than 8 claims remained after quote verification or cross-check. |
+| Error | Status for a run broken by a service failure or interruption, with `error_detail`. |
+| Blocking brief | An existing `running` or passed brief whose topic stops a similar new topic from running unless `force` is set. |
+| Development / validation / held-out set | The three fixed splits of the 30 test topics (16 / 7 / 7). The held-out set is run only for final assessment. |
+| Origin (source) | Where a source really comes from: its registrable domain, with mirrors, syndicated copies and republished press releases grouped as one. |
+| Registrable domain | The part of a web address an organisation registers, e.g. `bbc.co.uk` for `news.bbc.co.uk`, derived with the Public Suffix List. |
+| Premise check | The plan step's `premise_ok` signal. A topic that is gibberish, too vague, or about something that doesn't exist ends `insufficient`. |
+| On-topic flag | The extract step's per-claim `on_topic` signal. Off-topic claims are dropped. |
+| Heartbeat | The `heartbeat_at` time a running brief updates at every stage. Without one for 5 minutes, the run counts as dead. |
+| Brief origin | `api` for real requests, or `experiment` for evaluation runs. Experiment briefs never block topics or reach the scriptwriter. |
+| Effective verdict | A criterion's final verdict: every check row for it must pass (per claim where applicable), unless an override replaces it. |
+| Label | Your own pass, fail or unsure judgment on a criterion (per claim for M3/M4), exported from Langfuse into Postgres and used to accept or reject judges. |
+| Judge acceptance | A judge is trusted when it has zero false passes and at least 90% agreement with your labels on both the dev and validation sets. |

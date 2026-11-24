@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "skills": {
+    "exa-contents": {
+      "source": "exa-labs/agent-skills",
+      "commit": "53c2b03941c619606d9d4c2d619bce5c3d15a380",
+      "sourceType": "github",
+      "skillPath": "skills/exa-contents/SKILL.md",
+      "computedHash": "aa3d9c205f9c2051d8fbe536fdf29964e9e200869fcd331d830e5f3462baf304"
+    },
+    "exa-search": {
+      "source": "exa-labs/agent-skills",
+      "commit": "53c2b03941c619606d9d4c2d619bce5c3d15a380",
+      "sourceType": "github",
+      "skillPath": "skills/exa-search/SKILL.md",
+      "computedHash": "e4d642d6bdcd2e28b97c594a19c52d7eae07a3bb3a1a87cb498c6f550fac1244"
+    },
+    "langfuse": {
+      "source": "langfuse/skills",
+      "commit": "f0bcb13088b490c04b3f4870bace17f6d57b199c",
+      "sourceType": "github",
+      "skillPath": "skills/langfuse/SKILL.md",
+      "computedHash": "a35653229c8f110a1c950bce100edaf84870b8037dd59c940031e8434b9e15f0"
+    }
+  }
+}
