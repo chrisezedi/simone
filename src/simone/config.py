@@ -1,0 +1,162 @@
+"""Settings read once from the environment, plus the model pins (constants, not environment).
+
+Values come from the process environment first, then a ``.env`` file in the working directory
+(read by pydantic-settings), so ``uv run simone`` / ``uv run pytest`` need no ``--env-file``.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from simone.db.briefs_repo import Pins, StepPin
+
+REQUIRED_VARIABLES = (
+    "OPENROUTER_API_KEY",
+    "EXA_API_KEY",
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_BASE_URL",
+    "DATABASE_URL",
+)
+
+DEFAULT_MAX_CONCURRENT_RUNS = 2
+DEFAULT_PORT = 8000
+
+# Copied into briefs.pins on every run. Provider is pinned to "openai" (build note L6).
+PINS = Pins(
+    steps={
+        "plan": StepPin(model="openai/gpt-6-luna", provider="openai"),
+        "extract": StepPin(model="openai/gpt-6-luna", provider="openai"),
+        "synthesize": StepPin(model="openai/gpt-6.2-sol", provider="openai"),
+    },
+    embedding_model="openai/text-embedding-3-small",
+    exa={"type": "auto", "num_results": 5, "max_characters": 20000},
+)
+
+
+class ConfigError(Exception):
+    """Raised at startup for a missing or invalid variable. Names the variable, never its value."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    openrouter_api_key: str
+    exa_api_key: str
+    langfuse_public_key: str
+    langfuse_secret_key: str
+    langfuse_base_url: str
+    database_url: str
+    test_database_url: str | None
+    max_concurrent_runs: int
+    port: int
+
+
+def _clean(raw: str) -> str:
+    """Trim whitespace and one pair of matching surrounding quotes (``.env`` style)."""
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value
+
+
+def _optional(environ: Mapping[str, str], name: str) -> str | None:
+    value = _clean(environ.get(name, ""))
+    return value or None
+
+
+def _required(environ: Mapping[str, str], name: str) -> str:
+    value = _optional(environ, name)
+    if value is None:
+        raise ConfigError(f"missing required environment variable {name}")
+    return value
+
+
+def _int(environ: Mapping[str, str], name: str, default: int, *, minimum: int, maximum: int) -> int:
+    raw = _optional(environ, name)
+    if raw is None:
+        return default
+    try:
+        number = int(raw)
+    except ValueError:
+        raise ConfigError(f"{name} must be an integer between {minimum} and {maximum}") from None
+    if not minimum <= number <= maximum:
+        raise ConfigError(f"{name} must be an integer between {minimum} and {maximum}")
+    return number
+
+
+def load_settings(environ: Mapping[str, str]) -> Settings:
+    """Read settings from ``environ``; raise ``ConfigError`` naming the first bad variable."""
+    return Settings(
+        openrouter_api_key=_required(environ, "OPENROUTER_API_KEY"),
+        exa_api_key=_required(environ, "EXA_API_KEY"),
+        langfuse_public_key=_required(environ, "LANGFUSE_PUBLIC_KEY"),
+        langfuse_secret_key=_required(environ, "LANGFUSE_SECRET_KEY"),
+        langfuse_base_url=_required(environ, "LANGFUSE_BASE_URL"),
+        database_url=_required(environ, "DATABASE_URL"),
+        test_database_url=_optional(environ, "TEST_DATABASE_URL"),
+        max_concurrent_runs=_int(
+            environ,
+            "SIMONE_MAX_CONCURRENT_RUNS",
+            DEFAULT_MAX_CONCURRENT_RUNS,
+            minimum=1,
+            maximum=1_000,
+        ),
+        port=_int(environ, "SIMONE_PORT", DEFAULT_PORT, minimum=1, maximum=65_535),
+    )
+
+
+ENV_FILE = Path(".env")
+
+EnvName = Literal[
+    "OPENROUTER_API_KEY",
+    "EXA_API_KEY",
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_BASE_URL",
+    "DATABASE_URL",
+    "TEST_DATABASE_URL",
+    "SIMONE_MAX_CONCURRENT_RUNS",
+    "SIMONE_PORT",
+]
+
+
+class _RawEnvironment(BaseSettings):
+    """Raw strings for every Simone variable: process environment first, then the ``.env`` file.
+
+    No validation here; ``load_settings`` stays the single place for rules and error messages.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=ENV_FILE, env_file_encoding="utf-8", case_sensitive=False, extra="ignore"
+    )
+
+    openrouter_api_key: str | None = None
+    exa_api_key: str | None = None
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: str | None = None
+    langfuse_base_url: str | None = None
+    database_url: str | None = None
+    test_database_url: str | None = None
+    simone_max_concurrent_runs: str | None = None
+    simone_port: str | None = None
+
+    def as_environ(self) -> dict[str, str]:
+        values = self.model_dump().items()
+        return {name.upper(): value for name, value in values if value is not None}
+
+
+def _read_raw(env_file: Path | None) -> dict[str, str]:
+    return _RawEnvironment(_env_file=env_file).as_environ()
+
+
+def load_settings_from_env(*, env_file: Path | None = ENV_FILE) -> Settings:
+    """Load settings from the process environment and ``env_file`` (environment wins)."""
+    return load_settings(_read_raw(env_file))
+
+
+def read_env_value(name: EnvName, *, env_file: Path | None = ENV_FILE) -> str | None:
+    """One variable from the process environment or ``env_file``, cleaned; ``None`` if unset."""
+    return _optional(_read_raw(env_file), name)

@@ -1,0 +1,369 @@
+"""Tests for the briefs API against the real test database, with an injected pipeline runner."""
+
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+
+from simone.api.app import create_app
+from simone.config import Settings, load_settings
+from simone.db.briefs_repo import (
+    Pins,
+    VerdictRow,
+    create_running_brief,
+    finish_brief,
+    insert_verdicts,
+)
+from simone.db.connection import session_factory
+from simone.pipeline.run import PipelineRunner, run_stub_pipeline
+from tests.db.test_briefs_repo import make_brief
+
+TOPIC_ERROR = {"error": "topic must be 1\u2013200 characters"}
+DETAIL_FIELDS = {
+    "id",
+    "topic",
+    "topic_type",
+    "status",
+    "passed",
+    "error_detail",
+    "schema_version",
+    "rulebook_version",
+    "created_at",
+    "updated_at",
+    "brief",
+    "verdicts",
+}
+SUMMARY_FIELDS = DETAIL_FIELDS - {"brief", "verdicts"}
+PINS = Pins(steps={}, embedding_model=None)
+
+
+def make_settings(max_runs: int = 2) -> Settings:
+    return load_settings(
+        {
+            "OPENROUTER_API_KEY": "k",
+            "EXA_API_KEY": "k",
+            "LANGFUSE_PUBLIC_KEY": "k",
+            "LANGFUSE_SECRET_KEY": "k",
+            "LANGFUSE_BASE_URL": "https://example.test",
+            "DATABASE_URL": "postgresql://unused",
+            "SIMONE_MAX_CONCURRENT_RUNS": str(max_runs),
+        }
+    )
+
+
+def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return condition()
+
+
+def noop_runner(brief_id: str, topic: str) -> None:
+    del brief_id, topic
+
+
+@contextmanager
+def client_for(
+    engine: sa.Engine, runner: PipelineRunner = noop_runner, max_runs: int = 2
+) -> Iterator[TestClient]:
+    app = create_app(
+        settings=make_settings(max_runs), session_factory=session_factory(engine), runner=runner
+    )
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.fixture
+def client(session: object, migrated_engine: sa.Engine) -> Iterator[TestClient]:
+    """A client with a no-op runner on a clean (truncated) test database."""
+    with client_for(migrated_engine) as test_client:
+        yield test_client
+
+
+class TestPostBriefs:
+    def test_accepts_topic(self, client: TestClient) -> None:
+        response = client.post("/briefs", json={"topic": "why we procrastinate"})
+        assert response.status_code == 202
+        body = response.json()
+        assert set(body) == {"id", "status"}
+        assert body["id"].startswith("b_")
+        assert body["status"] == "running"
+
+    def test_trims_topic_before_storing(self, client: TestClient) -> None:
+        created = client.post("/briefs", json={"topic": "  why we procrastinate \n"}).json()
+        stored = client.get(f"/briefs/{created['id']}").json()
+        assert stored["topic"] == "why we procrastinate"
+
+    def test_accepts_200_char_topic(self, client: TestClient) -> None:
+        assert client.post("/briefs", json={"topic": "x" * 200}).status_code == 202
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"topic": ""},
+            {"topic": "   "},
+            {"topic": "x" * 201},
+            {"topic": " " + "x" * 201 + " "},
+            {},
+            {"topic": 123},
+            {"topic": None},
+            {"topic": ["a"]},
+            {"topic": "ok", "force": "maybe"},
+        ],
+    )
+    def test_invalid_topic_is_400(self, client: TestClient, payload: dict[str, object]) -> None:
+        response = client.post("/briefs", json=payload)
+        assert response.status_code == 400
+        assert response.json() == TOPIC_ERROR
+
+    def test_non_json_body_is_400(self, client: TestClient) -> None:
+        response = client.post(
+            "/briefs", content=b"not json", headers={"content-type": "application/json"}
+        )
+        assert response.status_code == 400
+        assert response.json() == TOPIC_ERROR
+
+    def test_invalid_requests_create_nothing(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        client.post("/briefs", json={"topic": ""})
+        with migrated_engine.connect() as connection:
+            count = connection.execute(sa.text("SELECT count(*) FROM briefs")).scalar_one()
+        assert count == 0
+
+    def test_force_is_accepted(self, client: TestClient) -> None:
+        for force in (True, False):
+            response = client.post("/briefs", json={"topic": "t", "force": force})
+            assert response.status_code == 202
+
+
+class TestBackgroundRun:
+    def test_runner_called_once_with_id_and_trimmed_topic(self, migrated_engine: sa.Engine) -> None:
+        calls: list[tuple[str, str]] = []
+
+        def runner(brief_id: str, topic: str) -> None:
+            calls.append((brief_id, topic))
+
+        with client_for(migrated_engine, runner) as client:
+            created = client.post("/briefs", json={"topic": "  hello "}).json()
+            assert wait_until(lambda: len(calls) == 1)
+        assert calls == [(created["id"], "hello")]
+
+    def test_stub_pipeline_ends_in_error(self, migrated_engine: sa.Engine) -> None:
+        factory = session_factory(migrated_engine)
+        with client_for(migrated_engine, run_stub_pipeline(factory)) as client:
+            created = client.post("/briefs", json={"topic": "why we procrastinate"}).json()
+            assert wait_until(
+                lambda: client.get(f"/briefs/{created['id']}").json()["status"] != "running"
+            )
+            body = client.get(f"/briefs/{created['id']}").json()
+        assert body["status"] == "error"
+        assert body["error_detail"] == "pipeline not implemented"
+        assert body["passed"] is None
+        assert body["brief"] is None
+
+    def test_runner_exception_does_not_break_server(self, migrated_engine: sa.Engine) -> None:
+        def runner(brief_id: str, topic: str) -> None:
+            raise RuntimeError("boom")
+
+        with client_for(migrated_engine, runner) as client:
+            assert client.post("/briefs", json={"topic": "a"}).status_code == 202
+            assert client.post("/briefs", json={"topic": "b"}).status_code == 202
+            assert client.get("/briefs").status_code == 200
+
+    def test_at_most_max_runs_execute_at_once(self, migrated_engine: sa.Engine) -> None:
+        lock = threading.Lock()
+        release = threading.Event()
+        started: list[str] = []
+        active = 0
+        peak = 0
+
+        def runner(brief_id: str, topic: str) -> None:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                started.append(brief_id)
+            release.wait(timeout=10)
+            with lock:
+                active -= 1
+
+        try:
+            with client_for(migrated_engine, runner, max_runs=2) as client:
+                for n in range(3):
+                    assert client.post("/briefs", json={"topic": f"t{n}"}).status_code == 202
+                assert wait_until(lambda: len(started) == 2)
+                time.sleep(0.3)  # give a (wrongly) unbounded third run time to start
+                assert len(started) == 2
+                release.set()
+                assert wait_until(lambda: len(started) == 3)
+        finally:
+            release.set()
+        assert peak == 2
+
+    def test_shutdown_waits_for_running_work(self, migrated_engine: sa.Engine) -> None:
+        started = threading.Event()
+        finished = threading.Event()
+
+        def runner(brief_id: str, topic: str) -> None:
+            started.set()
+            time.sleep(0.4)
+            finished.set()
+
+        with client_for(migrated_engine, runner) as client:
+            client.post("/briefs", json={"topic": "t"})
+            assert started.wait(timeout=5)
+        assert finished.is_set()
+
+    def test_pool_is_shut_down_on_lifespan_exit(self, migrated_engine: sa.Engine) -> None:
+        app = create_app(
+            settings=make_settings(),
+            session_factory=session_factory(migrated_engine),
+            runner=noop_runner,
+        )
+        with TestClient(app):
+            pass
+        with TestClient(app, raise_server_exceptions=False) as client:
+            # Lifespan runs again on re-entry, so the app must build a fresh pool each time.
+            assert client.post("/briefs", json={"topic": "t"}).status_code == 202
+
+
+def seed_complete_brief(engine: sa.Engine) -> str:
+    factory = session_factory(engine)
+    with factory() as db:
+        brief_id = create_running_brief(db, topic="seeded", origin="api", forced=False)
+        brief = make_brief()
+        assert finish_brief(
+            db,
+            brief_id,
+            status="complete",
+            passed=True,
+            brief=brief,
+            error_detail=None,
+            rulebook_version=1,
+            pins=PINS,
+        )
+        insert_verdicts(
+            db,
+            brief_id,
+            [
+                VerdictRow(
+                    criterion="M1",
+                    source="code",
+                    claim_id="C1",
+                    verdict="pass",
+                    reason=None,
+                    rulebook_version=1,
+                )
+            ],
+        )
+    return brief_id
+
+
+class TestGetBrief:
+    def test_returns_contract_fields(self, client: TestClient, migrated_engine: sa.Engine) -> None:
+        brief_id = seed_complete_brief(migrated_engine)
+        response = client.get(f"/briefs/{brief_id}")
+        assert response.status_code == 200
+        body = response.json()
+        assert set(body) == DETAIL_FIELDS
+        assert body["id"] == brief_id
+        assert body["status"] == "complete"
+        assert body["passed"] is True
+        assert body["schema_version"] == 1
+        assert body["rulebook_version"] == 1
+        assert body["brief"]["topic"] == "why we procrastinate"
+        assert body["verdicts"] == [
+            {
+                "criterion": "M1",
+                "source": "code",
+                "claim_id": "C1",
+                "verdict": "pass",
+                "reason": None,
+            }
+        ]
+        assert body["created_at"] and body["updated_at"]
+
+    def test_running_brief(self, client: TestClient) -> None:
+        created = client.post("/briefs", json={"topic": "t"}).json()
+        body = client.get(f"/briefs/{created['id']}").json()
+        assert set(body) == DETAIL_FIELDS
+        assert body["status"] == "running"
+        assert body["brief"] is None
+        assert body["verdicts"] == []
+
+    def test_unknown_id_is_404(self, client: TestClient) -> None:
+        response = client.get("/briefs/b_does_not_exist")
+        assert response.status_code == 404
+        assert response.json() == {"error": "not found"}
+
+
+class TestListBriefs:
+    def test_empty(self, client: TestClient) -> None:
+        response = client.get("/briefs")
+        assert response.status_code == 200
+        assert response.json() == {"items": [], "next_cursor": None}
+
+    def test_summary_fields_and_newest_first(self, client: TestClient) -> None:
+        ids = [client.post("/briefs", json={"topic": f"t{n}"}).json()["id"] for n in range(3)]
+        body = client.get("/briefs").json()
+        assert [item["id"] for item in body["items"]] == list(reversed(ids))
+        assert all(set(item) == SUMMARY_FIELDS for item in body["items"])
+        assert body["next_cursor"] is None
+
+    def test_pagination(self, client: TestClient) -> None:
+        ids = [client.post("/briefs", json={"topic": f"t{n}"}).json()["id"] for n in range(3)]
+        first = client.get("/briefs", params={"limit": 2}).json()
+        assert [i["id"] for i in first["items"]] == [ids[2], ids[1]]
+        assert first["next_cursor"] is not None
+        second = client.get("/briefs", params={"limit": 2, "cursor": first["next_cursor"]}).json()
+        assert [i["id"] for i in second["items"]] == [ids[0]]
+        assert second["next_cursor"] is None
+
+    def test_filters_status_and_passed(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        done = seed_complete_brief(migrated_engine)
+        running = client.post("/briefs", json={"topic": "t"}).json()["id"]
+        by_status = client.get("/briefs", params={"status": "complete"}).json()["items"]
+        assert [i["id"] for i in by_status] == [done]
+        by_running = client.get("/briefs", params={"status": "running"}).json()["items"]
+        assert [i["id"] for i in by_running] == [running]
+        by_passed = client.get("/briefs", params={"passed": "true"}).json()["items"]
+        assert [i["id"] for i in by_passed] == [done]
+        assert client.get("/briefs", params={"passed": "false"}).json()["items"] == []
+
+    def test_origin_defaults_to_api(self, client: TestClient, migrated_engine: sa.Engine) -> None:
+        with session_factory(migrated_engine)() as db:
+            experiment = create_running_brief(db, topic="x", origin="experiment", forced=False)
+        api_id = client.post("/briefs", json={"topic": "t"}).json()["id"]
+        default = client.get("/briefs").json()["items"]
+        assert [i["id"] for i in default] == [api_id]
+        exp = client.get("/briefs", params={"origin": "experiment"}).json()["items"]
+        assert [i["id"] for i in exp] == [experiment]
+
+    def test_limit_default_50_max_100(self, client: TestClient) -> None:
+        assert client.get("/briefs", params={"limit": 100}).status_code == 200
+        for bad in ("101", "0", "-1", "abc"):
+            response = client.get("/briefs", params={"limit": bad})
+            assert response.status_code == 400
+            assert set(response.json()) == {"error"}
+            assert "limit" in response.json()["error"]
+
+    def test_invalid_filters_are_400_with_error_shape(self, client: TestClient) -> None:
+        for params in ({"status": "bogus"}, {"origin": "bogus"}, {"passed": "maybe"}):
+            response = client.get("/briefs", params=params)
+            assert response.status_code == 400
+            assert set(response.json()) == {"error"}
+
+
+def test_unknown_route_uses_error_shape(client: TestClient) -> None:
+    response = client.get("/nope")
+    assert response.status_code == 404
+    assert set(response.json()) == {"error"}

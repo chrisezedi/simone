@@ -7,18 +7,26 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic==1.20.1",
     "exa-py==2.29.0",
+    "fastapi==0.165.0",
     "langfuse==5.2.0",
     "openai==3.58.0",
     "psycopg[binary]==3.3.9",
     "pydantic==2.14.4",
+    "pydantic-settings==2.16.3",
     "sqlmodel==0.0.50",
+    "uvicorn==0.54.0",
 ]
+
+[project.scripts]
+# Start the API: uv run --env-file .env simone
+simone = "simone.api.app:main"
 
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
     "ruff==0.17.6",
     "mypy==2.4.1",
+    "httpx==0.28.1",
 ]
 
 [build-system]
@@ -44,6 +52,6 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "ANN"]
 plugins = ["pydantic.mypy"]
 strict = true
 python_version = "3.12"
-files = ["src", "migrations"]
+files = ["src", "scripts", "migrations", "tests"]
 disallow_any_explicit = true
 warn_unreachable = true

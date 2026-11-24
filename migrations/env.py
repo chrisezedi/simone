@@ -4,12 +4,11 @@ The database URL comes from, in order: the ``sqlalchemy.url`` config option (tes
 an ``-x url=...`` command-line argument, then the ``DATABASE_URL`` environment variable.
 """
 
-import os
-
 from alembic import context
 from sqlmodel import SQLModel
 
 import simone.db.models  # noqa: F401  (registers the tables on SQLModel.metadata)
+from simone.config import read_env_value
 from simone.db.connection import make_engine
 
 config = context.config
@@ -20,10 +19,10 @@ def database_url() -> str:
     url = (
         config.get_main_option("sqlalchemy.url")
         or context.get_x_argument(as_dictionary=True).get("url")
-        or os.environ.get("DATABASE_URL")
+        or read_env_value("DATABASE_URL")
     )
     if not url:
-        raise RuntimeError("No database URL: set DATABASE_URL (or pass -x url=...).")
+        raise RuntimeError("No database URL: set DATABASE_URL in .env (or pass -x url=...).")
     return url
 
 

@@ -1,0 +1,181 @@
+"""Tests for environment loading."""
+
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from simone.config import (
+    PINS,
+    ConfigError,
+    load_settings,
+    load_settings_from_env,
+    read_env_value,
+)
+
+REQUIRED = {
+    "OPENROUTER_API_KEY": "or-secret-123",
+    "EXA_API_KEY": "exa-secret-456",
+    "LANGFUSE_PUBLIC_KEY": "pk-lf-1",
+    "LANGFUSE_SECRET_KEY": "sk-lf-2",
+    "LANGFUSE_BASE_URL": "https://cloud.langfuse.com",
+    "DATABASE_URL": "postgresql://u:p@localhost:5433/simone",
+}
+
+
+def test_loads_required_and_defaults() -> None:
+    settings = load_settings(REQUIRED)
+    assert settings.openrouter_api_key == "or-secret-123"
+    assert settings.exa_api_key == "exa-secret-456"
+    assert settings.langfuse_public_key == "pk-lf-1"
+    assert settings.langfuse_secret_key == "sk-lf-2"
+    assert settings.langfuse_base_url == "https://cloud.langfuse.com"
+    assert settings.database_url == "postgresql://u:p@localhost:5433/simone"
+    assert settings.test_database_url is None
+    assert settings.max_concurrent_runs == 2
+    assert settings.port == 8000
+
+
+def test_loads_optional_values() -> None:
+    env = {
+        **REQUIRED,
+        "TEST_DATABASE_URL": "postgresql://u:p@localhost:5433/simone_test",
+        "SIMONE_MAX_CONCURRENT_RUNS": "4",
+        "SIMONE_PORT": "9001",
+    }
+    settings = load_settings(env)
+    assert settings.test_database_url == "postgresql://u:p@localhost:5433/simone_test"
+    assert settings.max_concurrent_runs == 4
+    assert settings.port == 9001
+
+
+@pytest.mark.parametrize("name", sorted(REQUIRED))
+def test_missing_required_variable_is_named(name: str) -> None:
+    env = {k: v for k, v in REQUIRED.items() if k != name}
+    with pytest.raises(ConfigError, match=name):
+        load_settings(env)
+
+
+def test_empty_required_variable_counts_as_missing() -> None:
+    with pytest.raises(ConfigError, match="EXA_API_KEY"):
+        load_settings({**REQUIRED, "EXA_API_KEY": "  "})
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "two", "1.5"])
+def test_invalid_max_concurrent_runs(value: str) -> None:
+    with pytest.raises(ConfigError, match="SIMONE_MAX_CONCURRENT_RUNS"):
+        load_settings({**REQUIRED, "SIMONE_MAX_CONCURRENT_RUNS": value})
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "70000"])
+def test_invalid_port(value: str) -> None:
+    with pytest.raises(ConfigError, match="SIMONE_PORT"):
+        load_settings({**REQUIRED, "SIMONE_PORT": value})
+
+
+def test_blank_optional_values_use_defaults() -> None:
+    env = {
+        **REQUIRED,
+        "SIMONE_PORT": "",
+        "SIMONE_MAX_CONCURRENT_RUNS": " ",
+        "TEST_DATABASE_URL": "",
+    }
+    settings = load_settings(env)
+    assert settings.port == 8000
+    assert settings.max_concurrent_runs == 2
+    assert settings.test_database_url is None
+
+
+def test_errors_never_echo_values() -> None:
+    env = {**REQUIRED, "SIMONE_MAX_CONCURRENT_RUNS": "not-a-number-xyz"}
+    with pytest.raises(ConfigError) as info:
+        load_settings(env)
+    message = str(info.value)
+    assert "not-a-number-xyz" not in message
+    for value in REQUIRED.values():
+        assert value not in message
+
+
+def test_strips_surrounding_quotes() -> None:
+    env = {
+        **REQUIRED,
+        "LANGFUSE_BASE_URL": '"https://cloud.langfuse.com"',
+        "OPENROUTER_API_KEY": "'or-secret-123'",
+    }
+    settings = load_settings(env)
+    assert settings.langfuse_base_url == "https://cloud.langfuse.com"
+    assert settings.openrouter_api_key == "or-secret-123"
+
+
+def test_pins() -> None:
+    assert PINS.steps["plan"].model == "openai/gpt-6-luna"
+    assert PINS.steps["extract"].model == "openai/gpt-6-luna"
+    assert PINS.steps["synthesize"].model == "openai/gpt-6.2-sol"
+    assert all(pin.provider == "openai" for pin in PINS.steps.values())
+    assert PINS.embedding_model == "openai/text-embedding-3-small"
+    assert PINS.exa == {"type": "auto", "num_results": 5, "max_characters": 20000}
+
+
+# --- Reading from the real environment and a .env file (pydantic-settings) ---
+
+ALL_VARIABLES = (
+    *REQUIRED,
+    "TEST_DATABASE_URL",
+    "SIMONE_MAX_CONCURRENT_RUNS",
+    "SIMONE_PORT",
+)
+
+
+@pytest.fixture
+def clean_environ(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """Remove every Simone variable from the process environment for this test."""
+    for name in ALL_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def write_env_file(path: Path, values: Mapping[str, str]) -> Path:
+    path.write_text("".join(f'{name}="{value}"\n' for name, value in values.items()))
+    return path
+
+
+def test_load_from_env_reads_dotenv_file(clean_environ: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    env_file = write_env_file(tmp_path / ".env", {**REQUIRED, "SIMONE_PORT": "9100"})
+    settings = load_settings_from_env(env_file=env_file)
+    assert settings.exa_api_key == "exa-secret-456"
+    assert settings.langfuse_base_url == "https://cloud.langfuse.com"
+    assert settings.port == 9100
+
+
+def test_process_environment_overrides_dotenv_file(
+    clean_environ: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = write_env_file(tmp_path / ".env", REQUIRED)
+    clean_environ.setenv("EXA_API_KEY", "from-process")
+    assert load_settings_from_env(env_file=env_file).exa_api_key == "from-process"
+
+
+def test_load_from_env_without_file_names_missing_variable(
+    clean_environ: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(ConfigError, match="OPENROUTER_API_KEY"):
+        load_settings_from_env(env_file=tmp_path / "missing.env")
+
+
+def test_database_url_helpers_read_dotenv_file(
+    clean_environ: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = write_env_file(
+        tmp_path / ".env",
+        {
+            "DATABASE_URL": "postgresql://u:p@localhost:5433/simone",
+            "TEST_DATABASE_URL": "postgresql://u:p@localhost:5433/simone_test",
+        },
+    )
+    assert read_env_value("DATABASE_URL", env_file=env_file) == (
+        "postgresql://u:p@localhost:5433/simone"
+    )
+    assert read_env_value("TEST_DATABASE_URL", env_file=env_file) == (
+        "postgresql://u:p@localhost:5433/simone_test"
+    )
+    assert read_env_value("TEST_DATABASE_URL", env_file=tmp_path / "missing.env") is None

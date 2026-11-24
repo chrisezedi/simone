@@ -1,6 +1,5 @@
 """Shared fixtures. Database fixtures only ever touch the ``simone_test`` database."""
 
-import os
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -11,6 +10,7 @@ from alembic import command
 from alembic.config import Config
 from sqlmodel import Session
 
+from simone.config import read_env_value
 from simone.db.connection import make_engine
 
 TEST_DATABASE_NAME = "simone_test"
@@ -33,11 +33,11 @@ def reset_schema(engine: sa.Engine) -> None:
 
 @pytest.fixture(scope="session")
 def test_database_url() -> str:
-    url = os.environ.get("TEST_DATABASE_URL", "")
+    url = read_env_value("TEST_DATABASE_URL") or ""
     if not url:
         pytest.fail(
             "TEST_DATABASE_URL is not set. Database tests need it, pointing at the "
-            f"'{TEST_DATABASE_NAME}' database (run with `uv run --env-file .env pytest`).",
+            f"'{TEST_DATABASE_NAME}' database (set it in .env).",
             pytrace=False,
         )
     name = urlsplit(url).path.lstrip("/")
