@@ -46,3 +46,6 @@ docs/design/*.browser-check.json
 # Installed agent skills (reinstall from skills-lock.json)
 .agents/
 .claude/skills/
+
+# Raw live API captures (scraped page text, account details); findings are in the feature briefs
+docs/research/live/

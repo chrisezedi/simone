@@ -5,6 +5,10 @@ description = "Simone: topic in, quote-verified research brief out."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "exa-py==2.29.0",
+    "langfuse==5.2.0",
+    "openai==3.58.0",
+    "psycopg[binary]==3.3.9",
     "pydantic==2.14.4",
 ]
 
@@ -34,6 +38,8 @@ line-length = 100
 select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "ANN"]
 
 [tool.mypy]
+# pydantic plugin: lets BaseModel subclasses pass disallow_any_explicit (approved 2026-11-24)
+plugins = ["pydantic.mypy"]
 strict = true
 python_version = "3.12"
 files = ["src"]
