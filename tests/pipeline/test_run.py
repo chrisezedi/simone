@@ -15,6 +15,7 @@ from simone.db.connection import SessionFactory, session_factory
 from simone.llm.errors import LLMCallError, StepName
 from simone.pipeline.extract import ExtractOutput
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
+from simone.pipeline.synthesize import SynthOutput
 from simone.search.exa_search import SearchError, SearchHit, SearchResponse
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
@@ -32,6 +33,9 @@ class FakeLLM:
     users: list[str] = field(default_factory=list)
     extract_users: list[str] = field(default_factory=list)
     claims_per_source: int = 8
+    synth_error: Exception | None = None
+    synth_ids: list[str] | None = None
+    synth_users: list[str] = field(default_factory=list)
 
     def structured[T: BaseModel](
         self, step: StepName, *, system: str, user: str, schema: type[T]
@@ -39,6 +43,8 @@ class FakeLLM:
         del system
         if step == "extract":
             return self._extract(user, schema)
+        if step == "synthesize":
+            return self._synthesize(user, schema)
         assert step == "plan"
         self.users.append(user)
         if self.error is not None:
@@ -48,6 +54,23 @@ class FakeLLM:
                 "topic_type": self.topic_type,
                 "topic_type_confidence": "high",
                 "queries": QUERIES,
+            }
+        )
+
+    def _synthesize[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        assert schema is SynthOutput
+        self.synth_users.append(user)
+        if self.synth_error is not None:
+            raise self.synth_error
+        ids = self.synth_ids or [f"C{n}" for n in range(1, 9)]
+        return schema.model_validate(
+            {
+                "claim_ids": ids,
+                "summary": {"text": "S.", "claim_ids": ids[:1]},
+                "angle": {"text": "A.", "claim_ids": ids[:1]},
+                "key_points": [{"text": "K.", "claim_ids": ids[:1]}] * 5,
+                "caveats": [],
+                "attributions": [],
             }
         )
 
@@ -103,14 +126,14 @@ def deps_for(factory: SessionFactory, llm: FakeLLM, search: FakeSearch) -> Pipel
     return PipelineDeps(llm=llm, search=search, sessions=factory, clock=lambda: NOW, pins=PINS)
 
 
-def test_happy_path_ends_incomplete_after_verify(factory: SessionFactory) -> None:
+def test_happy_path_ends_incomplete_after_synthesize(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     llm = FakeLLM(topic_type="current")
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
     assert record.status == "error"
-    assert record.error_detail == "pipeline incomplete: after verify"
+    assert record.error_detail == "pipeline incomplete: after synthesize"
     assert record.topic_type == "current"
     assert record.pins == PINS
     assert search.asked == QUERIES
@@ -118,6 +141,9 @@ def test_happy_path_ends_incomplete_after_verify(factory: SessionFactory) -> Non
     assert all(f"<topic>{TOPIC}</topic>" in user for user in llm.extract_users)
     assert f"<today>{NOW.date().isoformat()}</today>" in llm.users[0]
     assert date(2026, 11, 24).isoformat() in llm.users[0]
+    [synth_user] = llm.synth_users
+    assert f"<topic>{TOPIC}</topic>" in synth_user
+    assert "2026-11-24" in synth_user
 
 
 def test_zero_usable_sources_is_insufficient(factory: SessionFactory) -> None:
@@ -185,7 +211,7 @@ def test_make_runner_binds_deps(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     runner = make_runner(deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])))
     runner(brief_id, TOPIC)
-    assert load(factory, brief_id).error_detail == "pipeline incomplete: after verify"
+    assert load(factory, brief_id).error_detail == "pipeline incomplete: after synthesize"
 
 
 def test_failing_source_does_not_fail_the_run(factory: SessionFactory) -> None:
@@ -194,7 +220,7 @@ def test_failing_source_does_not_fail_the_run(factory: SessionFactory) -> None:
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
-    assert record.error_detail == "pipeline incomplete: after verify"
+    assert record.error_detail == "pipeline incomplete: after synthesize"
     assert len(llm.extract_users) == 2
 
 
@@ -231,3 +257,25 @@ def test_unverifiable_quotes_are_dropped_and_logged(
     assert (record.status, record.error_detail) == ("insufficient", "0 verified claims (needs 8)")
     assert "C1" in caplog.text
     assert "not_found" in caplog.text
+
+
+def test_synthesis_error_becomes_error_detail(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM(synth_ids=["C98", "C99"] + [f"C{n}" for n in range(1, 8)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, FakeSearch([hit("https://a.com/1", 1)])))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "error",
+        "synthesize: fewer than 8 usable claims",
+    )
+
+
+def test_synthesize_llm_error_becomes_error_detail(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM(synth_error=LLMCallError("synthesize", "schema", "bad", None))
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, FakeSearch([hit("https://a.com/1", 1)])))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "error",
+        "openrouter:synthesize: schema (no status)",
+    )

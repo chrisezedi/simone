@@ -1,4 +1,4 @@
-"""Pipeline entry points: Plan -> Search -> Extract -> Verify, then an ``error`` for now."""
+"""Pipeline entry points: Plan, Search, Extract, Verify, Synthesize, then an ``error`` for now."""
 
 import logging
 from collections.abc import Callable
@@ -15,6 +15,7 @@ from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.plan import plan
 from simone.pipeline.quotes import verify_all
 from simone.pipeline.search_stage import SearchProvider, run_search
+from simone.pipeline.synthesize import SynthesisError, synthesize
 from simone.search.exa_search import SearchError
 
 logger = logging.getLogger(__name__)
@@ -104,15 +105,16 @@ def _run_stages(brief_id: str, topic: str, deps: PipelineDeps) -> None:
             f"{len(verified.claims)} verified claims (needs {MIN_VERIFIED_CLAIMS})",
         )
         return
-    # Temporary until the synthesize stage lands.
-    _finish(deps, brief_id, "error", "pipeline incomplete: after verify")
+    synthesize(topic, planned.topic_type, deps.clock(), verified.claims, found.sources, deps.llm)
+    # Temporary until the validate stage lands (task 10).
+    _finish(deps, brief_id, "error", "pipeline incomplete: after synthesize")
 
 
 def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:
     """Run one brief to a final status. Never raises."""
     try:
         _run_stages(brief_id, topic, deps)
-    except (LLMCallError, SearchError, AllSourcesFailedError) as error:
+    except (LLMCallError, SearchError, AllSourcesFailedError, SynthesisError) as error:
         _finish_safely(deps, brief_id, error.error_detail())
     except Exception as error:
         logger.exception("pipeline run %s crashed", brief_id)

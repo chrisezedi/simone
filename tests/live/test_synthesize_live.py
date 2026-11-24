@@ -1,0 +1,48 @@
+"""Real Plan -> Search -> Extract -> Verify -> Synthesize. Costs roughly $0.10.
+
+Run: SIMONE_LIVE=1 uv run pytest tests/live/test_synthesize_live.py -v -s
+"""
+
+from datetime import UTC, datetime
+
+import pytest
+
+from simone.config import PINS, load_settings_from_env
+from simone.llm.client import LLMClient
+from simone.pipeline.extract import extract_all
+from simone.pipeline.plan import plan
+from simone.pipeline.quotes import verify_all
+from simone.pipeline.search_stage import run_search
+from simone.pipeline.synthesize import synthesize
+from simone.search.exa_search import ExaSearch
+
+TOPIC = "why we procrastinate"
+
+
+@pytest.mark.live
+def test_synthesize_on_a_real_topic() -> None:
+    settings = load_settings_from_env()
+    client = LLMClient(settings, PINS)
+    now = datetime.now(UTC)
+    planned = plan(TOPIC, client, today=now.date())
+    found = run_search(planned.queries, ExaSearch(settings.exa_api_key, PINS))
+    extracted = extract_all(found.sources, TOPIC, client)
+    verified = verify_all(extracted.claims, found.sources)
+    print(f"verified {len(verified.claims)} of {len(extracted.claims)}")
+    brief = synthesize(TOPIC, planned.topic_type, now, verified.claims, found.sources, client)
+    client.flush()
+
+    print(f"\nANGLE: {brief.angle.text}\nSUMMARY: {brief.summary.text}")
+    for point in brief.key_points:
+        print(f"{point.id}: {point.text}  {point.claim_ids}")
+    for caveat in brief.caveats:
+        print(f"CAVEAT: {caveat.text}  {caveat.claim_ids}")
+    sources = {s.id: s for s in brief.sources}
+    for claim in brief.claims:
+        if claim.disputed:
+            source = sources[claim.source_ids[0]]
+            print(
+                f"\nHEDGED {claim.id} (final text): {claim.text}\n"
+                f"  publisher={source.publisher!r} author={source.author!r} title={source.title!r}"
+            )
+    assert 8 <= len(brief.claims) <= 15
