@@ -296,16 +296,36 @@ class TestGetBrief:
         body = client.get(f"/briefs/{brief_id}").json()
         assert (body["status"], body["passed"], body["rulebook_version"]) == ("complete", False, 1)
         assert body["brief"]["topic"] == "why we procrastinate"
+        c1_text = next(c["text"] for c in body["brief"]["claims"] if c["id"] == "C1")
         assert body["verdicts"] == [
             {
-                "criterion": "M1", "source": "code", "claim_id": None, "verdict": "fail",
+                "criterion": "M1", "check_name": "Format check", "source": "code",
+                "claim_id": None, "fact": None, "verdict": "fail",
                 "reason": "K3 cites C99, which does not exist",
             },
             {
-                "criterion": "M3", "source": "code", "claim_id": "C1", "verdict": "pass",
-                "reason": None,
+                "criterion": "M3", "check_name": "Quote check", "source": "code",
+                "claim_id": "C1", "fact": c1_text, "verdict": "pass", "reason": None,
             },
         ]  # fmt: skip
+
+    def test_fact_is_none_when_claim_id_is_not_in_the_brief(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        factory = session_factory(migrated_engine)
+        with factory() as db:
+            brief_id = create_running_brief(db, topic="dangling", origin="api", forced=False)
+            assert complete_brief(
+                db, brief_id, brief=make_brief(), passed=False, rulebook_version=1, pins=PINS,
+                verdicts=[
+                    VerdictRow(
+                        criterion="M3", source="code", claim_id="C99", verdict="fail",
+                        reason="not_found", rulebook_version=1,
+                    )
+                ],
+            )  # fmt: skip
+        verdict = client.get(f"/briefs/{brief_id}").json()["verdicts"][0]
+        assert (verdict["claim_id"], verdict["fact"]) == ("C99", None)
 
     def test_returns_contract_fields(self, client: TestClient, migrated_engine: sa.Engine) -> None:
         brief_id = seed_complete_brief(migrated_engine)
@@ -319,11 +339,14 @@ class TestGetBrief:
         assert body["schema_version"] == 1
         assert body["rulebook_version"] == 1
         assert body["brief"]["topic"] == "why we procrastinate"
+        c1_text = next(c["text"] for c in body["brief"]["claims"] if c["id"] == "C1")
         assert body["verdicts"] == [
             {
                 "criterion": "M1",
+                "check_name": "Format check",
                 "source": "code",
                 "claim_id": "C1",
+                "fact": c1_text,
                 "verdict": "pass",
                 "reason": None,
             }

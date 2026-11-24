@@ -7,6 +7,7 @@ from pydantic import BaseModel, field_validator
 
 from simone.db.briefs_repo import Status, TopicType, VerdictRow
 from simone.pipeline.schemas import Brief
+from simone.rulebook import check_name
 
 TOPIC_MIN = 1
 TOPIC_MAX = 200
@@ -33,20 +34,30 @@ class CreateBriefResponse(BaseModel):
 
 class VerdictOut(BaseModel):
     criterion: Literal["M1", "M3"]
+    check_name: str  # plain words, e.g. "Quote check"
     source: Literal["code"]
     claim_id: str | None
+    fact: str | None  # the claim's text, so a person needn't look up the id
     verdict: Literal["pass", "fail"]
     reason: str | None
 
     @classmethod
-    def from_row(cls, row: VerdictRow) -> "VerdictOut":
+    def from_row(cls, row: VerdictRow, brief: Brief | None) -> "VerdictOut":
         return cls(
             criterion=row.criterion,
+            check_name=check_name(row.criterion, row.source),
             source=row.source,
             claim_id=row.claim_id,
+            fact=_fact_text(brief, row.claim_id),
             verdict=row.verdict,
             reason=row.reason,
         )
+
+
+def _fact_text(brief: Brief | None, claim_id: str | None) -> str | None:
+    if brief is None or claim_id is None:
+        return None
+    return next((claim.text for claim in brief.claims if claim.id == claim_id), None)
 
 
 class BriefSummaryOut(BaseModel):

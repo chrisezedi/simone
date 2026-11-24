@@ -44,3 +44,17 @@ def criterion(criterion_id: CriterionId) -> Criterion:
         if item.id == criterion_id:
             return item
     raise KeyError(criterion_id)
+
+
+CheckSource = Literal["code"]
+
+# Plain-words names shown to people (API responses). The short ids stay the stable keys.
+_CHECK_NAMES: dict[tuple[CriterionId, CheckSource], str] = {
+    ("M1", "code"): "Format check",
+    ("M3", "code"): "Quote check",
+}
+
+
+def check_name(criterion_id: CriterionId, source: CheckSource) -> str:
+    """Readable name of one check, e.g. ``check_name("M3", "code") == "Quote check"``."""
+    return _CHECK_NAMES[(criterion_id, source)]

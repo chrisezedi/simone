@@ -144,7 +144,7 @@ def create_app(
         return BriefOut(
             **BriefSummaryOut.model_validate(record, from_attributes=True).model_dump(),
             brief=record.brief,
-            verdicts=[VerdictOut.from_row(v) for v in record.verdicts],
+            verdicts=[VerdictOut.from_row(v, record.brief) for v in record.verdicts],
         )
 
     @app.get("/briefs", response_model=BriefListOut)

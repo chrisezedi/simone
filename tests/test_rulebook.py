@@ -21,3 +21,10 @@ def test_every_criterion_has_name_and_fails_when() -> None:
 def test_lookup_by_id() -> None:
     assert criterion("M1").name == "Format"
     assert criterion("M3").name == "Grounding"
+
+
+def test_check_names_are_plain_words() -> None:
+    from simone.rulebook import check_name
+
+    assert check_name("M1", "code") == "Format check"
+    assert check_name("M3", "code") == "Quote check"
