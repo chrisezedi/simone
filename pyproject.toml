@@ -44,6 +44,6 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "ANN"]
 plugins = ["pydantic.mypy"]
 strict = true
 python_version = "3.12"
-files = ["src"]
+files = ["src", "migrations"]
 disallow_any_explicit = true
 warn_unreachable = true

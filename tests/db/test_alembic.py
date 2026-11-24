@@ -1,0 +1,98 @@
+"""Tests for the Alembic migrations, run against the real test database."""
+
+import sqlalchemy as sa
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from sqlmodel import SQLModel
+
+import simone.db.models  # noqa: F401  (registers the tables on SQLModel.metadata)
+
+TABLES = {"briefs", "verdicts", "brief_events", "alembic_version"}
+ENUMS = {"brief_status", "topic_type", "brief_origin"}
+CHECKS = {
+    "briefs": {
+        "ck_briefs_topic_length",
+        "ck_briefs_passed_iff_complete",
+        "ck_briefs_brief_iff_complete",
+        "ck_briefs_running_has_heartbeat",
+    },
+    "verdicts": {"ck_verdicts_criterion", "ck_verdicts_source", "ck_verdicts_verdict"},
+    "brief_events": {"ck_brief_events_kind"},
+}
+INDEXES = {"idx_briefs_status", "idx_briefs_updated_at", "idx_verdicts_brief", "idx_events_brief"}
+
+
+def table_names(engine: sa.Engine) -> set[str]:
+    return set(sa.inspect(engine).get_table_names(schema="public"))
+
+
+def enum_names(engine: sa.Engine) -> set[str]:
+    with engine.connect() as connection:
+        rows = connection.execute(
+            sa.text(
+                "SELECT t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace "
+                "WHERE t.typtype = 'e' AND n.nspname = 'public'"
+            )
+        )
+        return {str(row[0]) for row in rows}
+
+
+def check_names(engine: sa.Engine, table: str) -> set[str]:
+    inspector = sa.inspect(engine)
+    return {str(check["name"]) for check in inspector.get_check_constraints(table)}
+
+
+def index_names(engine: sa.Engine) -> set[str]:
+    inspector = sa.inspect(engine)
+    names: set[str] = set()
+    for table in ("briefs", "verdicts", "brief_events"):
+        names |= {str(index["name"]) for index in inspector.get_indexes(table)}
+    return names
+
+
+def test_upgrade_head_creates_the_expected_schema(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+
+    assert table_names(blank_engine) == TABLES
+    assert enum_names(blank_engine) == ENUMS
+    for table, expected in CHECKS.items():
+        assert check_names(blank_engine, table) == expected
+    assert index_names(blank_engine) >= INDEXES
+
+
+def test_downgrade_base_removes_tables_and_enum_types(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+
+    command.downgrade(alembic_config, "base")
+
+    assert table_names(blank_engine) <= {"alembic_version"}
+    assert enum_names(blank_engine) == set()
+
+
+def test_upgrade_again_after_downgrade_is_clean(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+    command.downgrade(alembic_config, "base")
+
+    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "head")  # already at head: a no-op
+
+    assert table_names(blank_engine) == TABLES
+    assert enum_names(blank_engine) == ENUMS
+
+
+def test_models_match_migrated_database(blank_engine: sa.Engine, alembic_config: Config) -> None:
+    command.upgrade(alembic_config, "head")
+
+    with blank_engine.connect() as connection:
+        context = MigrationContext.configure(connection, opts={"compare_type": True})
+        diff = compare_metadata(context, SQLModel.metadata)
+
+    assert diff == []

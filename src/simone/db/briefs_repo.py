@@ -1,22 +1,25 @@
 """Persistence for briefs, verdicts and events.
 
-Every write that must be atomic runs in ``with conn.transaction():``. Status changes are guarded
-(``WHERE status = 'running'``) so a late writer can never overwrite a finished brief.
+Every write is one unit of work: it commits when the function returns and rolls the session back
+if anything raises. Status changes are guarded (``WHERE status = 'running'``) so a late writer can
+never overwrite a finished brief.
 """
 
 import os
 import secrets
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from psycopg.rows import class_row
-from psycopg.types.json import Jsonb
+import sqlalchemy as sa
 from pydantic import BaseModel, Field
+from sqlmodel import Session, col, insert, select, update
 
-from simone.db.connection import Conn
+from simone.db.models import BriefEventRow, BriefRow, VerdictRecordRow
 from simone.pipeline.schemas import SCHEMA_VERSION, Brief
 
 TopicType = Literal["evergreen", "current"]
@@ -107,7 +110,18 @@ class Page[T]:
     next_cursor: str | None
 
 
-def create_running_brief(conn: Conn, *, topic: str, origin: Origin, forced: bool) -> str:
+@contextmanager
+def _unit_of_work(session: Session) -> Iterator[None]:
+    """Commit when the block succeeds; roll the session back and re-raise when it does not."""
+    try:
+        yield
+        session.commit()
+    except BaseException:
+        session.rollback()
+        raise
+
+
+def create_running_brief(session: Session, *, topic: str, origin: Origin, forced: bool) -> str:
     """Insert a ``running`` brief and its ``created`` event; return the new ID.
 
     ``forced`` is accepted for the final contract but not stored: the ``forced`` column arrives
@@ -115,30 +129,36 @@ def create_running_brief(conn: Conn, *, topic: str, origin: Origin, forced: bool
     """
     del forced
     brief_id = new_brief_id()
-    with conn.transaction():
-        conn.execute(
-            "INSERT INTO briefs (id, topic, origin, status, schema_version, heartbeat_at) "
-            "VALUES (%s, %s, %s, 'running', %s, now())",
-            (brief_id, topic, origin, SCHEMA_VERSION),
+    with _unit_of_work(session):
+        session.execute(
+            insert(BriefRow).values(
+                id=brief_id,
+                topic=topic,
+                origin=origin,
+                status="running",
+                schema_version=SCHEMA_VERSION,
+                heartbeat_at=sa.func.now(),
+            )
         )
-        conn.execute(
-            "INSERT INTO brief_events (brief_id, kind) VALUES (%s, 'created')", (brief_id,)
-        )
+        session.execute(insert(BriefEventRow).values(brief_id=brief_id, kind="created"))
     return brief_id
 
 
-def set_topic_type(conn: Conn, brief_id: str, topic_type: TopicType) -> bool:
+def set_topic_type(session: Session, brief_id: str, topic_type: TopicType) -> bool:
     """Set the planned topic type; ``False`` when the brief is not running."""
-    cur = conn.execute(
-        "UPDATE briefs SET topic_type = %s, updated_at = now() "
-        "WHERE id = %s AND status = 'running'",
-        (topic_type, brief_id),
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
+        .values(topic_type=topic_type, updated_at=sa.func.now())
+        .returning(col(BriefRow.id))
     )
-    return cur.rowcount == 1
+    with _unit_of_work(session):
+        updated: str | None = session.execute(stmt).scalar_one_or_none()
+    return updated is not None
 
 
 def finish_brief(
-    conn: Conn,
+    session: Session,
     brief_id: str,
     *,
     status: FinalStatus,
@@ -151,79 +171,81 @@ def finish_brief(
     """Finish a running brief and write its ``status_changed`` event in one transaction.
 
     Returns ``False`` (writing nothing) when the brief is not running. A database CHECK violation
-    (e.g. ``complete`` without ``passed``/``brief``) raises and rolls everything back.
+    (e.g. ``complete`` without ``passed``/``brief``) raises ``IntegrityError`` and rolls everything
+    back.
     """
-    brief_json = Jsonb(brief.model_dump(mode="json")) if brief is not None else None
-    with conn.transaction():
-        cur = conn.execute(
-            "UPDATE briefs SET status = %s, passed = %s, brief = %s, error_detail = %s, "
-            "rulebook_version = %s, pins = %s, heartbeat_at = NULL, updated_at = now() "
-            "WHERE id = %s AND status = 'running'",
-            (
-                status,
-                passed,
-                brief_json,
-                error_detail,
-                rulebook_version,
-                Jsonb(pins.model_dump(mode="json")),
-                brief_id,
-            ),
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
+        .values(
+            status=status,
+            passed=passed,
+            brief=brief.model_dump(mode="json") if brief is not None else None,
+            error_detail=error_detail,
+            rulebook_version=rulebook_version,
+            pins=pins.model_dump(mode="json"),
+            heartbeat_at=None,
+            updated_at=sa.func.now(),
         )
-        if cur.rowcount != 1:
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        updated: str | None = session.execute(stmt).scalar_one_or_none()
+        if updated is None:
             return False
-        conn.execute(
-            "INSERT INTO brief_events (brief_id, kind, detail) VALUES (%s, 'status_changed', %s)",
-            (brief_id, Jsonb({"from": "running", "to": status})),
+        session.execute(
+            insert(BriefEventRow).values(
+                brief_id=brief_id, kind="status_changed", detail={"from": "running", "to": status}
+            )
         )
     return True
 
 
-def insert_verdicts(conn: Conn, brief_id: str, verdicts: list[VerdictRow]) -> None:
+def insert_verdicts(session: Session, brief_id: str, verdicts: list[VerdictRow]) -> None:
     """Insert verdict rows for a brief in one transaction."""
-    with conn.transaction(), conn.cursor() as cur:
-        cur.executemany(
-            "INSERT INTO verdicts (brief_id, criterion, source, claim_id, verdict, reason, "
-            "rulebook_version) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+    if not verdicts:
+        return
+    with _unit_of_work(session):
+        session.execute(
+            insert(VerdictRecordRow),
             [
-                (
-                    brief_id,
-                    v.criterion,
-                    v.source,
-                    v.claim_id,
-                    v.verdict,
-                    v.reason,
-                    v.rulebook_version,
-                )
+                {
+                    "brief_id": brief_id,
+                    "criterion": v.criterion,
+                    "source": v.source,
+                    "claim_id": v.claim_id,
+                    "verdict": v.verdict,
+                    "reason": v.reason,
+                    "rulebook_version": v.rulebook_version,
+                }
                 for v in verdicts
             ],
         )
 
 
-def get_brief(conn: Conn, brief_id: str) -> BriefRecord | None:
+def get_brief(session: Session, brief_id: str) -> BriefRecord | None:
     """Fetch one brief with its verdicts, or ``None``."""
-    with conn.cursor(row_factory=class_row(BriefRecord)) as cur:
-        cur.execute(
-            "SELECT id, topic, origin::text AS origin, topic_type::text AS topic_type, "
-            "status::text AS status, passed, error_detail, schema_version, rulebook_version, "
-            "created_at, updated_at, pins, brief "
-            "FROM briefs WHERE id = %s",
-            (brief_id,),
-        )
-        record = cur.fetchone()
-    if record is None:
+    # populate_existing: always read the database's current row, never a stale session copy.
+    row = session.exec(
+        select(BriefRow)
+        .where(col(BriefRow.id) == brief_id)
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if row is None:
         return None
-    with conn.cursor(row_factory=class_row(VerdictRow)) as cur:
-        cur.execute(
-            "SELECT criterion, source, claim_id, verdict, reason, rulebook_version "
-            "FROM verdicts WHERE brief_id = %s ORDER BY id",
-            (brief_id,),
-        )
-        record.verdicts = cur.fetchall()
+    record = BriefRecord.model_validate(row, from_attributes=True)
+    verdict_rows = session.exec(
+        select(VerdictRecordRow)
+        .where(col(VerdictRecordRow.brief_id) == brief_id)
+        .order_by(col(VerdictRecordRow.id))
+        .execution_options(populate_existing=True)
+    ).all()
+    record.verdicts = [VerdictRow.model_validate(v, from_attributes=True) for v in verdict_rows]
     return record
 
 
 def list_briefs(
-    conn: Conn,
+    session: Session,
     *,
     status: Status | None = None,
     passed: bool | None = None,
@@ -232,25 +254,27 @@ def list_briefs(
     cursor: str | None = None,
 ) -> Page[BriefSummary]:
     """List briefs newest first. ``cursor`` is the ``next_cursor`` of the previous page."""
-    with conn.cursor(row_factory=class_row(BriefSummary)) as cur:
-        cur.execute(
-            "SELECT id, topic, origin::text AS origin, topic_type::text AS topic_type, "
-            "status::text AS status, passed, error_detail, schema_version, rulebook_version, "
-            "created_at, updated_at FROM briefs "
-            "WHERE origin = %(origin)s "
-            "AND (%(status)s::text IS NULL OR status::text = %(status)s::text) "
-            "AND (%(passed)s::boolean IS NULL OR passed = %(passed)s::boolean) "
-            "AND (%(cursor)s::text IS NULL OR id < %(cursor)s::text) "
-            "ORDER BY id DESC LIMIT %(fetch)s",
-            {
-                "origin": origin,
-                "status": status,
-                "passed": passed,
-                "cursor": cursor,
-                "fetch": limit + 1,
-            },
-        )
-        rows = cur.fetchall()
-    items = rows[:limit]
+    # Summary columns only: the brief document and pins stay in the database.
+    stmt = sa.select(
+        col(BriefRow.id),
+        col(BriefRow.topic),
+        col(BriefRow.origin),
+        col(BriefRow.topic_type),
+        col(BriefRow.status),
+        col(BriefRow.passed),
+        col(BriefRow.error_detail),
+        col(BriefRow.schema_version),
+        col(BriefRow.rulebook_version),
+        col(BriefRow.created_at),
+        col(BriefRow.updated_at),
+    ).where(col(BriefRow.origin) == origin)
+    if status is not None:
+        stmt = stmt.where(col(BriefRow.status) == status)
+    if passed is not None:
+        stmt = stmt.where(col(BriefRow.passed) == passed)
+    if cursor is not None:
+        stmt = stmt.where(col(BriefRow.id) < cursor)
+    rows = session.execute(stmt.order_by(col(BriefRow.id).desc()).limit(limit + 1)).all()
+    items = [BriefSummary.model_validate(r._mapping) for r in rows[:limit]]
     next_cursor = items[-1].id if len(rows) > limit and items else None
     return Page(items=items, next_cursor=next_cursor)

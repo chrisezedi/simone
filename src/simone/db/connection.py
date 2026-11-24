@@ -1,32 +1,29 @@
-"""Database connections: one short-lived psycopg connection per unit of work."""
+"""Database engine and sessions: one engine per process, one short-lived session per unit."""
 
 from typing import Protocol
 
-import psycopg
-from psycopg.rows import TupleRow
-
-type Conn = psycopg.Connection[TupleRow]
+import sqlalchemy as sa
+from sqlmodel import Session
 
 
-class ConnectionFactory(Protocol):
-    """Opens a new connection each time it is called."""
+class SessionFactory(Protocol):
+    """Opens a new session each time it is called."""
 
-    def __call__(self) -> Conn: ...
-
-
-def connect(url: str) -> Conn:
-    """Open an autocommit connection.
-
-    Autocommit means nothing is ever left idle in an open transaction; every write that must be
-    atomic wraps itself in ``with conn.transaction():``.
-    """
-    return psycopg.Connection.connect(url, autocommit=True)
+    def __call__(self) -> Session: ...
 
 
-def connection_factory(url: str) -> ConnectionFactory:
-    """Bind a database URL into a factory that opens connections on demand."""
+def make_engine(url: str) -> sa.Engine:
+    """Create an engine for a Postgres URL, using psycopg 3 (the ``postgresql://`` form is fine)."""
+    parsed = sa.make_url(url)
+    if parsed.drivername == "postgresql":
+        parsed = parsed.set(drivername="postgresql+psycopg")
+    return sa.create_engine(parsed)
 
-    def factory() -> Conn:
-        return connect(url)
+
+def session_factory(engine: sa.Engine) -> SessionFactory:
+    """Bind an engine into a factory that opens sessions on demand."""
+
+    def factory() -> Session:
+        return Session(engine)
 
     return factory

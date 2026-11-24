@@ -2,22 +2,33 @@
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
 from urllib.parse import urlsplit
 
-import psycopg
 import pytest
-from psycopg.rows import TupleRow
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+from sqlmodel import Session
 
-from simone.db.connection import connect
-from simone.db.migrate import apply_migrations
+from simone.db.connection import make_engine
 
 TEST_DATABASE_NAME = "simone_test"
+ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
 
 
-def reset_schema(conn: psycopg.Connection[TupleRow]) -> None:
+def make_alembic_config(url: str) -> Config:
+    """Alembic config pointing at ``url``; ``%`` is doubled because ini values are interpolated."""
+    config = Config(str(ALEMBIC_INI))
+    config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
+    return config
+
+
+def reset_schema(engine: sa.Engine) -> None:
     """Drop and recreate the public schema (types, tables, everything)."""
-    conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
-    conn.execute("CREATE SCHEMA public")
+    with engine.begin() as connection:
+        connection.execute(sa.text("DROP SCHEMA IF EXISTS public CASCADE"))
+        connection.execute(sa.text("CREATE SCHEMA public"))
 
 
 @pytest.fixture(scope="session")
@@ -40,27 +51,40 @@ def test_database_url() -> str:
 
 
 @pytest.fixture(scope="session")
-def migrated_database_url(test_database_url: str) -> str:
-    """Reset the test database's public schema once and apply every migration."""
-    with connect(test_database_url) as conn:
-        reset_schema(conn)
-        apply_migrations(conn)
-    return test_database_url
+def engine(test_database_url: str) -> Iterator[sa.Engine]:
+    test_engine = make_engine(test_database_url)
+    yield test_engine
+    test_engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def alembic_config(test_database_url: str) -> Config:
+    return make_alembic_config(test_database_url)
+
+
+@pytest.fixture(scope="session")
+def migrated_engine(engine: sa.Engine, alembic_config: Config) -> sa.Engine:
+    """Reset the test database's public schema once and run ``alembic upgrade head``."""
+    reset_schema(engine)
+    command.upgrade(alembic_config, "head")
+    return engine
 
 
 @pytest.fixture
-def conn(migrated_database_url: str) -> Iterator[psycopg.Connection[TupleRow]]:
-    """Autocommit connection to the migrated test database, with data tables emptied."""
-    with connect(migrated_database_url) as connection:
-        connection.execute("TRUNCATE briefs, verdicts, brief_events RESTART IDENTITY CASCADE")
-        yield connection
+def session(migrated_engine: sa.Engine) -> Iterator[Session]:
+    """Session on the migrated test database, with data tables emptied."""
+    with migrated_engine.begin() as connection:
+        connection.execute(
+            sa.text("TRUNCATE briefs, verdicts, brief_events RESTART IDENTITY CASCADE")
+        )
+    with Session(migrated_engine) as db_session:
+        yield db_session
 
 
 @pytest.fixture
-def blank_conn(migrated_database_url: str) -> Iterator[psycopg.Connection[TupleRow]]:
-    """Connection to a schema with nothing in it; the real migrations are restored afterwards."""
-    with connect(migrated_database_url) as connection:
-        reset_schema(connection)
-        yield connection
-        reset_schema(connection)
-        apply_migrations(connection)
+def blank_engine(engine: sa.Engine, alembic_config: Config) -> Iterator[sa.Engine]:
+    """Engine on a schema with nothing in it; the migrated schema is restored afterwards."""
+    reset_schema(engine)
+    yield engine
+    reset_schema(engine)
+    command.upgrade(alembic_config, "head")

@@ -10,12 +10,13 @@ Design lives in [docs/specs](docs/specs); feature plans and briefs live in [docs
 2. `docker compose up -d` (Postgres with pgvector on `127.0.0.1:5433`; creates `simone` and `simone_test`).
 3. `uv sync`
 4. `cp .env.example .env` and fill in your keys. Never commit `.env`.
+5. `uv run --env-file .env alembic upgrade head` (creates the schema in `DATABASE_URL`).
 
 ## Quality gates
 
 ```sh
-uv run pytest
+uv run --env-file .env pytest
 uv run ruff check .
 uv run ruff format --check .
-uv run mypy src
+uv run mypy src scripts
 ```
