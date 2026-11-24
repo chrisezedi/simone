@@ -111,7 +111,17 @@ def test_pins() -> None:
     assert PINS.steps["plan"].model == "openai/gpt-6-luna"
     assert PINS.steps["extract"].model == "openai/gpt-6-luna"
     assert PINS.steps["synthesize"].model == "openai/gpt-6.2-sol"
-    assert all(pin.provider == "openai" for pin in PINS.steps.values())
+    writer_steps = {name: pin for name, pin in PINS.steps.items() if name != "reflect"}
+    assert all(pin.provider == "openai" for pin in writer_steps.values())
+
+
+def test_reviewer_is_a_different_model_family_from_the_writer() -> None:
+    """Owner decision (2026-11-24): the reviewer must not review its own family's work."""
+    reflect = PINS.steps["reflect"]
+    assert reflect.model == "google/gemini-4-argon"
+    assert reflect.provider == "google-ai-studio"
+    assert reflect.reasoning_effort == "medium"
+    assert reflect.model.split("/")[0] != PINS.steps["synthesize"].model.split("/")[0]
     assert PINS.embedding_model == "openai/text-embedding-3-small"
     assert PINS.exa == {"type": "auto", "num_results": 5, "max_characters": 20000}
 

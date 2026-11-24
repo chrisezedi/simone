@@ -25,7 +25,7 @@ REQUIRED_VARIABLES = (
 DEFAULT_MAX_CONCURRENT_RUNS = 2
 DEFAULT_PORT = 8000
 
-# Copied into briefs.pins on every run. Provider is pinned to "openai" (build note L6).
+# Copied into briefs.pins on every run. Writer steps are pinned to provider "openai" (build note L6).
 PINS = Pins(
     steps={
         "plan": StepPin(model="openai/gpt-6-luna", provider="openai"),
@@ -36,8 +36,10 @@ PINS = Pins(
         "synthesize": StepPin(
             model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
         ),
+        # The reviewer is a different family from the writer, so it doesn't review its own
+        # model's work (owner decision 2026-11-24). Judges will use Anthropic models.
         "reflect": StepPin(
-            model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
+            model="google/gemini-4-argon", provider="google-ai-studio", reasoning_effort="medium"
         ),
     },
     embedding_model="openai/text-embedding-3-small",
