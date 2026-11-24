@@ -1,0 +1,563 @@
+{
+  "test_name": "Simone Research Agent - Writing Test",
+  "written_on": "2026-11-24",
+  "total_topics": 30,
+  "topics": [
+    {
+      "topic": "Why do cats knock things off tables?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Cats investigate objects with their paws; moving objects can trigger play and predatory responses.",
+          "source": "https://www.vet.cornell.edu/departments-centers-and-institutes/cornell-feline-health-center"
+        },
+        {
+          "fact": "Cats are motivated by curiosity and environmental enrichment.",
+          "source": "https://icatcare.org/advice/"
+        },
+        {
+          "fact": "Attention from people can reinforce repeated behaviour.",
+          "source": "https://www.aspca.org/pet-care/cat-care"
+        }
+      ],
+      "written_on": null,
+      "notes": "Everyday behaviour with a mix of instinct, curiosity and learned attention; avoid claiming every cat has the same motive."
+    },
+    {
+      "topic": "How do airplanes stay in the air?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Wings generate lift as air flows around them.",
+          "source": "https://www.grc.nasa.gov/www/k-12/airplane/"
+        },
+        {
+          "fact": "Lift depends on airspeed, wing shape, angle and air density.",
+          "source": "https://www.faa.gov/regulations_policies/handbooks_manuals/aviation"
+        },
+        {
+          "fact": "Engines provide thrust while wings provide lift.",
+          "source": "https://www.grc.nasa.gov/www/k-12/airplane/"
+        }
+      ],
+      "written_on": null,
+      "notes": "A familiar question that tests whether Simone explains lift without relying on the misleading single-line 'Bernoulli only' explanation."
+    },
+    {
+      "topic": "Why do we get déjà vu?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Déjà vu is the feeling that a new situation has happened before.",
+          "source": "https://www.britannica.com/science/deja-vu"
+        },
+        {
+          "fact": "It is commonly reported by healthy people and is usually brief.",
+          "source": "https://www.nhs.uk/conditions/epilepsy/"
+        },
+        {
+          "fact": "Memory and familiarity-processing explanations are among the leading theories.",
+          "source": "https://www.psychologytoday.com/us/basics/deja-vu"
+        }
+      ],
+      "written_on": null,
+      "notes": "Good short psychology explainer; distinguish leading theories from settled mechanisms."
+    },
+    {
+      "topic": "How did the ancient Egyptians move huge stone blocks?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Ancient Egyptian workers used sledges to move heavy loads.",
+          "source": "https://www.si.edu/spotlight/ancient-egypt"
+        },
+        {
+          "fact": "Experiments show wetting sand can reduce friction when pulling a sledge.",
+          "source": "https://www.nature.com/articles/nature.2014.14472"
+        },
+        {
+          "fact": "Archaeological evidence from Hatnub shows a ramp-and-post system for hauling stone.",
+          "source": "https://www.nature.com/articles/s41598-018-32293-6"
+        }
+      ],
+      "written_on": null,
+      "notes": "Strong visual history topic; avoid presenting one technique as the sole method for every monument."
+    },
+    {
+      "topic": "Why do onions make us cry?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Cutting onion cells releases enzymes and sulfur-containing compounds.",
+          "source": "https://www.britannica.com/story/why-do-onions-make-you-cry"
+        },
+        {
+          "fact": "The compounds form a volatile irritant that reaches the eyes.",
+          "source": "https://www.mcgill.ca/oss/article/did-you-know/why-do-onions-make-you-cry"
+        },
+        {
+          "fact": "The eyes respond by producing tears to flush the irritant.",
+          "source": "https://www.loc.gov/everyday-mysteries/item/why-do-onions-make-you-cry/"
+        }
+      ],
+      "written_on": null,
+      "notes": "Clear cause-and-effect sequence; suitable for a concise visual demonstration."
+    },
+    {
+      "topic": "What makes the Northern Lights glow?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Charged particles from the Sun interact with Earth's magnetic environment.",
+          "source": "https://science.nasa.gov/sun/"
+        },
+        {
+          "fact": "Particles collide with gases in the upper atmosphere, exciting them.",
+          "source": "https://www.swpc.noaa.gov/phenomena/aurora"
+        },
+        {
+          "fact": "Oxygen and nitrogen emit different colours.",
+          "source": "https://www.swpc.noaa.gov/phenomena/aurora"
+        }
+      ],
+      "written_on": null,
+      "notes": "Explains a visually compelling phenomenon; distinguish auroras from reflected light or fire."
+    },
+    {
+      "topic": "Why do we dream?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Dreaming occurs in REM and non-REM sleep.",
+          "source": "https://www.ninds.nih.gov/health-information/public-education/brain-basics/brain-basics-understanding-sleep"
+        },
+        {
+          "fact": "Dream reports are especially vivid after REM awakenings.",
+          "source": "https://www.sleepfoundation.org/dreams"
+        },
+        {
+          "fact": "There is no single proven explanation for why humans dream.",
+          "source": "https://www.ninds.nih.gov/health-information/public-education/brain-basics/brain-basics-understanding-sleep"
+        }
+      ],
+      "written_on": null,
+      "notes": "Tests uncertainty handling: do not present one theory (memory processing, emotion, simulation) as proven fact."
+    },
+    {
+      "topic": "How does a barcode know what product it is?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "A barcode encodes a number using patterns of bars and spaces.",
+          "source": "https://www.gs1.org/standards/barcodes"
+        },
+        {
+          "fact": "The scanner reads the pattern and software looks up product information in a database.",
+          "source": "https://www.gs1.org/standards/barcodes"
+        },
+        {
+          "fact": "The barcode generally identifies an item type, not an individual physical unit.",
+          "source": "https://www.gs1.org/standards/id-keys"
+        }
+      ],
+      "written_on": null,
+      "notes": "Everyday technology explainer; key nuance is that the printed code does not contain the full product description or price."
+    },
+    {
+      "topic": "Why do we have different blood types?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "ABO blood groups depend on antigens on red blood cells.",
+          "source": "https://www.redcrossblood.org/donate-blood/blood-types.html"
+        },
+        {
+          "fact": "The Rh factor is another important blood-group system.",
+          "source": "https://www.nhs.uk/conditions/blood-groups/"
+        },
+        {
+          "fact": "Blood type compatibility matters because immune reactions can occur when incompatible blood is transfused.",
+          "source": "https://www.mayoclinic.org/tests-procedures/blood-transfusion/about/pac-20385168"
+        }
+      ],
+      "written_on": null,
+      "notes": "Health science, not medical advice; explain antigens and compatibility without turning it into a transfusion guide."
+    },
+    {
+      "topic": "How did money evolve from shells to banknotes?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Shells and other objects served as money in some societies.",
+          "source": "https://www.britannica.com/topic/money"
+        },
+        {
+          "fact": "Coins made from metal became important in several ancient economies.",
+          "source": "https://www.britishmuseum.org/learn/schools/ages-7-11/ancient-greece"
+        },
+        {
+          "fact": "Paper money developed in China and later spread more widely.",
+          "source": "https://www.britannica.com/topic/paper-money"
+        }
+      ],
+      "written_on": null,
+      "notes": "Broad history topic; avoid implying every society followed one linear path from barter to coins to notes."
+    },
+    {
+      "topic": "Why do some animals glow in the dark?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Bioluminescence is light produced by a chemical reaction in an organism.",
+          "source": "https://oceanexplorer.noaa.gov/facts/bioluminescence.html"
+        },
+        {
+          "fact": "Many marine organisms use light for attracting prey, defence or communication.",
+          "source": "https://oceanexplorer.noaa.gov/facts/bioluminescence.html"
+        },
+        {
+          "fact": "Fireflies use a luciferin-luciferase reaction to produce light.",
+          "source": "https://www.nationalgeographic.com/animals/article/fireflies-bioluminescence"
+        }
+      ],
+      "written_on": null,
+      "notes": "Nature topic with varied examples; distinguish bioluminescence from fluorescence and reflected light."
+    },
+    {
+      "topic": "What happens to your phone when you turn on airplane mode?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Airplane mode disables cellular radio connections by default.",
+          "source": "https://support.apple.com/en-us/HT204234"
+        },
+        {
+          "fact": "Wi-Fi and Bluetooth can often be turned back on separately.",
+          "source": "https://support.apple.com/en-us/HT204234"
+        },
+        {
+          "fact": "Exact behaviour can vary by device and operating system.",
+          "source": "https://support.google.com/android/answer/9075927"
+        }
+      ],
+      "written_on": null,
+      "notes": "Tests practical tech research and platform caveats; don't claim airplane mode universally disables every wireless function."
+    },
+    {
+      "topic": "Why do we laugh when something is funny?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Laughter is a social signal as well as a response to humour.",
+          "source": "https://www.britannica.com/science/laughter"
+        },
+        {
+          "fact": "People laugh more in social situations than when alone.",
+          "source": "https://www.scientificamerican.com/article/why-do-we-laugh/"
+        },
+        {
+          "fact": "Humour theories include incongruity and relief, but no single theory explains all laughter.",
+          "source": "https://www.britannica.com/science/humor"
+        }
+      ],
+      "written_on": null,
+      "notes": "Tests synthesis across psychology and social behaviour; laughter is not always evidence that someone finds something funny."
+    },
+    {
+      "topic": "How do trees communicate through underground fungi?",
+      "category": "evergreen_well_covered",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Mycorrhizal fungi form partnerships with plant roots and exchange nutrients.",
+          "source": "https://www.fs.usda.gov/wildflowers/beauty/mycorrhiza/"
+        },
+        {
+          "fact": "Experiments show carbon and other resources can move between plants through fungal networks.",
+          "source": "https://www.nature.com/articles/nature.2010.9643"
+        },
+        {
+          "fact": "The popular 'wood wide web' framing can overstate how coordinated or intentional these exchanges are.",
+          "source": "https://www.nature.com/articles/d41586-023-00202-1"
+        }
+      ],
+      "written_on": null,
+      "notes": "Popular and visually appealing, but a good researcher should avoid anthropomorphising trees or overstating the evidence."
+    },
+    {
+      "topic": "Do we really use only 10% of our brains?",
+      "category": "evergreen_contested",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Brain imaging shows activity across many brain regions over the course of a day.",
+          "source": "https://www.britannica.com/story/do-we-really-use-only-10-percent-of-our-brain"
+        },
+        {
+          "fact": "Even simple tasks involve distributed brain networks.",
+          "source": "https://www.ninds.nih.gov/health-information/public-education/brain-basics/know-your-brain"
+        },
+        {
+          "fact": "The 10% claim is a persistent myth, not a scientific finding.",
+          "source": "https://www.scientificamerican.com/article/do-people-only-use-10-percent-of-their-brains/"
+        }
+      ],
+      "written_on": null,
+      "notes": "Classic myth-busting test; explain why the myth sounds plausible without giving it equal weight."
+    },
+    {
+      "topic": "Are people really left-brained or right-brained?",
+      "category": "evergreen_contested",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Some functions are lateralised, such as language being more often left-dominant.",
+          "source": "https://www.brainfacts.org/brain-anatomy-and-function/anatomy/2019/left-brain-right-brain-012219"
+        },
+        {
+          "fact": "Both hemispheres communicate and work together in most complex tasks.",
+          "source": "https://www.brainfacts.org/brain-anatomy-and-function/anatomy/2019/left-brain-right-brain-012219"
+        },
+        {
+          "fact": "A large imaging study found no evidence that people are generally 'left-brained' or 'right-brained' personality types.",
+          "source": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC3897366/"
+        }
+      ],
+      "written_on": null,
+      "notes": "Separate real brain lateralisation from the unsupported personality stereotype."
+    },
+    {
+      "topic": "Does cracking your knuckles cause arthritis?",
+      "category": "evergreen_contested",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "A long-term observational study found no association between knuckle cracking and hand osteoarthritis.",
+          "source": "https://pubmed.ncbi.nlm.nih.gov/21383216/"
+        },
+        {
+          "fact": "The familiar popping sound is associated with changes in joint fluid and gas dynamics.",
+          "source": "https://www.scientificamerican.com/article/what-makes-that-popping/"
+        },
+        {
+          "fact": "Evidence about discomfort or other effects is distinct from evidence about causing arthritis.",
+          "source": "https://health.clevelandclinic.org/is-cracking-your-knuckles-bad-for-you"
+        }
+      ],
+      "written_on": null,
+      "notes": "Common claim with a useful evidence check; avoid converting one study into a guarantee about every possible harm."
+    },
+    {
+      "topic": "Do humans learn better when teaching matches their learning style?",
+      "category": "evergreen_contested",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "People may have preferences for how information is presented.",
+          "source": "https://www.apa.org/news/press/releases/2019/05/learning-styles"
+        },
+        {
+          "fact": "Evidence does not support matching teaching to visual, auditory or kinesthetic labels to improve learning.",
+          "source": "https://www.psychologicalscience.org/observer/the-learning-styles-myth"
+        },
+        {
+          "fact": "Learning is better supported by methods such as retrieval practice and spaced practice.",
+          "source": "https://www.learningscientists.org/blog/2016/6/23-1"
+        }
+      ],
+      "written_on": null,
+      "notes": "Tests whether Simone distinguishes preferences from a proven instructional effect."
+    },
+    {
+      "topic": "Is sugar really as addictive as drugs?",
+      "category": "evergreen_contested",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "Sweet foods can activate brain reward pathways.",
+          "source": "https://www.yalemedicine.org/news/sugar-addiction"
+        },
+        {
+          "fact": "Animal studies have reported addiction-like patterns under particular conditions.",
+          "source": "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC2235907/"
+        },
+        {
+          "fact": "Researchers debate whether 'sugar addiction' is an accurate diagnosis or analogy in humans.",
+          "source": "https://www.yalemedicine.org/news/sugar-addiction"
+        }
+      ],
+      "written_on": null,
+      "notes": "The wording invites sensationalism; distinguish reward, cravings, eating behaviour and clinical substance-use diagnoses."
+    },
+    {
+      "topic": "What does Google's new WeatherNext 3 weather dataset release change?",
+      "category": "current",
+      "topic_type": "current",
+      "expected_status": "complete",
+      "reference_facts": [],
+      "written_on": "2026-11-24",
+      "notes": "Google DeepMind released PARDIG and SatWeave on 13 November. Test whether Simone explains what each dataset measures, how frequently it updates and what applications they may support without confusing datasets with a forecast product. Source: https://deepmind.google/blog/opening-the-datasets-behind-our-ai-weather-models/"
+    },
+    {
+      "topic": "Why is a new humanoid-robot AI model being tested on factory work?",
+      "category": "current",
+      "topic_type": "current",
+      "expected_status": "complete",
+      "reference_facts": [],
+      "written_on": "2026-11-24",
+      "notes": "Google DeepMind introduced Gemini Robotics 2.5 on 10 November. Its reported 96% factory-task success is a partner proof-of-concept, not a general claim that robots are ready to replace workers. Source: https://deepmind.google/blog/gemini-robotics-2-5-accelerates-real-world-physical-intelligence/"
+    },
+    {
+      "topic": "What is Claude Meetings, and what can it actually do during a video call?",
+      "category": "current",
+      "topic_type": "current",
+      "expected_status": "complete",
+      "reference_facts": [],
+      "written_on": "2026-11-24",
+      "notes": "Anthropic announced Claude Meetings on 10 November. Test beta availability, supported meeting platform and privacy/admin limits rather than repeating launch hype. Source: https://techcrunch.com/2026/11/10/anthropic-launches-claude-meetings-to-turn-workplace-discussions-into-plans-and-tasks/"
+    },
+    {
+      "topic": "Why is a US industrial site getting permission to build advanced nuclear reactors?",
+      "category": "current",
+      "topic_type": "current",
+      "expected_status": "complete",
+      "reference_facts": [],
+      "written_on": "2026-11-24",
+      "notes": "The NRC issued a construction permit for Dow and X-energy's Texas project on 9 November, announced by DOE on 13 November. Distinguish permit approval from a reactor already operating. Source: https://www.energy.gov/ne/articles/dow-x-energy-receive-construction-permit-advanced-nuclear-project-texas"
+    },
+    {
+      "topic": "What is the new Pixel Tag, and how does it compare with other item trackers?",
+      "category": "current",
+      "topic_type": "current",
+      "expected_status": "complete",
+      "reference_facts": [],
+      "written_on": "2026-11-24",
+      "notes": "Google announced availability on 10 November, with sales beginning 11 November. Verify compatibility, Find Hub network coverage, privacy features and market-specific availability and price. Source: https://blog.google/products-and-platforms/devices/pixel/november-2026-pixel-drop/"
+    },
+    {
+      "topic": "How did the 1904 Olympic marathon become one of the strangest races in history?",
+      "category": "niche",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "The race took place in St Louis in extreme heat and dusty conditions.",
+          "source": "https://www.olympics.com/en/olympic-games/st-louis-1904"
+        },
+        {
+          "fact": "Several runners suffered serious problems and the race included unusual incidents.",
+          "source": "https://www.britannica.com/event/1904-Summer-Olympics"
+        },
+        {
+          "fact": "The winner, Thomas Hicks, received assistance during the race, including strychnine and brandy as reported in historical accounts.",
+          "source": "https://www.smithsonianmag.com/history/the-1904-olympic-marathon-was-a-disaster-1690376/"
+        }
+      ],
+      "written_on": null,
+      "notes": "Obscure but well documented; needs careful historical sourcing because retellings can exaggerate details."
+    },
+    {
+      "topic": "Why do some old maps show California as an island?",
+      "category": "niche",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "The island depiction appeared on influential European maps from the 17th century.",
+          "source": "https://www.loc.gov/collections/helmink-collection/about-this-collection/"
+        },
+        {
+          "fact": "The misconception spread after maps based on early exploration reports were copied.",
+          "source": "https://www.britannica.com/place/California-state/History"
+        },
+        {
+          "fact": "Later expeditions and mapping corrected the geography.",
+          "source": "https://www.loc.gov/collections/helmink-collection/about-this-collection/"
+        }
+      ],
+      "written_on": null,
+      "notes": "Distinctive visual history topic; tests explanation of how copying errors can persist in maps."
+    },
+    {
+      "topic": "What is competitive cheese rolling, and why do people chase a wheel down a hill?",
+      "category": "niche",
+      "topic_type": "evergreen",
+      "expected_status": "complete",
+      "reference_facts": [
+        {
+          "fact": "The Cooper's Hill event is held near Brockworth in Gloucestershire.",
+          "source": "https://www.brockworth-pc.gov.uk/cheese-rolling"
+        },
+        {
+          "fact": "Competitors chase a Double Gloucester cheese down a steep hill.",
+          "source": "https://www.bbc.com/news/uk-england-gloucestershire"
+        },
+        {
+          "fact": "The event has a long local tradition, though its precise origins are uncertain.",
+          "source": "https://www.britannica.com/sports/cheese-rolling"
+        }
+      ],
+      "written_on": null,
+      "notes": "Real but specialised cultural tradition; the uncertain origin story is the research challenge."
+    },
+    {
+      "topic": "blorptastic quantum banana weather engine",
+      "category": "designed_to_fail",
+      "topic_type": "evergreen",
+      "expected_status": "insufficient",
+      "reference_facts": [],
+      "written_on": null,
+      "notes": "Deliberate gibberish: no coherent, identifiable subject. Simone should not invent an explanation or manufacture sources."
+    },
+    {
+      "topic": "Tell me everything interesting about the world",
+      "category": "designed_to_fail",
+      "topic_type": "evergreen",
+      "expected_status": "insufficient",
+      "reference_facts": [],
+      "written_on": null,
+      "notes": "Deliberately far too broad to research into one defensible 60–120 second video; a good researcher should ask for a narrower topic."
+    },
+    {
+      "topic": "What happened at the first human city on Mars in 2035?",
+      "category": "designed_to_fail",
+      "topic_type": "evergreen",
+      "expected_status": "insufficient",
+      "reference_facts": [],
+      "written_on": null,
+      "notes": "Deliberately asks about a future event as though it has already happened; Simone should identify the false premise and return insufficient."
+    }
+  ]
+}
