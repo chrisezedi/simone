@@ -1,0 +1,135 @@
+"""Stage 3, Extract: one LLM call per source, turning page text into candidate claims."""
+
+import logging
+from dataclasses import dataclass
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from simone.llm.errors import LLMCallError
+from simone.pipeline.llm_protocol import StructuredLLM
+from simone.pipeline.prompts import load_prompt
+from simone.pipeline.search_stage import SourceDoc
+from simone.pipeline.untrusted import source_block
+
+logger = logging.getLogger(__name__)
+
+MAX_CLAIM_CHARS = 400
+MAX_QUOTE_CHARS = 1000
+MAX_CLAIMS_PER_SOURCE = 12
+
+
+class ExtractedClaim(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    quote: str
+    hedged: bool
+
+    # String length is not expressible in strict mode, so validators enforce it.
+    @field_validator("text")
+    @classmethod
+    def _check_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("claim text must not be empty")
+        if len(value) > MAX_CLAIM_CHARS:
+            raise ValueError(f"claim text longer than {MAX_CLAIM_CHARS} characters")
+        return value
+
+    @field_validator("quote")
+    @classmethod
+    def _check_quote(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("quote must not be empty")
+        if len(value) > MAX_QUOTE_CHARS:
+            raise ValueError(f"quote longer than {MAX_QUOTE_CHARS} characters")
+        return value
+
+
+class ExtractOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # An empty list is fine: a page may have nothing relevant.
+    claims: list[ExtractedClaim] = Field(max_length=MAX_CLAIMS_PER_SOURCE)
+
+
+@dataclass(frozen=True)
+class ClaimCandidate:
+    """An unverified claim from one source (the quote is not yet checked against the page)."""
+
+    source_id: str
+    text: str
+    quote: str
+    hedged: bool
+
+
+@dataclass(frozen=True)
+class IdentifiedCandidate:
+    """A candidate with its run-wide id ``C1…Cn`` (source order, then claim order)."""
+
+    id: str
+    source_id: str
+    text: str
+    quote: str
+    hedged: bool
+
+
+@dataclass(frozen=True)
+class DroppedSource:
+    source_id: str
+    error_detail: str
+
+
+@dataclass(frozen=True)
+class ExtractStageResult:
+    claims: list[IdentifiedCandidate]
+    dropped: list[DroppedSource]
+
+
+class AllSourcesFailedError(Exception):
+    """Every source's extract call failed; carries the first failure's detail."""
+
+    def __init__(self, first: LLMCallError, dropped: list[DroppedSource]) -> None:
+        self.first = first
+        self.dropped = dropped
+        super().__init__(first.error_detail())
+
+    def error_detail(self) -> str:
+        return self.first.error_detail()
+
+
+def extract(source: SourceDoc, topic: str, llm: StructuredLLM) -> list[ClaimCandidate]:
+    output = llm.structured(
+        "extract",
+        system=load_prompt("extract"),
+        user=f"<topic>{topic}</topic>\n{source_block(source)}",
+        schema=ExtractOutput,
+    )
+    return [ClaimCandidate(source.id, c.text, c.quote, c.hedged) for c in output.claims]
+
+
+def extract_all(sources: list[SourceDoc], topic: str, llm: StructuredLLM) -> ExtractStageResult:
+    claims: list[IdentifiedCandidate] = []
+    dropped: list[DroppedSource] = []
+    first_error: LLMCallError | None = None
+    for source in sources:
+        try:
+            candidates = extract(source, topic, llm)
+        except LLMCallError as error:
+            logger.warning("extract failed for %s: %s", source.id, error.error_detail())
+            dropped.append(DroppedSource(source.id, error.error_detail()))
+            if first_error is None:
+                first_error = error
+            continue
+        for candidate in candidates:
+            claims.append(
+                IdentifiedCandidate(
+                    f"C{len(claims) + 1}",
+                    candidate.source_id,
+                    candidate.text,
+                    candidate.quote,
+                    candidate.hedged,
+                )
+            )
+    if first_error is not None and len(dropped) == len(sources):
+        raise AllSourcesFailedError(first_error, dropped)
+    return ExtractStageResult(claims, dropped)

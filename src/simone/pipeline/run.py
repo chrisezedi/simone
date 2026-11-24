@@ -1,4 +1,4 @@
-"""Pipeline entry points: Plan -> Search for now, then an ``error`` until later stages land."""
+"""Pipeline entry points: Plan -> Search -> Extract, then an ``error`` until later stages land."""
 
 import logging
 from collections.abc import Callable
@@ -10,6 +10,7 @@ from simone.config import PINS
 from simone.db.briefs_repo import Pins, finish_brief, set_topic_type
 from simone.db.connection import SessionFactory
 from simone.llm.errors import LLMCallError
+from simone.pipeline.extract import AllSourcesFailedError, extract_all
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.plan import plan
 from simone.pipeline.search_stage import SearchProvider, run_search
@@ -81,15 +82,16 @@ def _run_stages(brief_id: str, topic: str, deps: PipelineDeps) -> None:
     if not found.sources:
         _finish(deps, brief_id, "insufficient", "no usable sources")
         return
-    # Temporary until the extract/verify/synthesize stages land.
-    _finish(deps, brief_id, "error", "pipeline incomplete: after search")
+    extract_all(found.sources, topic, deps.llm)
+    # Temporary until the verify/synthesize stages land.
+    _finish(deps, brief_id, "error", "pipeline incomplete: after extract")
 
 
 def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:
     """Run one brief to a final status. Never raises."""
     try:
         _run_stages(brief_id, topic, deps)
-    except (LLMCallError, SearchError) as error:
+    except (LLMCallError, SearchError, AllSourcesFailedError) as error:
         _finish_safely(deps, brief_id, error.error_detail())
     except Exception as error:
         logger.exception("pipeline run %s crashed", brief_id)
