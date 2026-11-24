@@ -102,22 +102,8 @@ def item_id(version: int, topic: str) -> str:
 
 
 def _item(row: TopicRow) -> _Item:
-    expected: JsonValue = None
-    if row.topic_type == "evergreen":
-        expected = {
-            "reference_facts": [{"fact": f.fact, "source": f.source} for f in row.reference_facts]
-        }
-    return _Item(
-        input={"topic": row.topic},
-        expected_output=expected,
-        metadata={
-            "category": row.category,
-            "topic_type": row.topic_type,
-            "expected_status": row.expected_status,
-            "notes": row.notes,
-            "written_on": row.written_on.isoformat() if row.written_on else None,
-        },
-    )
+    """Owner decision (2026-11-24): an item is its input only, no expected output or metadata."""
+    return _Item(input={"topic": row.topic}, expected_output=None, metadata=None)
 
 
 def _existing(client: DatasetsClient, name: str) -> dict[str, _Item] | None:

@@ -143,37 +143,18 @@ def test_dataset_metadata_and_description() -> None:
     assert dev.description
 
 
-def test_evergreen_item_fields() -> None:
+def test_every_item_holds_only_its_topic() -> None:
+    """Owner decision (2026-11-24): items carry the input only, no expected output or metadata."""
     client = FakeClient()
     splits = real_splits()
     run(client, splits)
-    row = next(r for rows in splits.values() for r in rows if r.position == 1)
-    items = [item for name in NAMES for item in client.datasets[name].items]
-    item = next(i for i in items if i.id == item_id(1, row.topic))
-    assert item.input == {"topic": row.topic}
-    assert item.metadata == {
-        "category": "evergreen_well_covered",
-        "topic_type": "evergreen",
-        "expected_status": "complete",
-        "notes": row.notes,
-        "written_on": None,
-    }
-    assert item.expected_output == {
-        "reference_facts": [{"fact": f.fact, "source": f.source} for f in row.reference_facts]
-    }
-
-
-def test_current_item_has_no_expected_output_and_an_iso_date() -> None:
-    client = FakeClient()
-    splits = real_splits()
-    run(client, splits)
-    row = next(r for rows in splits.values() for r in rows if r.position == 20)
-    items = [item for name in NAMES for item in client.datasets[name].items]
-    item = next(i for i in items if i.id == item_id(1, row.topic))
-    assert item.expected_output is None
-    assert isinstance(item.metadata, dict)
-    assert item.metadata["written_on"] == "2026-11-24"
-    assert item.metadata["topic_type"] == "current"
+    for name in NAMES:
+        for item in client.datasets[name].items:
+            rows = [r for split_rows in splits.values() for r in split_rows]
+            row = next(r for r in rows if item_id(1, r.topic) == item.id)
+            assert item.input == {"topic": row.topic}
+            assert item.expected_output is None
+            assert item.metadata is None
 
 
 # --- skip ------------------------------------------------------------------------------------
@@ -198,17 +179,12 @@ def test_archived_items_are_ignored() -> None:
 # --- refuse ----------------------------------------------------------------------------------
 
 
-def changed_splits() -> dict[SplitName, list[TopicRow]]:
-    splits = real_splits()
-    first = splits["dev"][0]
-    splits["dev"][0] = first.model_copy(update={"notes": first.notes + " (edited)"})
-    return splits
-
-
 def test_changed_item_is_refused_and_nothing_is_written_anywhere() -> None:
     client = uploaded()
+    stored = client.datasets["simone/v1/dev"].items
+    stored[0] = FakeItem(stored[0].id, {"topic": "edited in Langfuse"}, None, None)
     del client.datasets["simone/v1/heldout"]  # would otherwise be created
-    report = run(client, changed_splits())
+    report = run(client)
     assert report.refused
     assert outcomes(report)["simone/v1/dev"] == "refused"
     assert client.writes == []
