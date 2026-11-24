@@ -1,10 +1,13 @@
 """Pipeline entry points: Plan, Search, Extract, Verify, Synthesize, Validate, Save."""
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
+
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 from simone.config import PINS
 from simone.db.briefs_repo import (
@@ -19,7 +22,12 @@ from simone.db.briefs_repo import (
 )
 from simone.db.connection import SessionFactory
 from simone.llm.errors import LLMCallError
-from simone.pipeline.extract import AllSourcesFailedError, IdentifiedCandidate, extract_all
+from simone.pipeline.extract import (
+    AllSourcesFailedError,
+    DroppedSource,
+    IdentifiedCandidate,
+    extract_all,
+)
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.plan import plan
 from simone.pipeline.quotes import DroppedClaim, QuoteStageResult, verify_all
@@ -78,6 +86,19 @@ class PipelineDeps:
     clock: Callable[[], datetime]
     pins: Pins
     tracer: Tracer = field(default_factory=NoopTracer)
+    # The final save is retried once after a database blip, this long after the failure.
+    retry_delay: float = 1.0
+    sleep: Callable[[float], None] = time.sleep
+
+
+def _save_with_one_retry[T](deps: PipelineDeps, brief_id: str, save: Callable[[], T]) -> T:
+    """Run a final save; after a connection-level failure wait briefly and try once more."""
+    try:
+        return save()
+    except (OperationalError, InterfaceError) as error:
+        logger.warning("saving run %s failed (%s); retrying once", brief_id, type(error).__name__)
+        deps.sleep(deps.retry_delay)
+        return save()
 
 
 def _finish(
@@ -86,17 +107,28 @@ def _finish(
     status: Literal["insufficient", "error"],
     error_detail: str,
 ) -> bool:
-    with deps.sessions() as session:
-        return finish_brief(
-            session,
-            brief_id,
-            status=status,
-            passed=None,
-            brief=None,
-            error_detail=error_detail,
-            rulebook_version=None,
-            pins=deps.pins,
-        )
+    def save() -> bool:
+        with deps.sessions() as session:
+            return finish_brief(
+                session,
+                brief_id,
+                status=status,
+                passed=None,
+                brief=None,
+                error_detail=error_detail,
+                rulebook_version=None,
+                pins=deps.pins,
+            )
+
+    return _save_with_one_retry(deps, brief_id, save)
+
+
+def _dropped_sources_note(dropped: list[DroppedSource]) -> str:
+    """``; N sources failed: <reasons>`` for the insufficient detail; empty when none failed."""
+    if not dropped:
+        return ""
+    reasons = ", ".join(dict.fromkeys(d.error_detail for d in dropped))
+    return f"; {len(dropped)} sources failed: {reasons}"
 
 
 def _verdict_rows(result: ValidationResult) -> list[VerdictRow]:
@@ -238,7 +270,8 @@ def _run_stages(
     trace_id = run.trace_id
     if trace_id is not None and not _record_trace_id(deps, brief_id, trace_id):
         return STOPPED  # the brief is no longer running: stop quietly
-    today = deps.clock().date()
+    started_at = deps.clock()  # the one clock read: "today" for planning and researched_at
+    today = started_at.date()
     with run.stage("plan-topic", "chain", input={"topic": topic, "today": today.isoformat()}) as s:
         planned = plan(topic, deps.llm, today=today)
         s.set_output(
@@ -305,6 +338,7 @@ def _run_stages(
     )
     if len(verified.claims) < MIN_VERIFIED_CLAIMS:
         detail = f"{len(verified.claims)} verified claims (needs {MIN_VERIFIED_CLAIMS})"
+        detail += _dropped_sources_note(extracted.dropped)
         if _finish(deps, brief_id, "insufficient", detail):
             _report_scores(tracer, trace_id, drop_scores)
         return _status_output("insufficient", detail)
@@ -319,7 +353,7 @@ def _run_stages(
         },
     ) as s:
         brief = synthesize(
-            topic, planned.topic_type, deps.clock(), verified.claims, found.sources, deps.llm
+            topic, planned.topic_type, started_at, verified.claims, found.sources, deps.llm
         )
         s.set_output(
             {
@@ -344,16 +378,20 @@ def _run_stages(
     # Feature-1 temporary scope: passed is the code verdicts only (the judge arrives in feature 3).
     passed = result.m1_passed and all(v.passed for v in result.m3)
     rows = _verdict_rows(result)
-    with deps.sessions() as session:
-        completed = complete_brief(
-            session,
-            brief_id,
-            brief=brief,
-            passed=passed,
-            verdicts=rows,
-            rulebook_version=RULEBOOK_VERSION,
-            pins=deps.pins,
-        )
+
+    def save_complete() -> bool:
+        with deps.sessions() as session:
+            return complete_brief(
+                session,
+                brief_id,
+                brief=brief,
+                passed=passed,
+                verdicts=rows,
+                rulebook_version=RULEBOOK_VERSION,
+                pins=deps.pins,
+            )
+
+    completed = _save_with_one_retry(deps, brief_id, save_complete)
     if not completed:
         return STOPPED  # the brief is no longer running
     if trace_id is not None:

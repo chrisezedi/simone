@@ -5,24 +5,28 @@ import logging
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal, Protocol
 
 import pytest
 import sqlalchemy as sa
 from pydantic import BaseModel
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlmodel import Session
 
 from simone.config import PINS
 from simone.db.briefs_repo import (
     BriefRecord,
     Origin,
+    Pins,
     VerdictRow,
+    complete_brief,
     create_running_brief,
     finish_brief,
     get_brief,
 )
 from simone.db.connection import SessionFactory, session_factory
-from simone.llm.errors import LLMCallError, StepName
+from simone.llm.errors import ErrorKind, LLMCallError, StepName
 from simone.pipeline.extract import ExtractOutput, IdentifiedCandidate
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
 from simone.pipeline.schemas import Brief
@@ -171,6 +175,158 @@ def test_happy_path_completes_with_validated_brief(factory: SessionFactory) -> N
     assert "2026-11-24" in synth_user
 
 
+def test_researched_at_and_plan_today_come_from_the_run_start(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    calls = 0
+
+    def ticking_clock() -> datetime:
+        nonlocal calls
+        calls += 1
+        return datetime(2026, 11, 24, 23, 59, tzinfo=UTC) + timedelta(minutes=calls)
+
+    llm = FakeLLM()
+    deps = replace(
+        deps_for(factory, llm, FakeSearch([hit("https://a.com/1", 1)])), clock=ticking_clock
+    )
+    run_pipeline(brief_id, TOPIC, deps)
+    record = load(factory, brief_id)
+    assert record.brief is not None
+    started = datetime(2026, 11, 25, 0, 0, tzinfo=UTC)  # the first call: 23:59 + 1 minute
+    assert record.brief.researched_at == started
+    assert "<today>2026-11-25</today>" in llm.users[0]
+
+
+class CompleteBrief(Protocol):
+    def __call__(
+        self,
+        session: Session,
+        brief_id: str,
+        *,
+        brief: Brief,
+        passed: bool,
+        verdicts: list[VerdictRow],
+        rulebook_version: int,
+        pins: Pins,
+    ) -> bool: ...
+
+
+def blip() -> OperationalError:
+    return OperationalError("UPDATE briefs", {}, Exception("server closed the connection"))
+
+
+def flaky_complete(failures: int) -> CompleteBrief:
+    remaining = failures
+
+    def wrapper(
+        session: Session,
+        brief_id: str,
+        *,
+        brief: Brief,
+        passed: bool,
+        verdicts: list[VerdictRow],
+        rulebook_version: int,
+        pins: Pins,
+    ) -> bool:
+        nonlocal remaining
+        if remaining > 0:
+            remaining -= 1
+            raise blip()
+        return complete_brief(
+            session, brief_id, brief=brief, passed=passed, verdicts=verdicts,
+            rulebook_version=rulebook_version, pins=pins,
+        )  # fmt: skip
+
+    return wrapper
+
+
+def test_final_save_is_retried_once_after_a_database_blip(
+    factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("simone.pipeline.run.complete_brief", flaky_complete(1))
+    sleeps: list[float] = []
+    brief_id = new_brief(factory)
+    deps = replace(
+        deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])),
+        sleep=sleeps.append,
+        retry_delay=0.5,
+    )
+    run_pipeline(brief_id, TOPIC, deps)
+    assert load(factory, brief_id).status == "complete"
+    assert sleeps == [0.5]
+
+
+def test_final_save_failing_twice_falls_back_to_the_error_path(
+    factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("simone.pipeline.run.complete_brief", flaky_complete(2))
+    sleeps: list[float] = []
+    brief_id = new_brief(factory)
+    deps = replace(
+        deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])),
+        sleep=sleeps.append,
+    )
+    run_pipeline(brief_id, TOPIC, deps)
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("error", "internal: OperationalError")
+    assert len(sleeps) == 1
+
+
+def test_insufficient_save_is_retried_once(
+    factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = finish_brief
+    calls = 0
+
+    def flaky_finish(
+        session: Session,
+        brief_id: str,
+        *,
+        status: Literal["complete", "insufficient", "error"],
+        passed: bool | None,
+        brief: Brief | None,
+        error_detail: str | None,
+        rulebook_version: int | None,
+        pins: Pins,
+    ) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise InterfaceError("UPDATE briefs", {}, Exception("connection is closed"))
+        return real(
+            session, brief_id, status=status, passed=passed, brief=brief,
+            error_detail=error_detail, rulebook_version=rulebook_version, pins=pins,
+        )  # fmt: skip
+
+    monkeypatch.setattr("simone.pipeline.run.finish_brief", flaky_finish)
+    brief_id = new_brief(factory)
+    deps = replace(
+        deps_for(factory, FakeLLM(claims_per_source=7), FakeSearch([hit("https://a.com/1", 1)])),
+        sleep=lambda seconds: None,
+    )
+    run_pipeline(brief_id, TOPIC, deps)
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("insufficient", "7 verified claims (needs 8)")
+
+
+def test_run_never_raises_when_every_save_fails(
+    factory: SessionFactory, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def always_fail(*args: object, **kwargs: object) -> bool:
+        raise blip()
+
+    monkeypatch.setattr("simone.pipeline.run.complete_brief", always_fail)
+    monkeypatch.setattr("simone.pipeline.run.finish_brief", always_fail)
+    brief_id = new_brief(factory)
+    deps = replace(
+        deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])),
+        sleep=lambda seconds: None,
+    )
+    with caplog.at_level(logging.ERROR):
+        run_pipeline(brief_id, TOPIC, deps)
+    assert load(factory, brief_id).status == "running"
+    assert "could not record the failure" in caplog.text
+
+
 def test_zero_usable_sources_is_insufficient(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     search = FakeSearch([hit("https://a.com/1", 1, text=None)])
@@ -253,14 +409,49 @@ def test_all_sources_failing_extract_is_an_error(factory: SessionFactory) -> Non
     brief_id = new_brief(factory)
     llm = FakeLLM(
         extract_errors={
-            "S1": LLMCallError("extract", "credits", "no money", 402),
+            "S1": LLMCallError("extract", "http", "busy", 503),
             "S2": LLMCallError("extract", "timeout", "slow", None),
         }
     )
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
-    assert (record.status, record.error_detail) == ("error", "openrouter:extract: credits (402)")
+    assert (record.status, record.error_detail) == ("error", "openrouter:extract: http (503)")
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "detail"),
+    [
+        ("credits", 402, "openrouter:extract: credits (402)"),
+        ("auth", 401, "openrouter:extract: auth (401)"),
+    ],
+)
+def test_account_wide_extract_error_aborts_the_run(
+    factory: SessionFactory, kind: ErrorKind, status: int, detail: str
+) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM(extract_errors={"S3": LLMCallError("extract", kind, "x", status)})
+    search = FakeSearch([hit(f"https://a.com/{n}", n) for n in range(1, 6)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == ("error", detail)
+    assert len(llm.extract_users) == 3
+    assert llm.synth_users == []
+
+
+def test_insufficient_detail_lists_why_sources_were_dropped(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    failing: dict[str, Exception] = {
+        f"S{n}": LLMCallError("extract", "http", "busy", 503) for n in (1, 2, 3)
+    }
+    llm = FakeLLM(extract_errors=failing, claims_per_source=5)
+    search = FakeSearch([hit(f"https://a.com/{n}", n) for n in range(1, 5)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "insufficient",
+        "5 verified claims (needs 8); 3 sources failed: openrouter:extract: http (503)",
+    )
 
 
 def test_fewer_than_eight_verified_claims_is_insufficient(factory: SessionFactory) -> None:

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from simone.llm.errors import LLMCallError
+from simone.llm.errors import ErrorKind, LLMCallError
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.prompts import load_prompt
 from simone.pipeline.search_stage import SourceDoc
@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 MAX_CLAIM_CHARS = 400
 MAX_QUOTE_CHARS = 1000
 MAX_CLAIMS_PER_SOURCE = 12
+# Account-wide failures: every later source would fail the same way, so the stage aborts.
+ABORTING_KINDS: frozenset[ErrorKind] = frozenset({"credits", "auth"})
 
 
 class ExtractedClaim(BaseModel):
@@ -117,7 +119,11 @@ def extract_all(
     *,
     observe: Callable[[SourceDoc], AbstractContextManager[Span]] | None = None,
 ) -> ExtractStageResult:
-    """``observe`` opens a tracing observation around each source's extract call."""
+    """``observe`` opens a tracing observation around each source's extract call.
+
+    A failed source is dropped and the stage goes on, except for a ``credits`` or ``auth`` error,
+    which is re-raised at once.
+    """
     claims: list[IdentifiedCandidate] = []
     dropped: list[DroppedSource] = []
     first_error: LLMCallError | None = None
@@ -127,6 +133,10 @@ def extract_all(
                 candidates = extract(source, topic, llm)
             except LLMCallError as error:
                 logger.warning("extract failed for %s: %s", source.id, error.error_detail())
+                if error.kind in ABORTING_KINDS:
+                    span.set_output({"claims": 0, "error": error.error_detail()})
+                    span.mark_error(error.error_detail())
+                    raise
                 dropped.append(DroppedSource(source.id, error.error_detail()))
                 span.set_output({"claims": 0, "error": error.error_detail()})
                 span.mark_error(error.error_detail())

@@ -9,7 +9,7 @@ import openai
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-from simone.llm.errors import LLMCallError, StepName
+from simone.llm.errors import ErrorKind, LLMCallError, StepName
 from simone.pipeline.extract import (
     AllSourcesFailedError,
     ClaimCandidate,
@@ -206,14 +206,31 @@ def test_extract_all_drops_failing_source_and_continues() -> None:
 def test_extract_all_raises_when_every_source_fails() -> None:
     llm = FakeLLM(
         failing={
-            "S1": LLMCallError("extract", "credits", "x", 402),
+            "S1": LLMCallError("extract", "http", "x", 503),
             "S2": LLMCallError("extract", "timeout", "y", None),
         }
     )
     with pytest.raises(AllSourcesFailedError) as info:
         extract_all([doc(1), doc(2)], "t", llm)
-    assert info.value.error_detail() == "openrouter:extract: credits (402)"
+    assert info.value.error_detail() == "openrouter:extract: http (503)"
     assert len(llm.calls) == 2
+
+
+@pytest.mark.parametrize(("kind", "status"), [("credits", 402), ("auth", 401), ("auth", 403)])
+def test_extract_all_aborts_on_account_wide_error(kind: ErrorKind, status: int) -> None:
+    error = LLMCallError("extract", kind, "x", status)
+    llm = FakeLLM(failing={"S3": error})
+    with pytest.raises(LLMCallError) as info:
+        extract_all([doc(1), doc(2), doc(3), doc(4), doc(5)], "t", llm)
+    assert info.value is error
+    assert llm.order == ["S1", "S2", "S3"]
+
+
+def test_extract_all_keeps_going_after_an_exhausted_http_error() -> None:
+    llm = FakeLLM(failing={"S2": LLMCallError("extract", "http", "busy", 503)})
+    result = extract_all([doc(1), doc(2), doc(3)], "t", llm)
+    assert llm.order == ["S1", "S2", "S3"]
+    assert [d.error_detail for d in result.dropped] == ["openrouter:extract: http (503)"]
 
 
 def test_extract_all_zero_claims_everywhere_is_fine() -> None:

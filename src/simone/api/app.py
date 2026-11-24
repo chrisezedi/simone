@@ -6,8 +6,9 @@ Start it (localhost only)::
 """
 
 import logging
+import threading
 from collections.abc import AsyncIterator, Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -34,6 +35,7 @@ from simone.db.briefs_repo import (
     Origin,
     Status,
     create_running_brief,
+    finish_brief,
     get_brief,
     list_briefs,
 )
@@ -78,6 +80,12 @@ async def _on_http_error(request: Request, exc: Exception) -> JSONResponse:
     return _error(500, "internal error")
 
 
+async def _on_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+    del request
+    logger.error("unhandled error in a request", exc_info=exc)
+    return _error(500, "internal error")  # never the exception text
+
+
 def _run_guarded(runner: PipelineRunner, brief_id: str, topic: str) -> None:
     """Run one pipeline; whatever happens, never let it escape the worker thread."""
     try:
@@ -87,10 +95,55 @@ def _run_guarded(runner: PipelineRunner, brief_id: str, topic: str) -> None:
 
 
 class _Pool:
-    """The worker pool, created in the lifespan and shut down when the app stops."""
+    """The worker pool, created in the lifespan and shut down when the app stops.
+
+    ``submitted`` maps each queued or running future to its brief, so the runs that shutdown
+    cancels before they start can be marked ``interrupted``.
+    """
 
     def __init__(self) -> None:
         self.executor: ThreadPoolExecutor | None = None
+        self.lock = threading.Lock()
+        self.submitted: dict[Future[None], str] = {}
+
+    def submit(
+        self, executor: ThreadPoolExecutor, runner: PipelineRunner, brief_id: str, topic: str
+    ) -> None:
+        """Submit and record under one lock, so shutdown never misses a run it cancelled."""
+        with self.lock:
+            future = executor.submit(_run_guarded, runner, brief_id, topic)
+            self.submitted[future] = brief_id
+        future.add_done_callback(self._forget)
+
+    def _forget(self, future: Future[None]) -> None:
+        if future.cancelled():
+            return  # kept: shutdown marks these briefs interrupted
+        with self.lock:
+            self.submitted.pop(future, None)
+
+    def take_cancelled(self) -> list[str]:
+        with self.lock:
+            cancelled = [bid for fut, bid in self.submitted.items() if fut.cancelled()]
+            self.submitted.clear()
+        return cancelled
+
+
+def _mark_interrupted(session_factory: SessionFactory, brief_id: str) -> None:
+    """Finish a brief whose run never started; guarded, so a finished brief is left alone."""
+    try:
+        with session_factory() as session:
+            finish_brief(
+                session,
+                brief_id,
+                status="error",
+                passed=None,
+                brief=None,
+                error_detail="interrupted",
+                rulebook_version=None,
+                pins=PINS,
+            )
+    except Exception:
+        logger.exception("could not mark brief %s interrupted", brief_id)
 
 
 def create_app(
@@ -112,13 +165,16 @@ def create_app(
             yield
         finally:
             executor, pool.executor = pool.executor, None
-            executor.shutdown(wait=True)
+            executor.shutdown(wait=True, cancel_futures=True)  # runs already executing finish
+            for brief_id in pool.take_cancelled():
+                _mark_interrupted(session_factory, brief_id)
             if on_shutdown is not None:
                 on_shutdown()  # after the runs finish, so their Langfuse data is sent
 
     app = FastAPI(title="Simone", lifespan=lifespan)
     app.add_exception_handler(RequestValidationError, _on_validation_error)
     app.add_exception_handler(StarletteHTTPException, _on_http_error)
+    app.add_exception_handler(Exception, _on_unexpected_error)
 
     @app.post("/briefs", status_code=202, response_model=CreateBriefResponse)
     def post_brief(body: CreateBriefRequest) -> CreateBriefResponse:
@@ -129,7 +185,11 @@ def create_app(
             brief_id = create_running_brief(
                 session, topic=body.topic, origin="api", forced=body.force
             )
-        executor.submit(_run_guarded, runner, brief_id, body.topic)
+        try:
+            pool.submit(executor, runner, brief_id, body.topic)
+        except RuntimeError:  # the executor was shut down after the row was inserted
+            _mark_interrupted(session_factory, brief_id)
+            raise HTTPException(status_code=503, detail="server is shutting down") from None
         return CreateBriefResponse(id=brief_id, status="running")
 
     @app.get(

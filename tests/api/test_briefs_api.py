@@ -3,11 +3,13 @@
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from sqlmodel import Session
 
 from simone.api.app import create_app
 from simone.config import Settings, load_settings
@@ -17,6 +19,7 @@ from simone.db.briefs_repo import (
     complete_brief,
     create_running_brief,
     finish_brief,
+    get_brief,
     insert_verdicts,
 )
 from simone.db.connection import session_factory
@@ -222,6 +225,62 @@ class TestBackgroundRun:
             assert started.wait(timeout=5)
         assert finished.is_set()
 
+    def test_shutdown_cancels_queued_runs_and_marks_them_interrupted(
+        self, session: object, migrated_engine: sa.Engine
+    ) -> None:
+        factory = session_factory(migrated_engine)
+        release = threading.Event()
+        started = threading.Event()
+        calls: list[str] = []
+
+        def runner(brief_id: str, topic: str) -> None:
+            calls.append(brief_id)
+            started.set()
+            release.wait(timeout=10)
+            with factory() as db:
+                finish_brief(
+                    db, brief_id, status="error", passed=None, brief=None,
+                    error_detail="ran", rulebook_version=None, pins=PINS,
+                )  # fmt: skip
+
+        timer = threading.Timer(0.5, release.set)
+        try:
+            with client_for(migrated_engine, runner, max_runs=1) as client:
+                ids = [
+                    client.post("/briefs", json={"topic": f"t{n}"}).json()["id"] for n in range(3)
+                ]
+                assert started.wait(timeout=5)
+                timer.start()  # the running one finishes only after shutdown has begun
+        finally:
+            release.set()
+            timer.cancel()
+        assert calls == [ids[0]]  # the queued runs never started
+        details = {}
+        for brief_id in ids:
+            with factory() as db:
+                record = get_brief(db, brief_id)
+            assert record is not None
+            details[brief_id] = (record.status, record.error_detail)
+        assert details == {
+            ids[0]: ("error", "ran"),
+            ids[1]: ("error", "interrupted"),
+            ids[2]: ("error", "interrupted"),
+        }
+
+    def test_submit_during_shutdown_is_503_and_marks_the_row_interrupted(
+        self, session: object, migrated_engine: sa.Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+        monkeypatch.setattr(ThreadPoolExecutor, "submit", refuse)
+        with client_for(migrated_engine) as client:
+            response = client.post("/briefs", json={"topic": "late"})
+            assert response.status_code == 503
+            assert response.json() == {"error": "server is shutting down"}
+            [item] = client.get("/briefs").json()["items"]
+        assert (item["status"], item["error_detail"]) == ("error", "interrupted")
+
     def test_pool_is_shut_down_on_lifespan_exit(self, migrated_engine: sa.Engine) -> None:
         app = create_app(
             settings=make_settings(),
@@ -233,6 +292,18 @@ class TestBackgroundRun:
         with TestClient(app, raise_server_exceptions=False) as client:
             # Lifespan runs again on re-entry, so the app must build a fresh pool each time.
             assert client.post("/briefs", json={"topic": "t"}).status_code == 202
+
+
+def test_unexpected_exception_is_a_generic_500_json(migrated_engine: sa.Engine) -> None:
+    def broken_factory() -> Session:
+        raise RuntimeError("secret connection string")
+
+    app = create_app(settings=make_settings(), session_factory=broken_factory, runner=noop_runner)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.get("/briefs")
+    assert response.status_code == 500
+    assert response.json() == {"error": "internal error"}
+    assert "secret" not in response.text
 
 
 def seed_complete_brief(engine: sa.Engine) -> str:
