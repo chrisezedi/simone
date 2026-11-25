@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from simone.pipeline.cross_check import Contradiction, CrossCheckResult, MergedClaim
 from simone.pipeline.llm_protocol import StructuredLLM
+from simone.pipeline.prompt_store import FetchedPrompt
 from simone.pipeline.prompts import load_prompt
 from simone.pipeline.quotes import normalise
 from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Source
@@ -247,12 +248,16 @@ def synthesize(
     sources: list[SourceDoc],
     llm: StructuredLLM,
     feedback: Revision | None = None,
+    revise_prompt: FetchedPrompt | None = None,
 ) -> Brief:
+    """Write a Brief; with ``feedback``, revise it using ``revise_prompt`` (``simone/revise``)."""
     source_by_id = {source.id: source for source in sources}
     system = load_prompt("synthesize")
     user = _user_message(topic, researched_at, cross.claims, source_by_id, cross.contradictions)
     if feedback is not None:
-        system = f"{system}\n\n{load_prompt('revise')}"
+        if revise_prompt is None:
+            raise ValueError("synthesize: feedback needs the revise prompt")
+        system = f"{system}\n\n{revise_prompt.text}"
         user = f"{user}\n{_feedback_message(feedback, cross.contradictions)}"
     output = llm.structured("synthesize", system=system, user=user, schema=SynthOutput)
     merged_by_id = {c.id: c for c in cross.claims}

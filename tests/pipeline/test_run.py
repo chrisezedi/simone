@@ -29,6 +29,7 @@ from simone.db.connection import SessionFactory, session_factory
 from simone.llm.errors import ErrorKind, LLMCallError, StepName
 from simone.pipeline.cross_check import CrossCheckOutput, MergedClaim
 from simone.pipeline.extract import ExtractOutput
+from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
 from simone.pipeline.reflect import ReflectOutput
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
 from simone.pipeline.schemas import Brief
@@ -72,11 +73,12 @@ class FakeLLM:
     synth_ids_by_call: dict[int, list[str]] = field(default_factory=dict)
     summary_ids_by_call: dict[int, list[str]] = field(default_factory=dict)
     synth_errors_by_call: dict[int, Exception] = field(default_factory=dict)
+    systems: list[tuple[StepName, str]] = field(default_factory=list)  # every call, in order
 
     def structured[T: BaseModel](
         self, step: StepName, *, system: str, user: str, schema: type[T]
     ) -> T:
-        del system
+        self.systems.append((step, system))
         if step == "extract":
             return self._extract(user, schema)
         if step == "synthesize":
@@ -186,6 +188,26 @@ class FakeSearch:
         return SearchResponse(self.hits if len(self.asked) == 1 else [], 0.007)
 
 
+REFLECT_TEXT = "FAKE REFLECT PROMPT\n{{criteria}}\nEND"
+REVISE_TEXT = "FAKE REVISE PROMPT"
+
+
+@dataclass
+class FakePrompts:
+    """Stands in for Langfuse prompt management; the real wording lives in Langfuse."""
+
+    error: PromptUnavailableError | None = None
+    asked: list[str] = field(default_factory=list)
+
+    def get(self, name: str) -> FetchedPrompt:
+        self.asked.append(name)
+        if self.error is not None:
+            raise self.error
+        texts = {"simone/reflect": (3, REFLECT_TEXT), "simone/revise": (5, REVISE_TEXT)}
+        version, text = texts[name]
+        return FetchedPrompt(name=name, version=version, text=text)
+
+
 @pytest.fixture
 def factory(session: Session, migrated_engine: sa.Engine) -> SessionFactory:
     """Session factory on the test database (the ``session`` fixture empties the tables)."""
@@ -206,9 +228,20 @@ def load(factory: SessionFactory, brief_id: str) -> BriefRecord:
 
 
 def deps_for(
-    factory: SessionFactory, llm: FakeLLM, search: FakeSearch, tracer: Tracer | None = None
+    factory: SessionFactory,
+    llm: FakeLLM,
+    search: FakeSearch,
+    tracer: Tracer | None = None,
+    prompts: FakePrompts | None = None,
 ) -> PipelineDeps:
-    deps = PipelineDeps(llm=llm, search=search, sessions=factory, clock=lambda: NOW, pins=PINS)
+    deps = PipelineDeps(
+        llm=llm,
+        search=search,
+        sessions=factory,
+        clock=lambda: NOW,
+        pins=PINS,
+        prompts=FakePrompts() if prompts is None else prompts,
+    )
     return deps if tracer is None else replace(deps, tracer=tracer)
 
 
@@ -404,6 +437,43 @@ def test_llm_error_becomes_error_detail(factory: SessionFactory) -> None:
     record = load(factory, brief_id)
     assert (record.status, record.error_detail) == ("error", "openrouter:plan: credits (402)")
     assert search.asked == []
+
+
+def test_a_prompt_that_cannot_be_fetched_ends_the_run_before_any_paid_call(
+    factory: SessionFactory,
+) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM()
+    search = FakeSearch([hit("https://a.com/1", 1)])
+    prompts = FakePrompts(error=PromptUnavailableError("simone/reflect", "ConnectError"))
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, prompts=prompts))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "error",
+        "prompts: could not fetch simone/reflect from Langfuse (ConnectError)",
+    )
+    assert (llm.systems, search.asked) == ([], [])
+
+
+def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
+    factory: SessionFactory,
+) -> None:
+    brief_id = new_brief(factory)
+    prompts = FakePrompts()
+    llm = FakeLLM(reflect_script=[["M5"], []])
+    search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, prompts=prompts))
+    assert load(factory, brief_id).status == "complete"
+    assert prompts.asked == ["simone/reflect", "simone/revise"]
+    reflect_systems = [system for step, system in llm.systems if step == "reflect"]
+    assert len(reflect_systems) == 2
+    for system in reflect_systems:
+        assert system.startswith("FAKE REFLECT PROMPT\n- M3 (") and system.endswith("\nEND")
+        assert "{{criteria}}" not in system
+    synth_systems = [system for step, system in llm.systems if step == "synthesize"]
+    assert len(synth_systems) == 2
+    assert not synth_systems[0].endswith(REVISE_TEXT)
+    assert synth_systems[1].endswith("\n\n" + REVISE_TEXT)
 
 
 def test_search_error_becomes_error_detail(factory: SessionFactory) -> None:
@@ -1416,6 +1486,27 @@ class TestReflectionTrace:
         assert second.output == {"M3": 0, "M4": 0, "M5": 0, "M7": 0, "M1": 0, "total": 0}
         listed = strings_in(first.metadata["problems"])
         assert {"problem 1", "problem 2", "problem 3"} <= set(listed)
+
+    def test_reflect_and_revise_stages_name_the_prompt_version_they_used(
+        self, factory: SessionFactory
+    ) -> None:
+        _, tracer = run_two_sources(factory, reflecting([["M5"], []]))
+        assert tracer.root is not None
+        for node in tracer.root.children:
+            if node.name == "reflect-draft":
+                assert node.metadata["prompt"] == "simone/reflect"
+                assert node.metadata["prompt_version"] == 3
+            if node.name == "revise-draft":
+                assert node.metadata["prompt"] == "simone/revise"
+                assert node.metadata["prompt_version"] == 5
+
+    def test_a_failed_reflect_still_names_its_prompt(self, factory: SessionFactory) -> None:
+        error = LLMCallError("reflect", "timeout", "slow", None)
+        _, tracer = run_two_sources(factory, reflecting([], reflect_errors={0: error}))
+        assert tracer.root is not None
+        node = tracer.root.child("reflect-draft")
+        assert node.error is not None
+        assert (node.metadata["prompt"], node.metadata["prompt_version"]) == ("simone/reflect", 3)
 
     def test_revise_draft_reports_the_claims_added_and_removed(
         self, factory: SessionFactory

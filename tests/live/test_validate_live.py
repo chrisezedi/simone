@@ -13,6 +13,7 @@ from simone.config import PINS, load_settings_from_env
 from simone.db.briefs_repo import create_running_brief, get_brief
 from simone.db.connection import session_factory
 from simone.llm.client import LLMClient
+from simone.pipeline.prompt_store import LangfusePromptSource
 from simone.pipeline.run import PipelineDeps, run_pipeline
 from simone.search.exa_search import ExaSearch
 
@@ -30,6 +31,7 @@ def test_full_pipeline_validates_and_saves(session: Session, migrated_engine: sa
         sessions=factory,
         clock=lambda: datetime.now(UTC),
         pins=PINS,
+        prompts=LangfusePromptSource(client.langfuse),
     )
     brief_id = create_running_brief(session, topic=TOPIC, origin="experiment", forced=False)
     run_pipeline(brief_id, TOPIC, deps)

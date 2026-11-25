@@ -31,6 +31,13 @@ from simone.pipeline.extract import (
 )
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.plan import plan
+from simone.pipeline.prompt_store import (
+    REFLECT_PROMPT,
+    REVISE_PROMPT,
+    FetchedPrompt,
+    PromptSource,
+    PromptUnavailableError,
+)
 from simone.pipeline.quotes import DroppedClaim, QuoteStageResult, verify_all
 from simone.pipeline.reflect import ReflectorProblem, reflect
 from simone.pipeline.schemas import Brief
@@ -96,6 +103,7 @@ class PipelineDeps:
     sessions: SessionFactory
     clock: Callable[[], datetime]
     pins: Pins
+    prompts: PromptSource  # Langfuse prompt management; no local fallback
     tracer: Tracer = field(default_factory=NoopTracer)
     # The final save is retried once after a database blip, this long after the failure.
     retry_delay: float = 1.0
@@ -381,12 +389,19 @@ def _dropped_output(drop: DroppedClaim) -> JsonValue:
     }
 
 
+def _prompt_metadata(prompt: FetchedPrompt) -> dict[str, JsonValue]:
+    return {"prompt": prompt.name, "prompt_version": prompt.version}
+
+
 def _run_stages(
     brief_id: str, topic: str, deps: PipelineDeps, tracer: Tracer, run: RunSpan
 ) -> _Outcome:
     trace_id = run.trace_id
     if trace_id is not None and not _record_trace_id(deps, brief_id, trace_id):
         return STOPPED  # the brief is no longer running: stop quietly
+    # Before any paid call: a prompt that cannot be fetched ends the run (PromptUnavailableError).
+    reflect_prompt = deps.prompts.get(REFLECT_PROMPT)
+    revise_prompt = deps.prompts.get(REVISE_PROMPT)
     started_at = deps.clock()  # the one clock read: "today" for planning and researched_at
     today = started_at.date()
     with run.stage("plan-topic", "chain", input={"topic": topic, "today": today.isoformat()}) as s:
@@ -515,9 +530,16 @@ def _run_stages(
     while True:
         latest = drafts[-1]
         rounds += 1
-        with run.stage("reflect-draft", "chain", input={"draft": latest.number}) as s:
+        with run.stage(
+            "reflect-draft",
+            "chain",
+            input={"draft": latest.number},
+            metadata=_prompt_metadata(reflect_prompt),
+        ) as s:
             try:
-                found_problems = reflect(latest.brief, sources=found.sources, llm=deps.llm)
+                found_problems = reflect(
+                    latest.brief, sources=found.sources, llm=deps.llm, prompt=reflect_prompt
+                )
             except LLMCallError as error:
                 # Reflection improves a brief but is not a gate: keep the best draft so far.
                 logger.warning("reflect failed for run %s: %s", brief_id, error.error_detail())
@@ -561,7 +583,12 @@ def _run_stages(
                 *(f"M1 format check: {text}" for text in latest.m1_problems),
             ],
         )
-        with run.stage("revise-draft", "chain", input={"draft": latest.number + 1}) as s:
+        with run.stage(
+            "revise-draft",
+            "chain",
+            input={"draft": latest.number + 1},
+            metadata=_prompt_metadata(revise_prompt),
+        ) as s:
             try:
                 revised = synthesize(
                     topic,
@@ -571,6 +598,7 @@ def _run_stages(
                     found.sources,
                     deps.llm,
                     feedback=feedback,
+                    revise_prompt=revise_prompt,
                 )
             except (LLMCallError, SynthesisError) as error:
                 logger.warning("revise failed for run %s: %s", brief_id, error.error_detail())
@@ -647,7 +675,13 @@ def _execute(
     """Run the stages and record any failure on the brief. Never raises."""
     try:
         return _run_stages(brief_id, topic, deps, tracer, run)
-    except (LLMCallError, SearchError, AllSourcesFailedError, SynthesisError) as error:
+    except (
+        LLMCallError,
+        SearchError,
+        AllSourcesFailedError,
+        SynthesisError,
+        PromptUnavailableError,
+    ) as error:
         detail = error.error_detail()
     except Exception as error:
         logger.exception("pipeline run %s crashed", brief_id)

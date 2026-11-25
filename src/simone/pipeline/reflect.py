@@ -12,7 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from simone.pipeline.llm_protocol import StructuredLLM
-from simone.pipeline.prompts import load_prompt
+from simone.pipeline.prompt_store import FetchedPrompt
 from simone.pipeline.schemas import Brief, Claim
 from simone.pipeline.search_stage import SourceDoc
 from simone.rulebook import reviewer_criteria
@@ -50,11 +50,11 @@ class ReflectOutput(BaseModel):
     problems: list[ReflectorProblem] = Field(max_length=MAX_PROBLEMS)
 
 
-def _system_prompt() -> str:
+def _system_prompt(prompt: FetchedPrompt) -> str:
     rules = "\n".join(
         f"- {item.id} ({item.name}): fails when {item.fails_when}." for item in reviewer_criteria()
     )
-    return load_prompt("reflect").replace("{{criteria}}", rules)
+    return prompt.text.replace("{{criteria}}", rules)
 
 
 def _text(value: str) -> str:
@@ -123,12 +123,13 @@ def _user_message(brief: Brief, sources: dict[str, SourceDoc]) -> str:
 
 
 def reflect(
-    brief: Brief, *, sources: list[SourceDoc], llm: StructuredLLM
+    brief: Brief, *, sources: list[SourceDoc], llm: StructuredLLM, prompt: FetchedPrompt
 ) -> list[ReflectorProblem]:
+    """Review ``brief``; ``prompt`` is the fetched ``simone/reflect`` text."""
     source_by_id = {source.id: source for source in sources}
     output = llm.structured(
         "reflect",
-        system=_system_prompt(),
+        system=_system_prompt(prompt),
         user=_user_message(brief, source_by_id),
         schema=ReflectOutput,
     )

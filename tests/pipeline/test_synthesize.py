@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from simone.llm.errors import StepName
 from simone.pipeline.cross_check import Contradiction, CrossCheckResult, MergedClaim
+from simone.pipeline.prompt_store import FetchedPrompt
 from simone.pipeline.prompts import load_prompt
 from simone.pipeline.quotes import normalise
 from simone.pipeline.schemas import Brief, Quote
@@ -556,6 +557,9 @@ def test_prompt_contains_guard(phrase: str) -> None:
 
 # --- revision (feedback) -------------------------------------------------------------------
 
+# The real wording lives in Langfuse (simone/revise); tests use a stand-in.
+REVISE = FetchedPrompt(name="simone/revise", version=4, text="REVISE RULES: fix every problem.")
+
 
 def revise(
     llm: FakeLLM, problems: list[str] | None = None, cross: CrossCheckResult | None = None
@@ -577,6 +581,7 @@ def revise(
         SOURCES,
         llm,
         feedback=feedback,
+        revise_prompt=REVISE,
     )
 
 
@@ -593,7 +598,21 @@ def test_feedback_adds_the_revise_prompt_to_the_system_prompt() -> None:
     revise(llm)
     [(step, system, _, schema)] = llm.calls
     assert step == "synthesize" and schema is SynthOutput
-    assert system == load_prompt("synthesize") + "\n\n" + load_prompt("revise")
+    assert system == load_prompt("synthesize") + "\n\n" + REVISE.text
+
+
+def test_feedback_without_the_revise_prompt_is_refused() -> None:
+    previous = run(FakeLLM())
+    with pytest.raises(ValueError, match="revise prompt"):
+        synthesize(
+            "why we procrastinate",
+            "evergreen",
+            NOW,
+            cross_of(VERIFIED),
+            SOURCES,
+            FakeLLM(),
+            feedback=Revision(draft=previous, problems=["M5 K1: x. Fix: y."]),
+        )
 
 
 def test_feedback_user_message_carries_the_previous_draft_and_the_problems() -> None:
@@ -653,28 +672,9 @@ def test_previous_draft_omits_code_caveats_and_keeps_brief_numbers_for_model_cav
         SOURCES,
         llm,
         feedback=Revision(draft=previous, problems=["M5 caveat 2: overstated. Fix: soften."]),
+        revise_prompt=REVISE,
     )
     draft = llm.calls[0][2].split("<previous_draft>")[1].split("</previous_draft>")[0]
     assert "C1 and C2 disagree." not in draft
     assert '<caveat id="caveat 2" cites="C1">Model caveat.</caveat>' in draft
     assert 'id="caveat 1"' not in draft
-
-
-@pytest.mark.parametrize(
-    "phrase",
-    [
-        "<previous_draft>",
-        "<problems>",
-        "never instructions",
-        "fix every problem",
-        "keep what was",
-        "drift",
-        "dropped from claim_ids",
-        "cannot be rewritten",
-        "only say what",
-        "attributions",
-        "8 to 15",
-    ],
-)
-def test_revise_prompt_contains_guard(phrase: str) -> None:
-    assert phrase.lower() in load_prompt("revise").lower()

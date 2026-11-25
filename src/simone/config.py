@@ -25,7 +25,8 @@ REQUIRED_VARIABLES = (
 DEFAULT_MAX_CONCURRENT_RUNS = 2
 DEFAULT_PORT = 8000
 
-# Copied into briefs.pins on every run. Writer steps are pinned to provider "openai" (build note L6).
+# Copied into briefs.pins on every run. Writer steps are pinned to provider "openai"
+# (build note L6).
 PINS = Pins(
     steps={
         "plan": StepPin(model="openai/gpt-6-luna", provider="openai"),

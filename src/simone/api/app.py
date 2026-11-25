@@ -41,6 +41,7 @@ from simone.db.briefs_repo import (
 )
 from simone.db.connection import SessionFactory, make_engine, session_factory
 from simone.llm.client import LLMClient
+from simone.pipeline.prompt_store import LangfusePromptSource
 from simone.pipeline.run import PipelineDeps, PipelineRunner, make_runner
 from simone.search.exa_search import ExaSearch
 from simone.tracing import LangfuseTracer
@@ -246,6 +247,7 @@ def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltR
         sessions=factory,
         clock=lambda: datetime.now(UTC),
         pins=PINS,
+        prompts=LangfusePromptSource(llm.langfuse),  # fetched per run; no local fallback
         tracer=LangfuseTracer(llm.langfuse),  # the client LLMClient configured, not a second one
     )
     return BuiltRunner(run=make_runner(deps), flush=llm.flush)
