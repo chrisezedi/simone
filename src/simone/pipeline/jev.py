@@ -22,19 +22,21 @@ TIMEOUT_SECONDS = 30.0
 RETRY_DELAY_SECONDS = 1.0
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 
-# Wording tested live (2026-11-25): faithful passages 0.94-0.97, broken ones 0.01-0.14.
+# Corroboration wording: does a second source confirm the claim's main point? (Spot-check of 27
+# removed quotes, 2026-11-25: the earlier "every detail" wording kept 2 of 20 good quotes; this
+# one kept 17 of 20 and still scored clear mismatches low.) Strength still counts: "may" vs "will".
 SUPPORT_INSTRUCTIONS = (
-    "Does `{passage}` support `claim` with at least the certainty, scope and detail that "
-    "`claim` states?"
+    "Does `{passage}` confirm the same main point as `claim`, at the same strength?"
 )
 SUPPORT_TRUE = (
-    "Everything the claim says is in the passage, stated at least as firmly, for the same "
-    "group, with the same numbers"
+    "The passage states the claim's main point, at least as firmly. Small details in the claim "
+    "that the passage simply does not mention (a name, a place, a date, a setting) do not "
+    "matter, as long as the passage does not contradict them"
 )
 SUPPORT_FALSE = (
-    "The claim is firmer, broader or more detailed than the passage, or the passage is about a "
-    "different fact: for example the passage says something may happen and the claim states it "
-    "as fact; or the claim adds a reason, number or group the passage does not give"
+    "The passage is about a different point, contradicts the claim, or is weaker than it: for "
+    "example the passage says something may happen and the claim states it as fact, or the "
+    "passage is about animals and the claim is about people"
 )
 
 

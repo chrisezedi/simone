@@ -81,12 +81,15 @@ def test_one_request_with_every_passage_in_the_state_and_one_question_each() -> 
     second = questions["passage_2_supports_claim"]
     assert second == {
         "type": "noul",
+        # Corroboration wording (spot-check 2026-11-25: the strict wording kept 2 of 20 good
+        # quotes; this one kept 17 of 20 and still removed clear mismatches).
         "instructions": (
-            "Does `passage_2` support `claim` with at least the certainty, scope and detail "
-            "that `claim` states?"
+            "Does `passage_2` confirm the same main point as `claim`, at the same strength?"
         ),
         "criteria": {"true": SUPPORT_TRUE, "false": SUPPORT_FALSE},
     }
+    assert "small details" in SUPPORT_TRUE.lower()
+    assert "may happen" in SUPPORT_FALSE.lower()
 
 
 def test_no_passages_makes_no_request() -> None:
