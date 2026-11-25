@@ -76,22 +76,107 @@ _GENERIC_SOURCE = re.compile(
 )
 
 
-def lower_first(text: str) -> str:
-    """Lowercase only the first character, unless it starts an acronym or mixed-case name.
+# Words that start ordinary sentences. Only these are lowercased after "According to X, ":
+# a first word that is not on the list may be a name ("Google", "Pixel Tag", "Nature"), and a
+# capital letter mid-sentence reads better than a lowercased name.
+_COMMON_FIRST_WORDS = frozenset(
+    [
+        "a",
+        "an",
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "some",
+        "most",
+        "many",
+        "much",
+        "more",
+        "less",
+        "few",
+        "several",
+        "all",
+        "any",
+        "each",
+        "every",
+        "no",
+        "none",
+        "both",
+        "either",
+        "neither",
+        "one",
+        "two",
+        "three",
+        "it",
+        "its",
+        "they",
+        "their",
+        "there",
+        "here",
+        "we",
+        "our",
+        "you",
+        "your",
+        "he",
+        "she",
+        "his",
+        "her",
+        "people",
+        "researchers",
+        "scientists",
+        "experts",
+        "studies",
+        "research",
+        "evidence",
+        "data",
+        "in",
+        "on",
+        "at",
+        "by",
+        "for",
+        "from",
+        "with",
+        "without",
+        "about",
+        "around",
+        "after",
+        "before",
+        "during",
+        "while",
+        "when",
+        "where",
+        "if",
+        "although",
+        "though",
+        "because",
+        "since",
+        "unlike",
+        "like",
+        "as",
+        "to",
+        "of",
+        "and",
+        "but",
+        "or",
+        "so",
+        "yet",
+        "not",
+        "only",
+    ]
+)
 
-    Kept as is when the first word is all caps with 2+ letters ("MRI"), is "I", or has an
-    uppercase second character ("iPhone", "eBay"). A leading proper noun ("Nature") is still
-    lowercased: the heuristic cannot know it.
+
+def lower_first(text: str) -> str:
+    """Lowercase the first character only when the first word is a common sentence starter.
+
+    Anything else is kept as is, so names ("Google", "Pixel Tag", "Nature"), acronyms ("MRI"),
+    mixed-case names ("iPhone") and "I" are never lowercased.
     """
     if not text:
         return text
-    first_word = text.split()[0].rstrip(_TRAILING + "'\"")
-    letters = [ch for ch in first_word if ch.isalpha()]
-    if len(letters) >= 2 and all(ch.isupper() for ch in letters):
-        return text
-    if first_word == "I" or first_word.startswith("I'"):
-        return text
-    if len(text) > 1 and text[1].isupper():
+    first_word = text.split()[0].rstrip(_TRAILING + "'\"").lower()
+    if first_word not in _COMMON_FIRST_WORDS:
         return text
     return text[0].lower() + text[1:]
 

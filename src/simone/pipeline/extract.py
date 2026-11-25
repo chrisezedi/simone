@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from simone.llm.errors import ErrorKind, LLMCallError
 from simone.pipeline.llm_protocol import StructuredLLM
-from simone.pipeline.prompts import load_prompt
+from simone.pipeline.prompt_store import FetchedPrompt
 from simone.pipeline.search_stage import SourceDoc
 from simone.pipeline.untrusted import source_block
 from simone.tracing import NoopSpan, Span
@@ -102,10 +102,13 @@ class AllSourcesFailedError(Exception):
         return self.first.error_detail()
 
 
-def extract(source: SourceDoc, topic: str, llm: StructuredLLM) -> list[ClaimCandidate]:
+def extract(
+    source: SourceDoc, topic: str, llm: StructuredLLM, *, prompt: FetchedPrompt
+) -> list[ClaimCandidate]:
+    """``prompt`` is the fetched ``simone/extract`` text."""
     output = llm.structured(
         "extract",
-        system=load_prompt("extract"),
+        system=prompt.text,
         user=f"<topic>{topic}</topic>\n{source_block(source)}",
         schema=ExtractOutput,
     )
@@ -117,6 +120,7 @@ def extract_all(
     topic: str,
     llm: StructuredLLM,
     *,
+    prompt: FetchedPrompt,
     observe: Callable[[SourceDoc], AbstractContextManager[Span]] | None = None,
 ) -> ExtractStageResult:
     """``observe`` opens a tracing observation around each source's extract call.
@@ -130,7 +134,7 @@ def extract_all(
     for source in sources:
         with observe(source) if observe is not None else nullcontext(NoopSpan()) as span:
             try:
-                candidates = extract(source, topic, llm)
+                candidates = extract(source, topic, llm, prompt=prompt)
             except LLMCallError as error:
                 logger.warning("extract failed for %s: %s", source.id, error.error_detail())
                 if error.kind in ABORTING_KINDS:

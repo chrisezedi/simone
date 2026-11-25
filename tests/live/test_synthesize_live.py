@@ -12,6 +12,11 @@ from simone.llm.client import LLMClient
 from simone.pipeline.cross_check import cross_check
 from simone.pipeline.extract import extract_all
 from simone.pipeline.plan import plan
+from simone.pipeline.prompt_store import (
+    CROSS_CHECK_PROMPT,
+    EXTRACT_PROMPT,
+    LangfusePromptSource,
+)
 from simone.pipeline.quotes import verify_all
 from simone.pipeline.search_stage import run_search
 from simone.pipeline.synthesize import synthesize
@@ -27,10 +32,13 @@ def test_synthesize_on_a_real_topic() -> None:
     now = datetime.now(UTC)
     planned = plan(TOPIC, client, today=now.date())
     found = run_search(planned.queries, ExaSearch(settings.exa_api_key, PINS))
-    extracted = extract_all(found.sources, TOPIC, client)
+    prompts = LangfusePromptSource(client.langfuse)
+    extracted = extract_all(found.sources, TOPIC, client, prompt=prompts.get(EXTRACT_PROMPT))
     verified = verify_all(extracted.claims, found.sources)
     print(f"verified {len(verified.claims)} of {len(extracted.claims)}")
-    cross = cross_check(verified.claims, found.sources, TOPIC, client)
+    cross = cross_check(
+        verified.claims, found.sources, TOPIC, client, prompt=prompts.get(CROSS_CHECK_PROMPT)
+    )
     brief = synthesize(TOPIC, planned.topic_type, now, cross, found.sources, client)
     client.flush()
 

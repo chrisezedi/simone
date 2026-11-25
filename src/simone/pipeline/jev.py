@@ -1,0 +1,171 @@
+"""Jev (TypeSafe's System One model) via OpenRouter's Decisions API: does a passage back a claim?
+
+One request per claim: the claim and every passage go in the state as named fields, and one
+Noul question per passage asks whether that passage supports the claim. Code decides what to do
+with the answers (see ``merged_quotes``).
+
+Retry: one retry, after 1 s, on 408/429/5xx, a timeout or a connection error. Anything else, or
+a second failure, raises ``JevError``. Response bodies and the key are never logged or kept.
+"""
+
+import time
+from collections.abc import Callable
+from typing import Literal, Protocol
+
+import httpx2
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from simone.config import JEV_MODEL
+
+DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
+TIMEOUT_SECONDS = 30.0
+RETRY_DELAY_SECONDS = 1.0
+RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+
+# Wording tested live (2026-11-25): faithful passages 0.94-0.97, broken ones 0.01-0.14.
+SUPPORT_INSTRUCTIONS = (
+    "Does `{passage}` support `claim` with at least the certainty, scope and detail that "
+    "`claim` states?"
+)
+SUPPORT_TRUE = (
+    "Everything the claim says is in the passage, stated at least as firmly, for the same "
+    "group, with the same numbers"
+)
+SUPPORT_FALSE = (
+    "The claim is firmer, broader or more detailed than the passage, or the passage is about a "
+    "different fact: for example the passage says something may happen and the claim states it "
+    "as fact; or the claim adds a reason, number or group the passage does not give"
+)
+
+
+class JevError(Exception):
+    """A failed Jev call after its retry. Never contains the API key or a response body."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(self.error_detail())
+
+    def error_detail(self) -> str:
+        """The ``briefs.error_detail`` string: ``jev: <reason>``."""
+        return f"jev: {self.reason}"
+
+
+class PassageSupport(Protocol):
+    def support(self, claim: str, passages: list[str]) -> list[float]:
+        """For each passage, the probability (0..1) that it supports ``claim``."""
+        ...
+
+
+class _Criteria(BaseModel):
+    true: str
+    false: str
+
+
+class _Question(BaseModel):
+    type: Literal["noul"] = "noul"
+    instructions: str
+    criteria: _Criteria
+
+
+class _Request(BaseModel):
+    model: str
+    state: dict[str, str]
+    questions: dict[str, _Question]
+
+
+class _Answer(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    type: Literal["noul"]
+    noul: float = Field(ge=0.0, le=1.0)
+
+
+class _Response(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    answers: dict[str, _Answer]
+
+
+def _passage_key(n: int) -> str:
+    return f"passage_{n}"
+
+
+def _question_key(n: int) -> str:
+    return f"passage_{n}_supports_claim"
+
+
+def _support_request(claim: str, passages: list[str], model: str = JEV_MODEL) -> _Request:
+    state = {"claim": claim}
+    questions: dict[str, _Question] = {}
+    for n, passage in enumerate(passages, start=1):
+        state[_passage_key(n)] = passage
+        questions[_question_key(n)] = _Question(
+            instructions=SUPPORT_INSTRUCTIONS.format(passage=_passage_key(n)),
+            criteria=_Criteria(true=SUPPORT_TRUE, false=SUPPORT_FALSE),
+        )
+    return _Request(model=model, state=state, questions=questions)
+
+
+class JevClient:
+    """``PassageSupport`` over OpenRouter's Decisions API, with the existing OpenRouter key."""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        model: str = JEV_MODEL,
+        http_client: httpx2.Client | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._api_key = api_key
+        self._model = model
+        self._http = http_client or httpx2.Client(timeout=TIMEOUT_SECONDS)
+        self._sleep = sleep
+
+    def support(self, claim: str, passages: list[str]) -> list[float]:
+        if not passages:
+            return []
+        body = _support_request(claim, passages, self._model).model_dump_json()
+        content = self._post(body)
+        try:
+            parsed = _Response.model_validate_json(content)
+        except ValidationError:
+            raise JevError("malformed response") from None
+        nouls: list[float] = []
+        for n in range(1, len(passages) + 1):
+            answer = parsed.answers.get(_question_key(n))
+            if answer is None:
+                raise JevError("malformed response")
+            nouls.append(answer.noul)
+        return nouls
+
+    def _post(self, body: str) -> bytes:
+        for attempt in (1, 2):
+            reason = self._attempt(body)
+            if isinstance(reason, bytes):
+                return reason
+            failure, retryable = reason
+            if not retryable or attempt == 2:
+                raise JevError(failure)
+            self._sleep(RETRY_DELAY_SECONDS)
+        raise AssertionError("unreachable")
+
+    def _attempt(self, body: str) -> bytes | tuple[str, bool]:
+        """The response body on success, else (reason, retryable)."""
+        try:
+            response = self._http.post(
+                DECISIONS_URL,
+                content=body,
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Content-Type": "application/json",
+                },
+                timeout=TIMEOUT_SECONDS,
+            )
+        except httpx2.TimeoutException:
+            return "timeout", True
+        except httpx2.TransportError:
+            return "connection error", True
+        if response.status_code != 200:
+            return f"http {response.status_code}", response.status_code in RETRYABLE_STATUSES
+        return response.content

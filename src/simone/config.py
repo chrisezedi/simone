@@ -47,6 +47,10 @@ PINS = Pins(
     exa={"type": "auto", "num_results": 5, "max_characters": 20000},
 )
 
+# Checks that each merged quote backs its claim (TypeSafe's Jev, via OpenRouter's Decisions API).
+# A constant rather than a Pins field, so the stored briefs.pins shape does not change.
+JEV_MODEL = "typesafe/jev-1.14"
+
 
 class ConfigError(Exception):
     """Raised at startup for a missing or invalid variable. Names the variable, never its value."""

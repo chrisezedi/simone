@@ -2,10 +2,13 @@
 
     uv run --env-file .env python -m scripts.run_experiment <dev|validation|heldout> [--name X]
 
+Before anything runs, the prompt files in ``prompts/`` must match Langfuse ``production``;
+if any differ it stops and says to run ``uv run python -m scripts.push_prompts`` first.
 Prints one line per finished topic (status, brief id, topic), then the Langfuse experiment link
 and a count by status. Each brief is also saved in Postgres with ``origin = experiment``.
 Exit codes: 0 the run finished (failed briefs are results), 1 bad arguments, 2 couldn't start
-(settings missing, database unreachable, Langfuse unreachable or dataset missing).
+(settings missing, database unreachable, Langfuse unreachable, dataset missing, or prompt files
+that differ from Langfuse).
 """
 
 import argparse
@@ -14,10 +17,12 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
+from scripts.push_prompts import PROMPTS_FOLDER
 from simone.api.app import build_pipeline_runner
 from simone.config import ConfigError, load_settings_from_env
 from simone.db.connection import make_engine, session_factory
@@ -30,6 +35,10 @@ from simone.evals.experiment import (
     experiment_deps,
     run_experiment,
 )
+from simone.pipeline.prompt_store import PromptFetcher
+from simone.prompt_sync import compare, local_prompts
+
+PUSH_FIRST = "run `uv run python -m scripts.push_prompts` first"
 
 
 class StartupError(Exception):
@@ -40,6 +49,7 @@ class StartupError(Exception):
 class Setup:
     deps: ExperimentDeps
     langfuse: ExperimentClient  # the pipeline's own client, so traces nest under the items
+    prompts: PromptFetcher  # for checking the prompt files against Langfuse production
     max_concurrency: int
     flush: Callable[[], None]
 
@@ -57,6 +67,7 @@ def real_setup() -> Setup:
     return Setup(
         deps=experiment_deps(factory, built.run),
         langfuse=built.langfuse,
+        prompts=built.langfuse,
         max_concurrency=settings.max_concurrent_runs,
         flush=built.flush,
     )
@@ -64,6 +75,20 @@ def real_setup() -> Setup:
 
 def default_name(now: datetime) -> str:
     return now.strftime("%Y-%m-%d %H:%M")
+
+
+def _stale_prompts(folder: Path, client: PromptFetcher) -> list[str]:
+    """Names of the prompt files whose text differs from (or is missing in) Langfuse production.
+
+    Raises ``StartupError`` when the check itself cannot be done.
+    """
+    try:
+        statuses = compare(local_prompts(folder), client)
+    except Exception as error:
+        raise StartupError(
+            f"could not compare prompts with Langfuse ({type(error).__name__})"
+        ) from None
+    return [status.name for status in statuses if not status.local_version_text_matches]
 
 
 def _print_item(outcome: ItemOutcome) -> None:
@@ -102,6 +127,11 @@ def main(
         print(f"Couldn't start: {error}")
         return 2
     try:
+        stale = _stale_prompts(PROMPTS_FOLDER, ready.prompts)
+        if stale:
+            print(f"Couldn't start: prompts differ from Langfuse production: {', '.join(stale)}")
+            print(PUSH_FIRST)
+            return 2
         run = run_experiment(
             split,
             name=name,
@@ -110,7 +140,7 @@ def main(
             max_concurrency=ready.max_concurrency,
             on_item=_print_item,
         )
-    except DatasetUnavailableError as error:
+    except (StartupError, DatasetUnavailableError) as error:
         print(f"Couldn't start: {error}")
         return 2
     finally:

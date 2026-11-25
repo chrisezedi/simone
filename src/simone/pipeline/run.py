@@ -1,4 +1,5 @@
-"""Pipeline entry points: Plan, Search, Extract, Verify, Synthesize, Reflect, Validate, Save."""
+"""Pipeline entry points: Plan, Search, Extract, Verify, Cross-check, Check merged quotes,
+Synthesize, Reflect, Validate, Save."""
 
 import logging
 import time
@@ -29,9 +30,13 @@ from simone.pipeline.extract import (
     IdentifiedCandidate,
     extract_all,
 )
+from simone.pipeline.jev import JevError, PassageSupport
 from simone.pipeline.llm_protocol import StructuredLLM
+from simone.pipeline.merged_quotes import QuoteJudgement, check_merged_quotes
 from simone.pipeline.plan import plan
 from simone.pipeline.prompt_store import (
+    CROSS_CHECK_PROMPT,
+    EXTRACT_PROMPT,
     REFLECT_PROMPT,
     REVISE_PROMPT,
     FetchedPrompt,
@@ -104,6 +109,7 @@ class PipelineDeps:
     clock: Callable[[], datetime]
     pins: Pins
     prompts: PromptSource  # Langfuse prompt management; no local fallback
+    passage_support: PassageSupport  # Jev: does each merged quote back its claim?
     tracer: Tracer = field(default_factory=NoopTracer)
     # The final save is retried once after a database blip, this long after the failure.
     retry_delay: float = 1.0
@@ -389,6 +395,14 @@ def _dropped_output(drop: DroppedClaim) -> JsonValue:
     }
 
 
+def _judgement_output(judgement: QuoteJudgement) -> JsonValue:
+    return {
+        "claim_id": judgement.claim_id,
+        "source_id": judgement.source_id,
+        "noul": judgement.noul,
+    }
+
+
 def _prompt_metadata(prompt: FetchedPrompt) -> dict[str, JsonValue]:
     return {"prompt": prompt.name, "prompt_version": prompt.version}
 
@@ -400,6 +414,8 @@ def _run_stages(
     if trace_id is not None and not _record_trace_id(deps, brief_id, trace_id):
         return STOPPED  # the brief is no longer running: stop quietly
     # Before any paid call: a prompt that cannot be fetched ends the run (PromptUnavailableError).
+    extract_prompt = deps.prompts.get(EXTRACT_PROMPT)
+    cross_check_prompt = deps.prompts.get(CROSS_CHECK_PROMPT)
     reflect_prompt = deps.prompts.get(REFLECT_PROMPT)
     revise_prompt = deps.prompts.get(REVISE_PROMPT)
     started_at = deps.clock()  # the one clock read: "today" for planning and researched_at
@@ -435,10 +451,12 @@ def _run_stages(
         found.sources,
         topic,
         deps.llm,
+        prompt=extract_prompt,
         observe=lambda source: run.stage(
             "extract-claims",
             "chain",
             input={"source_id": source.id, "excerpt": excerpt(source.text)},
+            metadata=_prompt_metadata(extract_prompt),
         ),
     )
     with run.stage(
@@ -454,8 +472,15 @@ def _run_stages(
             {
                 "verified": len(verified.claims),
                 "dropped": [_dropped_output(d) for d in verified.dropped],
+                "widened": len(verified.widened),
             }
         )
+    logger.info(
+        "run %s widened %d quotes to whole sentences: %s",
+        brief_id,
+        len(verified.widened),
+        verified.widened,
+    )
     for drop in verified.dropped:
         logger.info(
             "run %s dropped %s (%s, %s): %r",
@@ -481,8 +506,11 @@ def _run_stages(
             "claim_ids": [c.id for c in verified.claims],
             "source_ids": [src.id for src in found.sources],
         },
+        metadata=_prompt_metadata(cross_check_prompt),
     ) as s:
-        cross = cross_check(verified.claims, found.sources, topic, deps.llm)
+        cross = cross_check(
+            verified.claims, found.sources, topic, deps.llm, prompt=cross_check_prompt
+        )
         s.set_output(
             {
                 "source_groups": cross.source_group_count,
@@ -492,6 +520,29 @@ def _run_stages(
                 "contradictions": len(cross.contradictions),
             }
         )
+    with run.stage(
+        "check-merged-quotes",
+        "guardrail",
+        input={"claim_ids": [c.id for c in cross.claims if len(c.quotes) >= 2]},
+    ) as s:
+        quote_check = check_merged_quotes(cross, deps.passage_support)
+        s.set_output(
+            {
+                "claims_checked": len(quote_check.checked),
+                "quotes_removed": [_judgement_output(j) for j in quote_check.removed],
+                "not_sure": len(quote_check.not_sure),
+            }
+        )
+        s.set_metadata({"not_sure": [_judgement_output(j) for j in quote_check.not_sure]})
+    logger.info(
+        "run %s: Jev checked %d merged claims, removed %d quotes %s, %d not sure",
+        brief_id,
+        len(quote_check.checked),
+        len(quote_check.removed),
+        [(j.claim_id, j.source_id, round(j.noul, 3)) for j in quote_check.removed],
+        len(quote_check.not_sure),
+    )
+    cross = quote_check.cross  # every later step sees only quotes that back their claim
     cross_scores = [] if trace_id is None else _cross_check_scores(trace_id, cross)
     if len(cross.claims) < MIN_VERIFIED_CLAIMS:
         detail = f"{len(cross.claims)} claims after cross-check (needs {MIN_VERIFIED_CLAIMS})"
@@ -681,6 +732,7 @@ def _execute(
         AllSourcesFailedError,
         SynthesisError,
         PromptUnavailableError,
+        JevError,
     ) as error:
         detail = error.error_detail()
     except Exception as error:

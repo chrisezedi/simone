@@ -11,6 +11,7 @@ from simone.config import PINS, load_settings_from_env
 from simone.llm.client import LLMClient
 from simone.pipeline.extract import extract_all
 from simone.pipeline.plan import plan
+from simone.pipeline.prompt_store import EXTRACT_PROMPT, LangfusePromptSource
 from simone.pipeline.search_stage import run_search
 from simone.search.exa_search import ExaSearch
 
@@ -23,7 +24,12 @@ def test_plan_search_extract_on_a_real_topic() -> None:
     client = LLMClient(settings, PINS)
     planned = plan(TOPIC, client, today=date.today())
     found = run_search(planned.queries, ExaSearch(settings.exa_api_key, PINS))
-    result = extract_all(found.sources, TOPIC, client)
+    result = extract_all(
+        found.sources,
+        TOPIC,
+        client,
+        prompt=LangfusePromptSource(client.langfuse).get(EXTRACT_PROMPT),
+    )
     client.flush()
 
     by_source = {source.id: source for source in found.sources}

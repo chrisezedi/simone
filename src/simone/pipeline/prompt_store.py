@@ -1,6 +1,9 @@
 """Prompts kept in Langfuse prompt management. There is no local fallback: a prompt that
 cannot be fetched stops the run.
 
+The text is edited in the repository's ``prompts/`` folder and pushed to Langfuse with
+``scripts.push_prompts`` (see ``simone.prompt_sync``); the running app never reads those files.
+
 Caching is off (``cache_ttl_seconds=0``): the SDK's cache would serve a stale copy when a refresh
 fails, which would let runs carry on through an outage. Fetching fresh on every run also means an
 edit in Langfuse takes effect on the next run.
@@ -12,6 +15,8 @@ from typing import Literal, Protocol
 from langfuse.api.core.api_error import ApiError
 from langfuse.model import ChatPromptClient, TextPromptClient
 
+EXTRACT_PROMPT = "simone/extract"
+CROSS_CHECK_PROMPT = "simone/cross_check"
 REFLECT_PROMPT = "simone/reflect"
 REVISE_PROMPT = "simone/revise"
 LABEL = "production"

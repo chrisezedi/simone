@@ -2,12 +2,18 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 from scripts.run_experiment import Setup, StartupError, default_name, main
 from simone.config import ConfigError
 from tests.evals.test_experiment import FakeBriefs, FakeLangfuse, dataset_item, langfuse_with
+from tests.test_prompt_sync import FakeLangfuse as FakePromptLangfuse
+from tests.test_prompt_sync import write
+
+LOCAL_PROMPTS = {"extract.md": "extract text", "reflect.md": "reflect text"}
+IN_SYNC = {"simone/extract": (2, "extract text"), "simone/reflect": (1, "reflect text")}
 
 NOW = datetime(2026, 11, 25, 14, 30, 59)
 
@@ -25,6 +31,7 @@ class Fixture:
     langfuse: FakeLangfuse
     briefs: FakeBriefs = field(default_factory=FakeBriefs)
     flushes: Flushes = field(default_factory=Flushes)
+    prompts: FakePromptLangfuse = field(default_factory=lambda: FakePromptLangfuse(live=IN_SYNC))
     built: int = 0
 
     def setup(self) -> Setup:
@@ -32,9 +39,18 @@ class Fixture:
         return Setup(
             deps=self.briefs.deps(),
             langfuse=self.langfuse,
+            prompts=self.prompts,
             max_concurrency=2,
             flush=self.flushes.flush,
         )
+
+
+@pytest.fixture(autouse=True)
+def prompts_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Every run reads its prompt files from a temporary folder, never the repository's."""
+    folder = write(tmp_path, LOCAL_PROMPTS)
+    monkeypatch.setattr("scripts.run_experiment.PROMPTS_FOLDER", folder)
+    return folder
 
 
 def never_built() -> Setup:
@@ -115,3 +131,52 @@ def test_a_missing_dataset_exits_2_and_still_flushes(capsys: pytest.CaptureFixtu
     out = capsys.readouterr().out
     assert "Couldn't start: could not fetch dataset simone/v1/validation" in out
     assert fixture.flushes.count == 1
+
+
+# The prompt guard: local prompt files must match Langfuse production before anything runs.
+
+
+def test_a_prompt_that_differs_from_langfuse_stops_the_run(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fixture = two_topics()
+    fixture.prompts = FakePromptLangfuse(live={"simone/reflect": (1, "reflect text")})
+
+    assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 2
+
+    out = capsys.readouterr().out
+    assert "simone/extract" in out
+    assert "simone/reflect" not in out
+    assert "run `uv run python -m scripts.push_prompts` first" in out
+    assert fixture.langfuse.asked == []  # the dataset is never fetched
+    assert fixture.briefs.created == []
+
+
+def test_a_changed_prompt_text_stops_the_run(capsys: pytest.CaptureFixture[str]) -> None:
+    fixture = two_topics()
+    fixture.prompts = FakePromptLangfuse(live={**IN_SYNC, "simone/reflect": (1, "older text")})
+
+    assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 2
+    assert "simone/reflect" in capsys.readouterr().out
+    assert fixture.langfuse.asked == []
+
+
+def test_langfuse_failing_during_the_prompt_check_exits_2(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fixture = two_topics()
+    fixture.prompts = FakePromptLangfuse(get_error=ConnectionError("refused"))
+
+    assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 2
+    assert "Couldn't start: could not compare prompts with Langfuse" in capsys.readouterr().out
+    assert fixture.langfuse.asked == []
+
+
+def test_the_prompt_check_reads_the_default_prompts_folder(
+    prompts_folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (prompts_folder / "revise.md").write_text("not in langfuse", encoding="utf-8")
+    fixture = two_topics()
+
+    assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 2
+    assert "simone/revise" in capsys.readouterr().out

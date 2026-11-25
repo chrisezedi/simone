@@ -31,7 +31,7 @@ class UploadClient(DatasetsClient, Protocol):
     def flush(self) -> None: ...
 
 
-def langfuse_client() -> UploadClient:
+def langfuse_from_env() -> Langfuse:
     """The real Langfuse client, from the three Langfuse variables only."""
     values: dict[str, str] = {}
     for name in LANGFUSE_VARIABLES:
@@ -44,6 +44,10 @@ def langfuse_client() -> UploadClient:
         secret_key=values["LANGFUSE_SECRET_KEY"],
         base_url=values["LANGFUSE_BASE_URL"],
     )
+
+
+def langfuse_client() -> UploadClient:
+    return langfuse_from_env()
 
 
 def main(

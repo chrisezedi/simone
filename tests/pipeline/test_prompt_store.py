@@ -9,6 +9,8 @@ from langfuse.api import NotFoundError, Prompt_Chat, Prompt_Text
 from langfuse.model import ChatPromptClient, TextPromptClient
 
 from simone.pipeline.prompt_store import (
+    CROSS_CHECK_PROMPT,
+    EXTRACT_PROMPT,
     REFLECT_PROMPT,
     REVISE_PROMPT,
     FetchedPrompt,
@@ -56,6 +58,7 @@ class FakeLangfuse:
 
 def test_prompt_names() -> None:
     assert (REFLECT_PROMPT, REVISE_PROMPT) == ("simone/reflect", "simone/revise")
+    assert (EXTRACT_PROMPT, CROSS_CHECK_PROMPT) == ("simone/extract", "simone/cross_check")
 
 
 def test_returns_name_version_and_text_of_the_production_text_prompt() -> None:

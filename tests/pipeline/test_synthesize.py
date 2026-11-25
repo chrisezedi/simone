@@ -265,7 +265,8 @@ def test_disputed_claim_is_disputed_and_text_built_by_code() -> None:
     brief = run(FakeLLM(out(ids, [attribution])))
     by_id = {c.id: c for c in brief.claims}
     assert by_id["C3"].disputed is True
-    assert by_id["C3"].text == "According to Nature, fact 3."
+    # "Fact" is not a common sentence starter, so it keeps its capital (names never lowercased).
+    assert by_id["C3"].text == "According to Nature, Fact 3."
     assert by_id["C6"].disputed is True
     assert by_id["C6"].text == "Fact 6."  # disputed without attribution keeps plain text
     assert by_id["C1"].disputed is False
@@ -275,15 +276,18 @@ def test_attributed_text_contains_canonical_claim_after_normalise() -> None:
     ids = [f"C{n}" for n in range(1, 9)]
     attribution = {"claim_id": "C3", "source_name": "Nature"}
     brief = run(FakeLLM(out(ids, [attribution])))
-    assert normalise(VERIFIED[2].text) in normalise(brief.claims[2].text)
-    assert normalise(brief.claims[2].text).startswith("according to Nature, ")
+    # validate.py accepts either case of the first letter (normalise lowercases it).
+    needle = normalise(VERIFIED[2].text)
+    haystack = normalise(brief.claims[2].text)
+    assert needle in haystack or needle[:1].upper() + needle[1:] in haystack
+    assert haystack.startswith("according to Nature, ")
 
 
 def test_source_name_trailing_punctuation_is_stripped() -> None:
     ids = [f"C{n}" for n in range(1, 9)]
     attribution = {"claim_id": "C3", "source_name": "  Nature.,; "}
     brief = run(FakeLLM(out(ids, [attribution])))
-    assert brief.claims[2].text == "According to Nature, fact 3."
+    assert brief.claims[2].text == "According to Nature, Fact 3."
 
 
 def test_attribution_for_undisputed_claim_is_ignored() -> None:
@@ -324,7 +328,14 @@ def test_named_sources_are_accepted(name: str) -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("Stressful contexts raise delay.", "stressful contexts raise delay."),
+        ("The study found it.", "the study found it."),
+        ("Most people procrastinate.", "most people procrastinate."),
+        ("Researchers found a link.", "researchers found a link."),
+        # Names must never be lowercased (baseline bug: "According to X, google says").
+        ("Google says the battery lasts a year.", "Google says the battery lasts a year."),
+        ("Pixel Tag's battery lasts a year.", "Pixel Tag's battery lasts a year."),
+        ("Nature reported a link.", "Nature reported a link."),
+        ("Stressful contexts raise delay.", "Stressful contexts raise delay."),
         ("MRI scans show activity.", "MRI scans show activity."),
         ("iPhone use is common.", "iPhone use is common."),
         ("I think so.", "I think so."),

@@ -3,7 +3,14 @@
 import pytest
 
 from simone.pipeline.extract import IdentifiedCandidate
-from simone.pipeline.quotes import normalise, verify_all, verify_quote
+from simone.pipeline.quotes import (
+    MAX_WIDENED_CHARS,
+    normalise,
+    sentence_blocks,
+    verify_all,
+    verify_quote,
+    widen_quote,
+)
 from simone.pipeline.search_stage import SourceDoc
 
 SENTENCE = "People delay tasks because they want to avoid the bad feelings tied to them"
@@ -183,3 +190,120 @@ def test_verify_all_keeps_ok_claims_and_records_drops() -> None:
     ]
     assert result.dropped[0].quote == "this quote does not exist in the source at all ok"
     assert result.drop_rates == {"S1": 1 / 3, "S2": 1.0, "S3": None}
+
+
+# --- widening a verified quote to its whole sentence(s) --------------------------------------
+
+BEES = "Honey bees can see ultraviolet light patterns on many flowers that humans cannot see."
+
+
+def widened(quote: str, source: str) -> str:
+    result = widen_quote(quote, source)
+    assert verify_quote(result, source).ok  # the widened quote still passes the quote check
+    return result
+
+
+def test_source_lines_join_to_the_normalised_source() -> None:
+    source = "## Vision\n\nHoney  bees **see** UV.\n- Bees [dance](https://x.org) to share.\n"
+    assert normalise(" ".join(sentence_blocks(source))) == normalise(source)
+
+
+def test_fragment_at_the_start_of_a_sentence_is_widened_to_the_sentence() -> None:
+    source = f"Intro text. {BEES} Other text follows here."
+    assert widened("Honey bees can see ultraviolet light patterns on many flowers", source) == BEES
+
+
+def test_fragment_in_the_middle_keeps_the_qualifiers_on_both_sides() -> None:
+    sentence = (
+        "In laboratory tests, honey bees can see ultraviolet light patterns on flowers, "
+        "researchers say."
+    )
+    source = f"Bees are insects. {sentence} They also dance."
+    assert widened("honey bees can see ultraviolet light patterns on flowers", source) == sentence
+
+
+def test_fragment_at_the_end_of_a_sentence() -> None:
+    source = f"Intro text. {BEES} Other text."
+    assert widened(
+        "ultraviolet light patterns on many flowers that humans cannot see.", source
+    ) == (BEES)
+
+
+def test_quote_spanning_two_sentences_is_widened_to_both() -> None:
+    second = "Their eyes have five lenses and two of them are simple ocelli on top."
+    source = f"Intro text. {BEES} {second} Last one."
+    quote = "flowers that humans cannot see. Their eyes have five lenses and two"
+    assert widened(quote, source) == f"{BEES} {second}"
+
+
+def test_abbreviation_does_not_end_a_sentence() -> None:
+    sentence = "Dr. Smith said that honey bees, e.g. workers, can see ultraviolet light."
+    source = f"Intro text. {sentence} More."
+    assert widened("Smith said that honey bees, e.g. workers, can see", source) == sentence
+
+
+def test_decimal_number_does_not_end_a_sentence() -> None:
+    sentence = "The average worker bee weighs 0.1 grams and lives about six weeks in summer."
+    source = f"Intro text. {sentence} More."
+    assert widened("grams and lives about six weeks in summer", source) == sentence
+
+
+def test_whole_sentence_is_unchanged() -> None:
+    source = f"Intro text. {BEES} More."
+    assert widen_quote(BEES, source) == BEES
+
+
+def test_sentence_missing_only_its_full_stop_is_unchanged() -> None:
+    source = f"Intro text. {BEES} More."
+    assert widen_quote(BEES[:-1], source) == BEES[:-1]
+
+
+def test_over_the_cap_is_unchanged() -> None:
+    long_sentence = "Honey bees can see ultraviolet light " + "and many other things " * 40 + "too."
+    source = f"Intro. {long_sentence} More."
+    quote = "Honey bees can see ultraviolet light and many other things"
+    assert len(long_sentence) > MAX_WIDENED_CHARS
+    assert widen_quote(quote, source) == quote
+
+
+def test_newline_and_list_marker_are_sentence_boundaries() -> None:
+    source = (
+        "## How bees see\nHoney bees can see ultraviolet light patterns on many flowers\n"
+        "- Bees dance to tell other bees where the flowers are\n"
+    )
+    assert widened("can see ultraviolet light patterns on many flowers", source) == (
+        "Honey bees can see ultraviolet light patterns on many flowers"
+    )
+    assert widened("dance to tell other bees where the flowers are", source) == (
+        "Bees dance to tell other bees where the flowers are"
+    )
+
+
+def test_closing_quote_after_the_full_stop_is_kept() -> None:
+    sentence = 'The keeper said "honey bees can see ultraviolet light on flowers."'
+    source = f"Intro. {sentence} More."
+    assert widened("honey bees can see ultraviolet light on flowers", source) == sentence
+
+
+def test_widened_text_is_the_normalised_source_with_its_capital_kept() -> None:
+    source = f"Intro. In {u(0x201C)}lab{u(0x201D)} tests, honey bees can see ultraviolet light."
+    assert widened("honey bees can see ultraviolet light", source) == (
+        'In "lab" tests, honey bees can see ultraviolet light.'
+    )
+
+
+def test_quote_across_lines_is_unchanged() -> None:
+    source = "Intro. People delay tasks because\nthey want to avoid the bad feelings tied to them."
+    quote = "delay tasks because they want to avoid the bad feelings"
+    assert widen_quote(quote, source) == quote
+
+
+def test_verify_all_widens_kept_quotes_and_counts_them() -> None:
+    sources = [doc("S1", f"Intro text. {BEES} Other text.")]
+    claims = [
+        claim("C1", "S1", "Honey bees can see ultraviolet light patterns on many flowers"),
+        claim("C2", "S1", BEES),
+    ]
+    result = verify_all(claims, sources)
+    assert [c.quote for c in result.claims] == [BEES, BEES]
+    assert result.widened == ["C1"]

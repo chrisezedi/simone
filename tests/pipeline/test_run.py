@@ -29,6 +29,7 @@ from simone.db.connection import SessionFactory, session_factory
 from simone.llm.errors import ErrorKind, LLMCallError, StepName
 from simone.pipeline.cross_check import CrossCheckOutput, MergedClaim
 from simone.pipeline.extract import ExtractOutput
+from simone.pipeline.jev import JevError
 from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
 from simone.pipeline.reflect import ReflectOutput
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
@@ -190,6 +191,14 @@ class FakeSearch:
 
 REFLECT_TEXT = "FAKE REFLECT PROMPT\n{{criteria}}\nEND"
 REVISE_TEXT = "FAKE REVISE PROMPT"
+EXTRACT_TEXT = "FAKE EXTRACT PROMPT"
+CROSS_CHECK_TEXT = "FAKE CROSS-CHECK PROMPT"
+PROMPT_TEXTS = {
+    "simone/extract": (7, EXTRACT_TEXT),
+    "simone/cross_check": (9, CROSS_CHECK_TEXT),
+    "simone/reflect": (3, REFLECT_TEXT),
+    "simone/revise": (5, REVISE_TEXT),
+}
 
 
 @dataclass
@@ -197,14 +206,14 @@ class FakePrompts:
     """Stands in for Langfuse prompt management; the real wording lives in Langfuse."""
 
     error: PromptUnavailableError | None = None
+    fail_name: str | None = None  # with ``error``: only this prompt fails (None: every prompt)
     asked: list[str] = field(default_factory=list)
 
     def get(self, name: str) -> FetchedPrompt:
         self.asked.append(name)
-        if self.error is not None:
+        if self.error is not None and self.fail_name in (None, name):
             raise self.error
-        texts = {"simone/reflect": (3, REFLECT_TEXT), "simone/revise": (5, REVISE_TEXT)}
-        version, text = texts[name]
+        version, text = PROMPT_TEXTS[name]
         return FetchedPrompt(name=name, version=version, text=text)
 
 
@@ -227,12 +236,28 @@ def load(factory: SessionFactory, brief_id: str) -> BriefRecord:
     return record
 
 
+@dataclass
+class FakeJev:
+    """Stands in for Jev: every passage gets ``noul`` unless ``error`` is set."""
+
+    noul: float = 0.95
+    error: JevError | None = None
+    calls: list[tuple[str, list[str]]] = field(default_factory=list)
+
+    def support(self, claim: str, passages: list[str]) -> list[float]:
+        self.calls.append((claim, passages))
+        if self.error is not None:
+            raise self.error
+        return [self.noul] * len(passages)
+
+
 def deps_for(
     factory: SessionFactory,
     llm: FakeLLM,
     search: FakeSearch,
     tracer: Tracer | None = None,
     prompts: FakePrompts | None = None,
+    jev: FakeJev | None = None,
 ) -> PipelineDeps:
     deps = PipelineDeps(
         llm=llm,
@@ -241,6 +266,7 @@ def deps_for(
         clock=lambda: NOW,
         pins=PINS,
         prompts=FakePrompts() if prompts is None else prompts,
+        passage_support=FakeJev() if jev is None else jev,
     )
     return deps if tracer is None else replace(deps, tracer=tracer)
 
@@ -455,6 +481,34 @@ def test_a_prompt_that_cannot_be_fetched_ends_the_run_before_any_paid_call(
     assert (llm.systems, search.asked) == ([], [])
 
 
+@pytest.mark.parametrize("name", ["simone/extract", "simone/cross_check", "simone/revise"])
+def test_any_of_the_four_prompts_failing_ends_the_run_before_any_paid_call(
+    factory: SessionFactory, name: str
+) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM()
+    search = FakeSearch([hit("https://a.com/1", 1)])
+    prompts = FakePrompts(error=PromptUnavailableError(name, "NotFoundError 404"), fail_name=name)
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, prompts=prompts))
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "error",
+        f"prompts: could not fetch {name} from Langfuse (NotFoundError 404)",
+    )
+    assert (llm.systems, search.asked) == ([], [])
+
+
+def test_extract_and_cross_check_use_the_fetched_prompts(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM()
+    search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
+    assert load(factory, brief_id).status == "complete"
+    extract_systems = [system for step, system in llm.systems if step == "extract"]
+    assert extract_systems == [EXTRACT_TEXT, EXTRACT_TEXT]
+    assert [system for step, system in llm.systems if step == "cross_check"] == [CROSS_CHECK_TEXT]
+
+
 def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
     factory: SessionFactory,
 ) -> None:
@@ -464,7 +518,12 @@ def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, prompts=prompts))
     assert load(factory, brief_id).status == "complete"
-    assert prompts.asked == ["simone/reflect", "simone/revise"]
+    assert prompts.asked == [
+        "simone/extract",
+        "simone/cross_check",
+        "simone/reflect",
+        "simone/revise",
+    ]
     reflect_systems = [system for step, system in llm.systems if step == "reflect"]
     assert len(reflect_systems) == 2
     for system in reflect_systems:
@@ -807,10 +866,11 @@ def traced_run(
     search: FakeSearch,
     tracer: RecordingTracer,
     origin: Origin = "api",
+    jev: FakeJev | None = None,
 ) -> str:
     with factory() as db:
         brief_id = create_running_brief(db, topic=TOPIC, origin=origin, forced=False)
-    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, tracer))
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, tracer, jev=jev))
     return brief_id
 
 
@@ -846,6 +906,7 @@ class TestRunTrace:
             ("extract-claims", "chain"),
             ("verify-quotes", "guardrail"),
             ("cross-check-claims", "chain"),
+            ("check-merged-quotes", "guardrail"),
             ("synthesize-brief", "chain"),
             ("reflect-draft", "chain"),
             ("validate-brief", "guardrail"),
@@ -902,7 +963,7 @@ class TestRunTrace:
         all_ids = [f"C{n}" for n in range(1, 17)]
         verify = root.child("verify-quotes")
         assert verify.input == {"claim_ids": all_ids, "source_ids": ["S1", "S2"]}
-        assert verify.output == {"verified": 16, "dropped": []}
+        assert verify.output == {"verified": 16, "dropped": [], "widened": 0}
         synth = root.child("synthesize-brief")
         assert synth.input == {
             "topic": TOPIC, "topic_type": "evergreen", "merged_claim_ids": all_ids,
@@ -1465,7 +1526,7 @@ class TestReflectionTrace:
     def test_each_round_has_reflect_and_revise_stages(self, factory: SessionFactory) -> None:
         _, tracer = run_two_sources(factory, reflecting([["M5"], []]))
         assert tracer.root is not None
-        names = [(c.name, c.kind) for c in tracer.root.children][6:]
+        names = [(c.name, c.kind) for c in tracer.root.children][7:]
         assert names == [
             ("synthesize-brief", "chain"),
             ("reflect-draft", "chain"),
@@ -1499,6 +1560,24 @@ class TestReflectionTrace:
             if node.name == "revise-draft":
                 assert node.metadata["prompt"] == "simone/revise"
                 assert node.metadata["prompt_version"] == 5
+
+    def test_extract_and_cross_check_stages_name_the_prompt_version_they_used(
+        self, factory: SessionFactory
+    ) -> None:
+        _, tracer = run_two_sources(factory, reflecting([[]]))
+        assert tracer.root is not None
+        extracts = [c for c in tracer.root.children if c.name == "extract-claims"]
+        assert len(extracts) == 2
+        for node in extracts:
+            assert (node.metadata["prompt"], node.metadata["prompt_version"]) == (
+                "simone/extract",
+                7,
+            )
+        node = tracer.root.child("cross-check-claims")
+        assert (node.metadata["prompt"], node.metadata["prompt_version"]) == (
+            "simone/cross_check",
+            9,
+        )
 
     def test_a_failed_reflect_still_names_its_prompt(self, factory: SessionFactory) -> None:
         error = LLMCallError("reflect", "timeout", "slow", None)
@@ -1547,3 +1626,85 @@ class TestReflectionTrace:
             ),
             Score("Reflector problems", 1.0, "NUMERIC", None, {}, f"{'c' * 32}-reflector-problems"),
         ]
+
+
+def test_widened_quotes_reach_the_saved_brief_and_pass_validation(
+    factory: SessionFactory,
+) -> None:
+    tracer = RecordingTracer()
+    sentence = f"In lab tests, {QUOTE} and more."
+    brief_id = traced_run(factory, FakeLLM(), two_sources(f"Intro. {sentence} Outro."), tracer)
+    record = load(factory, brief_id)
+    assert (record.status, record.passed) == ("complete", True)
+    assert record.brief is not None
+    assert {q.text for c in record.brief.claims for q in c.quotes} == {sentence}
+    root = tracer.root
+    assert root is not None
+    verify = root.child("verify-quotes")
+    assert isinstance(verify.output, dict)
+    assert verify.output["widened"] == 16
+
+
+# --- check merged quotes (Jev) -------------------------------------------------------------
+
+
+def test_merged_quote_jev_rejects_is_removed_before_synthesis(factory: SessionFactory) -> None:
+    tracer = RecordingTracer()
+    jev = FakeJev(noul=0.1)
+    llm = FakeLLM(cross_groups=[["C1", "C9"]])
+    brief_id = traced_run(factory, llm, two_sources(), tracer, jev=jev)
+    assert jev.calls == [("A fact.", [QUOTE])]  # only S2's quote; S1's is the canonical one
+    record = load(factory, brief_id)
+    assert (record.status, record.passed) == ("complete", True)
+    assert record.brief is not None
+    first = record.brief.claims[0]
+    assert (first.id, first.support, first.source_ids) == ("C1", "single_source", ["S1"])
+    assert [q.source_id for q in first.quotes] == ["S1"]
+    assert 'support="corroborated"' not in llm.synth_users[0]
+    root = tracer.root
+    assert root is not None
+    node = root.child("check-merged-quotes")
+    assert node.input == {"claim_ids": ["C1"]}
+    assert node.output == {
+        "claims_checked": 1,
+        "quotes_removed": [{"claim_id": "C1", "source_id": "S2", "noul": 0.1}],
+        "not_sure": 0,
+    }
+    assert node.closed and node.error is None
+
+
+def test_not_sure_merged_quote_is_kept_and_counted(factory: SessionFactory) -> None:
+    tracer = RecordingTracer()
+    llm = FakeLLM(cross_groups=[["C1", "C9"]])
+    brief_id = traced_run(factory, llm, two_sources(), tracer, jev=FakeJev(noul=0.5))
+    record = load(factory, brief_id)
+    assert record.brief is not None
+    assert record.brief.claims[0].support == "corroborated"
+    assert tracer.root is not None
+    node = tracer.root.child("check-merged-quotes")
+    assert isinstance(node.output, dict)
+    assert (node.output["quotes_removed"], node.output["not_sure"]) == ([], 1)
+
+
+def test_no_merged_claims_means_no_jev_call(factory: SessionFactory) -> None:
+    tracer = RecordingTracer()
+    jev = FakeJev()
+    traced_run(factory, FakeLLM(), two_sources(), tracer, jev=jev)
+    assert jev.calls == []
+    assert tracer.root is not None
+    node = tracer.root.child("check-merged-quotes")
+    assert node.output == {"claims_checked": 0, "quotes_removed": [], "not_sure": 0}
+
+
+def test_jev_failure_ends_the_run_as_an_error(factory: SessionFactory) -> None:
+    tracer = RecordingTracer()
+    llm = FakeLLM(cross_groups=[["C1", "C9"]])
+    jev = FakeJev(error=JevError("http 503"))
+    brief_id = traced_run(factory, llm, two_sources(), tracer, jev=jev)
+    record = load(factory, brief_id)
+    assert (record.status, record.passed, record.brief) == ("error", None, None)
+    assert record.error_detail == "jev: http 503"
+    assert llm.synth_users == []
+    assert tracer.root is not None
+    assert tracer.root.child("check-merged-quotes").error == "JevError"
+    assert tracer.root.error == "jev: http 503"

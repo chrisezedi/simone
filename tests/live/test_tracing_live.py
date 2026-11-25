@@ -20,6 +20,7 @@ from simone.config import PINS, load_settings_from_env
 from simone.db.briefs_repo import create_running_brief, get_brief
 from simone.db.connection import session_factory
 from simone.llm.client import LLMClient
+from simone.pipeline.jev import JevClient
 from simone.pipeline.prompt_store import LangfusePromptSource
 from simone.pipeline.run import PipelineDeps, run_pipeline
 from simone.search.exa_search import ExaSearch
@@ -52,6 +53,7 @@ def test_traced_run_is_readable_back(
         clock=lambda: datetime.now(UTC),
         pins=PINS,
         prompts=LangfusePromptSource(client.langfuse),
+        passage_support=JevClient(settings.openrouter_api_key),
         tracer=LangfuseTracer(client.langfuse),
     )
     brief_id = create_running_brief(session, topic=TOPIC, origin="experiment", forced=False)

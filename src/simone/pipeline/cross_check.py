@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from simone.pipeline.extract import IdentifiedCandidate
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.origins import origin_map, origin_seed
-from simone.pipeline.prompts import load_prompt
+from simone.pipeline.prompt_store import FetchedPrompt
 from simone.pipeline.schemas import Quote
 from simone.pipeline.search_stage import SourceDoc
 
@@ -135,11 +135,14 @@ def cross_check(
     sources: list[SourceDoc],
     topic: str,
     llm: StructuredLLM,
+    *,
+    prompt: FetchedPrompt,
 ) -> CrossCheckResult:
+    """``prompt`` is the fetched ``simone/cross_check`` text."""
     source_by_id = {source.id: source for source in sources}
     output = llm.structured(
         "cross_check",
-        system=load_prompt("cross_check"),
+        system=prompt.text,
         user=_user_message(topic, claims, source_by_id),
         schema=CrossCheckOutput,
     )
@@ -184,7 +187,8 @@ def cross_check(
             quotes=quotes,
             source_ids=source_ids,
             support="corroborated" if len(origins) >= 2 else "single_source",
-            disputed=any(by_id[m].hedged for m in members) or canonical in in_conflict,
+            # Only opposing positions dispute a claim; a hedge ("may") does not.
+            disputed=canonical in in_conflict,
         )
 
     # A merged claim sits where its earliest member was, so the original order is kept.

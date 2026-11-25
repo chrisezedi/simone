@@ -12,10 +12,12 @@ from simone.config import PINS
 from simone.llm.errors import LLMCallError, StepName
 from simone.pipeline.cross_check import CrossCheckOutput, CrossCheckResult, cross_check
 from simone.pipeline.extract import IdentifiedCandidate
-from simone.pipeline.prompts import load_prompt
+from simone.pipeline.prompt_store import FetchedPrompt
 from simone.pipeline.schemas import Quote
 from simone.pipeline.search_stage import SourceDoc
+from tests.prompt_files import repo_prompt
 
+PROMPT = FetchedPrompt(name="simone/cross_check", version=6, text="FAKE CROSS-CHECK PROMPT")
 PAGE_TEXT = "SECRET PAGE TEXT that cross-check must never see"
 
 
@@ -84,7 +86,9 @@ class FakeLLM:
 
 
 def run(llm: FakeLLM, claims: list[IdentifiedCandidate] | None = None) -> CrossCheckResult:
-    return cross_check(CLAIMS if claims is None else claims, SOURCES, "why we procrastinate", llm)
+    return cross_check(
+        CLAIMS if claims is None else claims, SOURCES, "why we procrastinate", llm, prompt=PROMPT
+    )
 
 
 # --- output schema and call shape ----------------------------------------------------------
@@ -115,7 +119,7 @@ def test_one_call_with_prompt_and_data_block() -> None:
     run(llm)
     [(step, system, user, schema)] = llm.calls
     assert step == "cross_check"
-    assert system == load_prompt("cross_check")
+    assert system == PROMPT.text
     assert schema is CrossCheckOutput
     assert "<topic>why we procrastinate</topic>" in user
     assert 'id="C3"' in user and "Fact 3." in user and 'source_id="S3"' in user
@@ -149,7 +153,7 @@ def test_llm_error_propagates() -> None:
             raise LLMCallError(step, "timeout", "x")
 
     with pytest.raises(LLMCallError):
-        cross_check(CLAIMS, SOURCES, "t", Failing())
+        cross_check(CLAIMS, SOURCES, "t", Failing(), prompt=PROMPT)
 
 
 # --- no model output ------------------------------------------------------------------------
@@ -248,15 +252,23 @@ def test_source_group_is_transitive_with_publishers() -> None:
 # --- disputed -------------------------------------------------------------------------------
 
 
-def test_any_hedged_member_makes_the_merged_claim_disputed() -> None:
+# Error analysis 2026-11-25: "disputed" means opposing positions, not a hedge ("may").
+def test_hedged_merged_claim_is_not_disputed() -> None:
     claims = [cand(1, 1), cand(2, 2, hedged=True), *CLAIMS[2:]]
     result = run(FakeLLM(out(claim_groups=[group(["C1", "C2"])])), claims)
-    assert result.claims[0].disputed is True
+    assert result.claims[0].disputed is False
 
 
-def test_hedged_unmerged_claim_is_disputed() -> None:
+def test_hedged_unmerged_claim_is_not_disputed() -> None:
     claims = [cand(1, 1, hedged=True), *CLAIMS[1:]]
-    assert run(FakeLLM(), claims).claims[0].disputed is True
+    assert run(FakeLLM(), claims).claims[0].disputed is False
+
+
+def test_hedged_claim_in_a_contradiction_is_disputed() -> None:
+    claims = [cand(1, 1, hedged=True), *CLAIMS[1:]]
+    result = run(FakeLLM(out(contradictions=[conflict(["C1", "C2"])])), claims)
+    by_id = {c.id: c for c in result.claims}
+    assert by_id["C1"].disputed and by_id["C2"].disputed
 
 
 def test_contradiction_marks_claims_disputed_and_maps_to_merged_ids() -> None:
@@ -397,7 +409,7 @@ def test_unknown_source_ids_in_source_groups_are_ignored() -> None:
     ],
 )
 def test_prompt_contains_guard(phrase: str) -> None:
-    assert phrase.lower() in load_prompt("cross_check").lower()
+    assert phrase.lower() in repo_prompt("cross_check").lower()
 
 
 # Live finding 2026-11-24: on 52 claims about red wine the model returned no groups at all,
@@ -412,7 +424,7 @@ def test_prompt_contains_guard(phrase: str) -> None:
     ],
 )
 def test_prompt_pushes_for_real_comparison(phrase: str) -> None:
-    assert phrase in load_prompt("cross_check").lower()
+    assert phrase in repo_prompt("cross_check").lower()
 
 
 @pytest.mark.parametrize(
@@ -424,4 +436,75 @@ def test_prompt_pushes_for_real_comparison(phrase: str) -> None:
     ],
 )
 def test_prompt_drops_overly_timid_rules(phrase: str) -> None:
-    assert phrase not in load_prompt("cross_check").lower()
+    assert phrase not in repo_prompt("cross_check").lower()
+
+
+# Error analysis 2026-11-25 (theme B): hedged, "it depends" and precision were called conflicts.
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "opposing positions",
+        "the same question",
+        "no effect",
+        "not contradictions",
+        "cautious wording",
+        "it depends",
+        "different precision",
+        "different aspects",
+        "a randomized trial finds no effect",
+        "95 mg",
+    ],
+)
+def test_prompt_defines_contradiction_as_opposing_positions(phrase: str) -> None:
+    assert phrase in repo_prompt("cross_check").lower()
+
+
+def test_prompt_no_longer_calls_different_numbers_a_conflict() -> None:
+    assert "different numbers for the same measurement" not in repo_prompt("cross_check").lower()
+
+
+# Error analysis 2026-11-25 (theme E): a quote about a different fact was merged into a claim.
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "same specific statement",
+        "same subject, the same property or measurement",
+        "not merely the same subject",
+        "330 m tall",
+        "repainted every 7 years",
+        "never group them",
+        "true duplicates",
+    ],
+)
+def test_prompt_merges_only_identical_facts(phrase: str) -> None:
+    assert phrase in repo_prompt("cross_check").lower()
+
+
+def test_prompt_no_longer_allows_more_or_less_detail_in_one_group() -> None:
+    assert "more or less detail" not in repo_prompt("cross_check").lower()
+
+
+# Error fixes run 1 (2026-11-25): the stricter rule cut merges from 78 to 30 and corroborated
+# facts from 52 to 8. Owner rule: merging depends on meaning, not wording.
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "judge by meaning, not wording",
+        "whether a reader would learn the same thing",
+        "every other member's quote fully supports",
+        "two nobel prizes",
+    ],
+)
+def test_prompt_merges_by_meaning(phrase: str) -> None:
+    assert phrase in repo_prompt("cross_check").lower()
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "the member whose wording is clearest and most precise",
+        "do not group a claim with one that adds a number, reason, mechanism or group",
+    ],
+)
+def test_prompt_drops_the_overly_strict_merge_rules(phrase: str) -> None:
+    assert phrase not in repo_prompt("cross_check").lower()

@@ -18,10 +18,12 @@ from simone.pipeline.extract import (
     extract,
     extract_all,
 )
-from simone.pipeline.prompts import load_prompt
+from simone.pipeline.prompt_store import FetchedPrompt
 from simone.pipeline.search_stage import SourceDoc
 from simone.pipeline.untrusted import source_block
+from tests.prompt_files import repo_prompt
 
+PROMPT = FetchedPrompt(name="simone/extract", version=4, text="FAKE EXTRACT PROMPT")
 QUOTE = "People put off tasks because they want to avoid the bad feelings the task brings up."
 
 
@@ -168,10 +170,10 @@ class FakeLLM:
 
 def test_extract_call_shape_and_candidates() -> None:
     llm = FakeLLM(claims_by_source={"S2": 2})
-    result = extract(doc(2, text="the page"), "why we procrastinate", llm)
+    result = extract(doc(2, text="the page"), "why we procrastinate", llm, prompt=PROMPT)
     [(step, system, user, schema)] = llm.calls
     assert step == "extract"
-    assert system == load_prompt("extract")
+    assert system == PROMPT.text
     assert "<topic>why we procrastinate</topic>" in user
     assert source_block(doc(2, text="the page")) in user
     assert schema is ExtractOutput
@@ -183,7 +185,7 @@ def test_extract_call_shape_and_candidates() -> None:
 
 def test_extract_all_numbers_claims_in_source_then_claim_order() -> None:
     llm = FakeLLM(claims_by_source={"S1": 2, "S2": 0, "S3": 1})
-    result = extract_all([doc(1), doc(2), doc(3)], "t", llm)
+    result = extract_all([doc(1), doc(2), doc(3)], "t", llm, prompt=PROMPT)
     assert [(c.id, c.source_id, c.text) for c in result.claims] == [
         ("C1", "S1", "S1 fact 0"),
         ("C2", "S1", "S1 fact 1"),
@@ -196,7 +198,7 @@ def test_extract_all_numbers_claims_in_source_then_claim_order() -> None:
 def test_extract_all_drops_failing_source_and_continues() -> None:
     error = LLMCallError("extract", "schema", "bad", None)
     llm = FakeLLM(failing={"S2": error})
-    result = extract_all([doc(1), doc(2), doc(3)], "t", llm)
+    result = extract_all([doc(1), doc(2), doc(3)], "t", llm, prompt=PROMPT)
     assert [(c.id, c.source_id) for c in result.claims] == [("C1", "S1"), ("C2", "S3")]
     assert [(d.source_id, d.error_detail) for d in result.dropped] == [
         ("S2", "openrouter:extract: schema (no status)")
@@ -211,7 +213,7 @@ def test_extract_all_raises_when_every_source_fails() -> None:
         }
     )
     with pytest.raises(AllSourcesFailedError) as info:
-        extract_all([doc(1), doc(2)], "t", llm)
+        extract_all([doc(1), doc(2)], "t", llm, prompt=PROMPT)
     assert info.value.error_detail() == "openrouter:extract: http (503)"
     assert len(llm.calls) == 2
 
@@ -221,21 +223,21 @@ def test_extract_all_aborts_on_account_wide_error(kind: ErrorKind, status: int) 
     error = LLMCallError("extract", kind, "x", status)
     llm = FakeLLM(failing={"S3": error})
     with pytest.raises(LLMCallError) as info:
-        extract_all([doc(1), doc(2), doc(3), doc(4), doc(5)], "t", llm)
+        extract_all([doc(1), doc(2), doc(3), doc(4), doc(5)], "t", llm, prompt=PROMPT)
     assert info.value is error
     assert llm.order == ["S1", "S2", "S3"]
 
 
 def test_extract_all_keeps_going_after_an_exhausted_http_error() -> None:
     llm = FakeLLM(failing={"S2": LLMCallError("extract", "http", "busy", 503)})
-    result = extract_all([doc(1), doc(2), doc(3)], "t", llm)
+    result = extract_all([doc(1), doc(2), doc(3)], "t", llm, prompt=PROMPT)
     assert llm.order == ["S1", "S2", "S3"]
     assert [d.error_detail for d in result.dropped] == ["openrouter:extract: http (503)"]
 
 
 def test_extract_all_zero_claims_everywhere_is_fine() -> None:
     llm = FakeLLM(claims_by_source={"S1": 0, "S2": 0})
-    result = extract_all([doc(1), doc(2)], "t", llm)
+    result = extract_all([doc(1), doc(2)], "t", llm, prompt=PROMPT)
     assert result.claims == [] and result.dropped == []
 
 
@@ -244,7 +246,7 @@ def test_extract_all_zero_claims_everywhere_is_fine() -> None:
 
 @pytest.fixture(scope="module")
 def prompt() -> str:
-    return load_prompt("extract").lower()
+    return repo_prompt("extract").lower()
 
 
 def test_prompt_wants_atomic_topic_relevant_claims(prompt: str) -> None:
@@ -302,4 +304,18 @@ def test_prompt_keeps_the_sources_own_strength(prompt: str) -> None:
     ],
 )
 def test_prompt_states_finding_and_keeps_strength(phrase: str) -> None:
-    assert phrase.lower() in load_prompt("extract").lower()
+    assert phrase.lower() in repo_prompt("extract").lower()
+
+
+# Error analysis 2026-11-25 (#7 C2): a clipped quote dropped "from laboratory studies" and "can".
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "complete sentence",
+        "qualifiers",
+        "the claim must keep",
+        "in mice",
+    ],
+)
+def test_prompt_wants_whole_sentence_quotes_that_keep_qualifiers(phrase: str) -> None:
+    assert phrase in repo_prompt("extract").lower()
