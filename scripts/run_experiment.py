@@ -1,0 +1,125 @@
+"""Run Simone on one test-topic set as a Langfuse experiment, to review what it returns.
+
+    uv run --env-file .env python -m scripts.run_experiment <dev|validation|heldout> [--name X]
+
+Prints one line per finished topic (status, brief id, topic), then the Langfuse experiment link
+and a count by status. Each brief is also saved in Postgres with ``origin = experiment``.
+Exit codes: 0 the run finished (failed briefs are results), 1 bad arguments, 2 couldn't start
+(settings missing, database unreachable, Langfuse unreachable or dataset missing).
+"""
+
+import argparse
+import sys
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+import sqlalchemy as sa
+from sqlalchemy.exc import SQLAlchemyError
+
+from simone.api.app import build_pipeline_runner
+from simone.config import ConfigError, load_settings_from_env
+from simone.db.connection import make_engine, session_factory
+from simone.evals.datasets import SPLIT_NAMES
+from simone.evals.experiment import (
+    DatasetUnavailableError,
+    ExperimentClient,
+    ExperimentDeps,
+    ItemOutcome,
+    experiment_deps,
+    run_experiment,
+)
+
+
+class StartupError(Exception):
+    """Something the run needs is unreachable; the message is safe to print."""
+
+
+@dataclass(frozen=True)
+class Setup:
+    deps: ExperimentDeps
+    langfuse: ExperimentClient  # the pipeline's own client, so traces nest under the items
+    max_concurrency: int
+    flush: Callable[[], None]
+
+
+def real_setup() -> Setup:
+    """Settings, a database check, and the same pipeline the API runs."""
+    settings = load_settings_from_env()
+    factory = session_factory(make_engine(settings.database_url))
+    try:
+        with factory() as session:
+            session.execute(sa.text("SELECT 1"))
+    except SQLAlchemyError as error:
+        raise StartupError(f"database unreachable ({type(error).__name__})") from None
+    built = build_pipeline_runner(settings, factory)
+    return Setup(
+        deps=experiment_deps(factory, built.run),
+        langfuse=built.langfuse,
+        max_concurrency=settings.max_concurrent_runs,
+        flush=built.flush,
+    )
+
+
+def default_name(now: datetime) -> str:
+    return now.strftime("%Y-%m-%d %H:%M")
+
+
+def _print_item(outcome: ItemOutcome) -> None:
+    print(f"{outcome.status:<12}  {outcome.brief_id or '-':<26}  {outcome.topic}", flush=True)
+
+
+def _counts(items: Sequence[ItemOutcome]) -> str:
+    counts = Counter(item.status for item in items)
+    parts = ", ".join(f"{count} {status}" for status, count in sorted(counts.items()))
+    return f"{len(items)} topics: {parts}"
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    setup: Callable[[], Setup] = real_setup,
+    now: Callable[[], datetime] = datetime.now,
+) -> int:
+    parser = argparse.ArgumentParser(description="Run Simone on a test-topic set in Langfuse.")
+    parser.add_argument("split", choices=SPLIT_NAMES)
+    parser.add_argument("--name", help="label for the run (default: the date and time)")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as stop:
+        return 0 if stop.code == 0 else 1  # --help is fine; any other argument problem is 1
+    split = next(name for name in SPLIT_NAMES if name == args.split)
+    label: str | None = args.name
+    if label is not None and not label.strip():
+        print("--name must not be blank")
+        return 1
+    name = label.strip() if label is not None else default_name(now())
+
+    try:
+        ready = setup()
+    except (ConfigError, StartupError) as error:
+        print(f"Couldn't start: {error}")
+        return 2
+    try:
+        run = run_experiment(
+            split,
+            name=name,
+            deps=ready.deps,
+            langfuse=ready.langfuse,
+            max_concurrency=ready.max_concurrency,
+            on_item=_print_item,
+        )
+    except DatasetUnavailableError as error:
+        print(f"Couldn't start: {error}")
+        return 2
+    finally:
+        ready.flush()  # after the run, so its traces are sent
+
+    print(f"Langfuse experiment: {run.url or f'link unavailable (run {run.run_name!r})'}")
+    print(_counts(run.items))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

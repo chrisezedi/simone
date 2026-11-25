@@ -225,6 +225,7 @@ class LLMClient:
             public_key=settings.langfuse_public_key,
             secret_key=settings.langfuse_secret_key,
             base_url=settings.langfuse_base_url,
+            environment=settings.langfuse_tracing_environment,
             tracing_enabled=tracing_enabled,
         )
         # api_key is explicit so the SDK never falls back to OPENAI_API_KEY; max_retries=0

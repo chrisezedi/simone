@@ -36,6 +36,22 @@ def test_loads_required_and_defaults() -> None:
     assert settings.port == 8000
 
 
+def test_tracing_environment_is_read_like_every_other_setting() -> None:
+    """So no command needs ``--env-file``: Langfuse gets it from settings, not the shell."""
+    settings = load_settings({**REQUIRED, "LANGFUSE_TRACING_ENVIRONMENT": " development "})
+    assert settings.langfuse_tracing_environment == "development"
+    assert load_settings(REQUIRED).langfuse_tracing_environment is None
+
+
+def test_tracing_environment_comes_from_the_env_file(
+    clean_environ: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = tmp_path / ".env"
+    lines = [f"{k}={v}" for k, v in REQUIRED.items()] + ["LANGFUSE_TRACING_ENVIRONMENT=development"]
+    env_file.write_text("\n".join(lines))
+    assert load_settings_from_env(env_file=env_file).langfuse_tracing_environment == "development"
+
+
 def test_loads_optional_values() -> None:
     env = {
         **REQUIRED,
@@ -131,6 +147,7 @@ def test_reviewer_is_a_different_model_family_from_the_writer() -> None:
 ALL_VARIABLES = (
     *REQUIRED,
     "TEST_DATABASE_URL",
+    "LANGFUSE_TRACING_ENVIRONMENT",
     "SIMONE_MAX_CONCURRENT_RUNS",
     "SIMONE_PORT",
 )

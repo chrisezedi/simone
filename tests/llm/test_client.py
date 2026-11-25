@@ -2,7 +2,7 @@
 Langfuse tracing is disabled."""
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import httpx2
 import pytest
@@ -408,3 +408,17 @@ def test_error_detail_without_status() -> None:
 def test_exposes_the_langfuse_client_it_configured() -> None:
     client, _ = build()
     assert isinstance(client.langfuse, Langfuse)
+
+
+def test_passes_the_tracing_environment_to_langfuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str | None] = []
+
+    class RecordingLangfuse(Langfuse):
+        def __init__(self, *, environment: str | None = None, **kwargs: str | bool | None) -> None:
+            seen.append(environment)
+            super().__init__(environment=environment, tracing_enabled=False)
+
+    monkeypatch.setattr("simone.llm.client.Langfuse", RecordingLangfuse)
+    custom = replace(settings(), langfuse_tracing_environment="development")
+    LLMClient(custom, PINS, tracing_enabled=False)
+    assert seen == ["development"]

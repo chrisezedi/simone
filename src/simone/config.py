@@ -63,6 +63,8 @@ class Settings:
     test_database_url: str | None
     max_concurrent_runs: int
     port: int
+    # Passed to Langfuse explicitly, so it is read from .env like everything else.
+    langfuse_tracing_environment: str | None = None
 
 
 def _clean(raw: str) -> str:
@@ -116,6 +118,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
             maximum=1_000,
         ),
         port=_int(environ, "SIMONE_PORT", DEFAULT_PORT, minimum=1, maximum=65_535),
+        langfuse_tracing_environment=_optional(environ, "LANGFUSE_TRACING_ENVIRONMENT"),
     )
 
 
@@ -131,6 +134,7 @@ EnvName = Literal[
     "TEST_DATABASE_URL",
     "SIMONE_MAX_CONCURRENT_RUNS",
     "SIMONE_PORT",
+    "LANGFUSE_TRACING_ENVIRONMENT",
 ]
 
 
@@ -153,6 +157,7 @@ class _RawEnvironment(BaseSettings):
     test_database_url: str | None = None
     simone_max_concurrent_runs: str | None = None
     simone_port: str | None = None
+    langfuse_tracing_environment: str | None = None
 
     def as_environ(self) -> dict[str, str]:
         values = self.model_dump().items()

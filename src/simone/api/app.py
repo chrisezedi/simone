@@ -18,6 +18,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from langfuse import Langfuse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from simone.api.models import (
@@ -235,6 +236,7 @@ def create_app(
 class BuiltRunner:
     run: PipelineRunner
     flush: Callable[[], None]
+    langfuse: Langfuse  # the pipeline's own client, so an experiment's spans nest with it
 
 
 def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltRunner:
@@ -250,7 +252,7 @@ def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltR
         prompts=LangfusePromptSource(llm.langfuse),  # fetched per run; no local fallback
         tracer=LangfuseTracer(llm.langfuse),  # the client LLMClient configured, not a second one
     )
-    return BuiltRunner(run=make_runner(deps), flush=llm.flush)
+    return BuiltRunner(run=make_runner(deps), flush=llm.flush, langfuse=llm.langfuse)
 
 
 def _build(settings: Settings) -> FastAPI:
