@@ -20,6 +20,8 @@ from simone.evals.datasets import SPLIT_NAMES, DatasetsClient, upload
 from simone.evals.topics import SEED, load_topics, split
 
 DEFAULT_FILE = Path("docs/dataset/simone-v1-topics.json")
+# Scripts read whole runs (briefs, page text, scores); the SDK default of 5 s times out.
+SCRIPT_TIMEOUT_SECONDS = 30
 LANGFUSE_VARIABLES: tuple[EnvName, ...] = (
     "LANGFUSE_PUBLIC_KEY",
     "LANGFUSE_SECRET_KEY",
@@ -43,6 +45,7 @@ def langfuse_from_env() -> Langfuse:
         public_key=values["LANGFUSE_PUBLIC_KEY"],
         secret_key=values["LANGFUSE_SECRET_KEY"],
         base_url=values["LANGFUSE_BASE_URL"],
+        timeout=SCRIPT_TIMEOUT_SECONDS,
     )
 
 

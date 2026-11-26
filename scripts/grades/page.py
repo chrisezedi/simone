@@ -8,6 +8,7 @@ none, so it can be shared. Styles live in ``page.css`` next to this file and are
 """
 
 import argparse
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -63,7 +64,7 @@ WORD = {"pass": "Pass", "fail": "Fail", "unsure": "Unsure", "yes": "Yes", "no": 
 
 # Each human grade and the eval that grades the same thing (feature 7).
 EVAL_OF = {"human-matches-quote": "judge-matches-quote", "human-true": "judge-true"}
-EVAL_LABEL = {"judge-matches-quote": "M2 eval (quote)", "judge-true": "M3 judge (true)"}
+EVAL_LABEL = {"judge-matches-quote": "grounded judge", "judge-true": "factual-accuracy judge"}
 
 
 @dataclass
@@ -196,7 +197,8 @@ def _fact(
         if judged is None:
             continue
         agreement.setdefault(eval_name, Agreement()).add(values[name], judged)
-        disagrees |= judged != values[name]
+        clash = judged in ("pass", "fail") and values[name] in ("pass", "fail")
+        disagrees |= clash and judged != values[name]
         comment = _note(judged_score)
         if comment:
             lines = "".join(f"<li>{escape(line)}</li>" for line in comment.split("\n")[1:])
@@ -276,7 +278,7 @@ def _topic(number: int, g: _Graded, agreement: dict[str, Agreement]) -> tuple[st
     if flags:
         meta += ". Brief: " + ", ".join(flags).lower()
     if disagreements:
-        meta += f". The evals disagree with you on {disagreements}"
+        meta += f". The judges disagree with you on {disagreements}"
     key_points = "".join(f"<li>{_cited(k, anchor)}</li>" for k in brief.key_points)
     caveats = "".join(f"<li>{_cited(c, anchor)}</li>" for c in brief.caveats) or "<li>None</li>"
     section = f"""
@@ -358,7 +360,7 @@ def render(briefs: list[_Graded], title: str) -> str:
   <div class="legend">
     <p><b>Quote</b>: the quote backs the fact at the same strength.</p>
     <p><b>True</b>: the fact is correct by current best evidence.</p>
-    <p>In each fact's margin, <b>you</b> is your grade and <b>eval</b> the automatic one. A highlighted row means they differ.</p>
+    <p>In each fact's margin, <b>you</b> is your grade and <b>eval</b> the judge's. A highlighted row means they differ; a fact counts as a disagreement only when one said pass and the other fail.</p>
     <p>Whole-brief grades are explained next to each one.</p>
   </div>
 </aside>
@@ -368,11 +370,61 @@ def render(briefs: list[_Graded], title: str) -> str:
 """  # noqa: E501
 
 
+EXPERIMENTS_SINCE = datetime(2026, 11, 1, tzinfo=UTC)
+_ITEM_ID = re.compile(r"^[a-z-]+-([0-9a-f]{32})-(C\d+)$")
+
+
+def _latest_run_id(lf: Langfuse, run_name: str) -> str:
+    """The id of the latest experiment run with this name (Langfuse appends a timestamp)."""
+    runs = [
+        e
+        for e in lf.api.experiments.list(from_start_time=EXPERIMENTS_SINCE, limit=100).data
+        if e.name == run_name or e.name.startswith(f"{run_name} - ")
+    ]
+    if not runs:
+        raise LookupError(f"no experiment run named {run_name!r}")
+    latest: str = max(runs, key=lambda e: e.start_time).id
+    return latest
+
+
+def judge_results(lf: Langfuse, run_name: str, as_name: str) -> dict[tuple[str, str], Score]:
+    """A judge run's verdicts, keyed by (graded run's trace id, claim id), renamed ``as_name``.
+
+    Each run item judged one calibration item, whose id names the graded fact
+    (``<judge>-<trace id>-<claim id>``); the verdict is the ``verdict`` score on the item's trace.
+    """
+    run_id = _latest_run_id(lf, run_name)
+    fact_of: dict[str, tuple[str, str]] = {}  # judge trace id -> (graded trace id, claim id)
+    cursor: str | None = None
+    while True:
+        page = lf.api.experiments.list_items(
+            from_start_time=EXPERIMENTS_SINCE, experiment_id=run_id, limit=100, cursor=cursor
+        )
+        for item in page.data:
+            found = _ITEM_ID.match(item.experiment_item_id or "")
+            if found and item.trace_id:
+                fact_of[item.trace_id] = (found.group(1), found.group(2))
+        cursor = page.meta.cursor
+        if not cursor or not page.data:
+            break
+    results: dict[tuple[str, str], Score] = {}
+    for score in scores(lf, name="verdict"):
+        subject = score.subject
+        trace = subject.trace_id or subject.id if subject else None
+        if trace in fact_of:
+            results[fact_of[trace]] = score.model_copy(update={"name": as_name})
+    return results
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build the human-grades page from Langfuse.")
+    parser = argparse.ArgumentParser(description="Build the grades page from Langfuse.")
     parser.add_argument("sheet", type=Path, help="grading file: which briefs, in which order")
     parser.add_argument("out", type=Path, help="HTML file to write")
     parser.add_argument("title", help="page title")
+    parser.add_argument(
+        "--factual-run", help="factual-accuracy judge run to show beside your grades"
+    )
+    parser.add_argument("--grounded-run", help="grounded judge run to show beside your grades")
     args = parser.parse_args(argv)
     try:
         order = trace_order(args.sheet)
@@ -382,6 +434,19 @@ def main(argv: list[str] | None = None) -> int:
         base_url = read_env_value("LANGFUSE_BASE_URL")
         project = lf.api.projects.get().data[0].id
         briefs = [_load(lf, t, f"{base_url}/project/{project}/traces/{t}") for t in order]
+        for run_name, as_name in (
+            (args.factual_run, "judge-true"),
+            (args.grounded_run, "judge-matches-quote"),
+        ):
+            if run_name is None:
+                continue
+            found = judge_results(lf, run_name, as_name)
+            for graded in briefs:
+                for claim in graded.brief.claims:
+                    score = found.get((graded.trace_id, claim.id))
+                    if score is not None:
+                        graded.facts[claim.id][as_name] = score
+            print(f"{run_name}: {len(found)} verdicts")
     except (SheetError, ConfigError, LookupError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
