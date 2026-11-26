@@ -9,17 +9,21 @@ the owner's grades.
         first-baseline-judge-run-grounded)
     ... --briefs 1 15     only the facts of these briefs (a quick trial)
     ... --model anthropic/claude-opus-5.5     try another model for the factual-accuracy judge
+    ... --repeat 3     judge repetitions: run it 3 times (<name>-run1, -run2, -run3), then report
+        how often each fact's verdict changed between runs (the flip rate)
 
 Each run is a named experiment on ``simone/judges/<judge>/<split>``. Every fact gets the judge's
 ``verdict`` and an ``agreement`` mark (agree, false_pass, false_fail, not_compared); the run gets
 its totals. Compare runs in Langfuse (Datasets > the judge's dataset > Experiments > Compare).
-Exit codes: 0 done, 1 some facts errored (no verdict), 2 setup problem.
+With ``--repeat``, each run also gets a ``flip_rate`` score (the share of facts whose verdict was
+not the same in every run). Exit codes: 0 done, 1 some facts errored (no verdict), 2 setup problem.
 """
 
 import argparse
 import asyncio
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from langfuse import Evaluation, Langfuse
 from langfuse.api import DatasetItem, NotFoundError
@@ -29,8 +33,10 @@ from scripts.load_topics import langfuse_from_env
 from simone.config import JEV_MODEL, JUDGE_PINS, ConfigError, load_settings_from_env
 from simone.costs import metered
 from simone.evals.judges.calibrate import (
+    Grade,
     ItemMark,
     JudgeOutput,
+    consistency,
     factual_accuracy_task,
     grounded_task,
     mark,
@@ -47,6 +53,7 @@ from simone.search.exa_search import ExaSearch
 
 JUDGE_BY_FOLDER: dict[str, Judge] = {folder: judge for judge, folder in FOLDERS.items()}
 CONCURRENCY = 6
+MAX_REPEAT = 10
 
 
 class SetupError(Exception):
@@ -128,10 +135,29 @@ def _build_task(judge: Judge, lf: Langfuse, model: str | None) -> tuple[TaskFunc
     return _task(run), str(run_metadata("factual-accuracy", used, prompt))
 
 
+@dataclass(frozen=True)
+class RunOutcome:
+    """What one finished run left behind, for comparing repeated runs."""
+
+    code: int
+    run_name: str
+    experiment_id: str | None
+    verdicts: dict[str, Grade]  # by dataset item id
+    facts: dict[str, str]
+    agreement_rate: float | None
+
+
+def _fact_text(item: object) -> str:
+    given = item.input if isinstance(item, DatasetItem) else None
+    fact = given.get("fact") if isinstance(given, dict) else None
+    return fact if isinstance(fact, str) else "?"
+
+
 def run_one(
     judge: Judge, *, split: str, run_name: str, briefs: list[int] | None, model: str | None
-) -> int:
-    """Run one judge over its calibration dataset as the experiment ``run_name``."""
+) -> RunOutcome | None:
+    """Run one judge over its calibration dataset as the experiment ``run_name``; ``None`` when
+    something is missing before any fact can be judged."""
     name = dataset_name(judge, split)
     try:
         lf = langfuse_from_env()
@@ -144,7 +170,7 @@ def run_one(
         task, described = _build_task(judge, lf, model)
     except (ConfigError, SetupError) as error:
         print(f"error: {error}", file=sys.stderr)
-        return 2
+        return None
     items = [
         i
         for i in dataset.items
@@ -193,7 +219,71 @@ def run_one(
     total = cost["total"]
     print("cost: " + (f"${total:.4f}" if total is not None else "unknown"))
     print(f"run: {result.experiment_url or result.run_name}")
-    return 1 if errored else 0
+    verdicts: dict[str, Grade] = {}
+    facts: dict[str, str] = {}
+    for item_result in result.item_results:
+        if isinstance(item_result.item, DatasetItem):
+            verdicts[item_result.item.id] = parse(JudgeOutput, item_result.output).verdict
+            facts[item_result.item.id] = _fact_text(item_result.item)
+    return RunOutcome(
+        code=1 if errored else 0,
+        run_name=run_name,
+        experiment_id=result.experiment_id,
+        verdicts=verdicts,
+        facts=facts,
+        agreement_rate=rate,
+    )
+
+
+def report_consistency(outcomes: Sequence[RunOutcome]) -> None:
+    """Print how stable the judge was across the runs and score each run's ``flip_rate``."""
+    c = consistency([o.verdicts for o in outcomes])
+    names = ", ".join(o.run_name for o in outcomes)
+    print(f"\n--- consistency over {c.runs} runs ---")
+    for o in outcomes:
+        rate = o.agreement_rate
+        print(f"{o.run_name}: agreement " + (f"{rate:.0%}" if rate is not None else "n/a"))
+    for item_id in c.flipped:
+        seen = " / ".join(o.verdicts[item_id] for o in outcomes)
+        print(f"\nflipped ({seen}): {outcomes[0].facts.get(item_id, '?')}")
+    flip = c.flip_rate
+    summary = f"{len(c.flipped)} of {c.compared} facts changed verdict across {names}"
+    print("\nflip rate: " + (f"{flip:.0%}" if flip is not None else "n/a") + f" ({summary})")
+    if c.missing:
+        print(f"left out (errored in some run): {len(c.missing)} facts")
+    if flip is None:
+        return
+    lf = langfuse_from_env()
+    for o in outcomes:
+        if o.experiment_id is not None:
+            lf.create_score(
+                dataset_run_id=o.experiment_id, name="flip_rate", value=flip, comment=summary
+            )
+    lf.flush()
+
+
+def run_judge(
+    judge: Judge,
+    *,
+    split: str,
+    name: str,
+    briefs: list[int] | None,
+    model: str | None,
+    repeat: int,
+) -> int:
+    """Run a judge once as ``name``, or ``repeat`` times as ``name-run1`` … and compare them."""
+    if repeat == 1:
+        once = run_one(judge, split=split, run_name=name, briefs=briefs, model=model)
+        return once.code if once is not None else 2
+    outcomes: list[RunOutcome] = []
+    for i in range(1, repeat + 1):
+        print(f"\n--- run {i} of {repeat} ---")
+        outcome = run_one(judge, split=split, run_name=f"{name}-run{i}", briefs=briefs, model=model)
+        if outcome is None:
+            return 2
+        outcomes.append(outcome)
+    report_consistency(outcomes)
+    return max(o.code for o in outcomes)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -207,25 +297,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--briefs", type=int, nargs="*", help="only these briefs (a trial)")
     parser.add_argument("--model", help="override the factual-accuracy judge's model")
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help=f"judge repetitions (1-{MAX_REPEAT}): run it this many times and report the flip rate",
+    )
     args = parser.parse_args(argv)
+    if not 1 <= args.repeat <= MAX_REPEAT:
+        parser.error(f"--repeat must be between 1 and {MAX_REPEAT}")
     if args.judge != "all":
-        return run_one(
+        return run_judge(
             JUDGE_BY_FOLDER[args.judge],
             split=args.split,
-            run_name=args.name,
+            name=args.name,
             briefs=args.briefs,
             model=args.model,
+            repeat=args.repeat,
         )
     codes = []
     for folder, judge in JUDGE_BY_FOLDER.items():
         print(f"\n=== {folder} ===")
         codes.append(
-            run_one(
+            run_judge(
                 judge,
                 split=args.split,
-                run_name=f"{args.name}-{folder}",
+                name=f"{args.name}-{folder}",
                 briefs=args.briefs,
                 model=args.model,
+                repeat=args.repeat,
             )
         )
     return max(codes)

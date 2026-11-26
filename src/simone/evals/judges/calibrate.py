@@ -190,3 +190,34 @@ def run_metadata(
     if wording is not None:
         meta["question_wording"] = wording
     return meta
+
+
+@dataclass(frozen=True)
+class Consistency:
+    """How stable a judge is across repeated runs on the same items (``simone.md`` Phase 4).
+
+    A fact **flips** when its verdicts are not all the same across the runs (pass in one, fail or
+    unsure in another). Facts missing from any run (an error there) are left out and listed."""
+
+    runs: int
+    compared: int
+    flipped: tuple[str, ...]
+    missing: tuple[str, ...]
+
+    @property
+    def flip_rate(self) -> float | None:
+        return len(self.flipped) / self.compared if self.compared else None
+
+
+def consistency(runs: Sequence[Mapping[str, Grade]]) -> Consistency:
+    """Compare repeated runs' verdicts, each keyed by dataset item id."""
+    if len(runs) < 2:
+        raise ValueError("consistency needs at least two runs")
+    every = sorted(set().union(*runs))
+    in_all = [item for item in every if all(item in run for run in runs)]
+    return Consistency(
+        runs=len(runs),
+        compared=len(in_all),
+        flipped=tuple(i for i in in_all if len({run[i] for run in runs}) > 1),
+        missing=tuple(i for i in every if i not in in_all),
+    )

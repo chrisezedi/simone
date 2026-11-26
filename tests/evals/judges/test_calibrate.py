@@ -10,6 +10,7 @@ from simone.evals.judges.calibrate import (
     Grade,
     JudgeOutput,
     agreement,
+    consistency,
     factual_accuracy_task,
     grounded_task,
     mark,
@@ -133,3 +134,25 @@ def test_grounded_task_checks_quotes_against_the_item_pages() -> None:
         "1 of 2 quotes back it",
         "S2 (b.org): not found on the page",
     ]
+
+
+def test_consistency_counts_a_fact_as_flipped_when_any_run_differs() -> None:
+    runs: list[dict[str, Grade]] = [
+        {"a": "pass", "b": "fail", "c": "pass", "d": "pass"},
+        {"a": "pass", "b": "fail", "c": "unsure", "d": "pass"},
+        {"a": "pass", "b": "pass", "c": "pass"},  # d errored in this run
+    ]
+    c = consistency(runs)
+    assert (c.runs, c.compared, c.flipped, c.missing) == (3, 3, ("b", "c"), ("d",))
+    assert c.flip_rate == pytest.approx(2 / 3)
+
+
+def test_consistency_of_identical_runs_is_no_flips() -> None:
+    same: dict[str, Grade] = {"a": "pass", "b": "fail"}
+    c = consistency([same, dict(same), dict(same)])
+    assert (c.flipped, c.flip_rate) == ((), 0.0)
+
+
+def test_consistency_needs_at_least_two_runs() -> None:
+    with pytest.raises(ValueError, match="two runs"):
+        consistency([{"a": "pass"}])
