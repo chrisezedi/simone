@@ -61,6 +61,34 @@ MARK = {
 WORD = {"pass": "Pass", "fail": "Fail", "unsure": "Unsure", "yes": "Yes", "no": "No", "n/a": "N/a"}
 
 
+# Each human grade and the eval that grades the same thing (feature 7).
+EVAL_OF = {"human-matches-quote": "judge-matches-quote", "human-true": "judge-true"}
+EVAL_LABEL = {"judge-matches-quote": "M2 eval (quote)", "judge-true": "M3 judge (true)"}
+
+
+@dataclass
+class Agreement:
+    """Per eval: agreement where both sides said pass or fail, plus the misses and unsures."""
+
+    compared: int = 0
+    agreed: int = 0
+    false_pass: int = 0  # the eval passed what the human failed
+    false_fail: int = 0
+    eval_unsure: int = 0
+    human_unsure: int = 0
+    graded: int = 0  # facts the eval graded at all
+
+    def add(self, human: str, judged: str) -> None:
+        self.graded += 1
+        self.eval_unsure += judged == "unsure"
+        self.human_unsure += human == "unsure"
+        if human in ("pass", "fail") and judged in ("pass", "fail"):
+            self.compared += 1
+            self.agreed += human == judged
+            self.false_pass += judged == "pass" and human == "fail"
+            self.false_fail += judged == "fail" and human == "pass"
+
+
 @dataclass
 class _Graded:
     trace_id: str
@@ -90,7 +118,7 @@ def _load(lf: Langfuse, trace_id: str, url: str) -> _Graded:
     graded = _Graded(trace_id, url, brief_of(root))
     claim_of = {step_id: claim for claim, step_id in fact_steps(steps, root).items()}
     for score in scores(lf, trace_id=trace_id):
-        if not score.name.startswith("human-"):
+        if not score.name.startswith(("human-", "judge-")):
             continue
         subject = score.subject
         if subject and subject.kind == "observation" and subject.id in claim_of:
@@ -115,8 +143,27 @@ def _cited(item: Cited | KeyPoint, anchor: str) -> str:
     return f'{escape(item.text)}<span class="refs">{refs}</span>'
 
 
-def _fact(g: _Graded, claim_id: str, anchor: str) -> tuple[str, str]:
-    """(state, html) for one fact; state is pass, unsure or fail (the worse of its two grades)."""
+def _pair(label: str, human: str, judged: str | None) -> str:
+    """One margin row: the label, the human grade and, when there is one, the eval's."""
+    marks = f'<span class="who">you</span>{_mark(human)}'
+    if judged is not None:
+        marks += f'<span class="who">eval</span>{_mark(judged)}'
+    differs = judged is not None and judged != human
+    cls = "pair differs" if differs else "pair"
+    return f'<div class="{cls}"><span class="pl">{escape(label)}</span>{marks}</div>'
+
+
+def _mark(value: str) -> str:
+    return (
+        f'<span class="v v-{escape(value)}" title="{WORD.get(value, value)}">'
+        f'<span class="vm">{MARK.get(value, "?")}</span></span>'
+    )
+
+
+def _fact(
+    g: _Graded, claim_id: str, anchor: str, agreement: dict[str, Agreement]
+) -> tuple[str, str, bool]:
+    """(state, html, disagrees) for one fact; state is the worse of the two human grades."""
     claim = next(c for c in g.brief.claims if c.id == claim_id)
     sources = {s.id: s for s in g.brief.sources}
     grades = g.facts.get(claim_id, {})
@@ -140,26 +187,53 @@ def _fact(g: _Graded, claim_id: str, anchor: str) -> tuple[str, str]:
         f'<span class="qt">{escape(sources[q.source_id].title)}</span></figcaption></figure>'
         for q in claim.quotes
     )
-    margin = "".join(_verdict(values[name], label) for name, label in FACT_GRADES)
+    margin, eval_notes, disagrees = [], [], False
+    for name, label in FACT_GRADES:
+        eval_name = EVAL_OF[name]
+        judged_score = grades.get(eval_name)
+        judged = _value(judged_score) if judged_score else None
+        margin.append(_pair(label, values[name], judged))
+        if judged is None:
+            continue
+        agreement.setdefault(eval_name, Agreement()).add(values[name], judged)
+        disagrees |= judged != values[name]
+        comment = _note(judged_score)
+        if comment:
+            lines = "".join(f"<li>{escape(line)}</li>" for line in comment.split("\n")[1:])
+            first = escape(comment.split("\n")[0])
+            eval_notes.append(
+                f'<div class="enote{" differs" if judged != values[name] else ""}">'
+                f"<b>{escape(EVAL_LABEL[eval_name])}: {WORD.get(judged, judged)}.</b> {first}"
+                + (f"<ul>{lines}</ul>" if lines else "")
+                + "</div>"
+            )
     body = (
         f'<p class="fline"><span class="fid">{escape(claim.id)}</span>{escape(claim.text)}</p>'
         f'<p class="tags">{", ".join(tags)}</p>{quotes}'
         + "".join(f'<p class="note">{escape(n)}</p>' for n in notes)
+        + "".join(eval_notes)
     )
-    return state, (
-        f'<article class="fact f-{state}" id="{anchor}-{escape(claim.id)}">'
-        f'<div class="margin">{margin}</div><div class="fbody">{body}</div></article>'
+    return (
+        state,
+        (
+            f'<article class="fact f-{state}{" disagree" if disagrees else ""}" '
+            f'id="{anchor}-{escape(claim.id)}">'
+            f'<div class="margin">{"".join(margin)}</div><div class="fbody">{body}</div></article>'
+        ),
+        disagrees,
     )
 
 
-def _topic(number: int, g: _Graded) -> tuple[str, str, int, int]:
+def _topic(number: int, g: _Graded, agreement: dict[str, Agreement]) -> tuple[str, str, int, int]:
     """(nav item, section, facts with a problem, brief-level problems)."""
     brief, anchor = g.brief, f"topic-{number}"
     states, facts_html = [], []
+    disagreements = 0
     for claim in brief.claims:
-        state, html = _fact(g, claim.id, anchor)
+        state, html, disagrees = _fact(g, claim.id, anchor, agreement)
         states.append(state)
         facts_html.append(html)
+        disagreements += disagrees
     rows, flags = [], []
     for name, label, meaning, flag in WHOLE_GRADES:
         score = g.whole.get(name)
@@ -185,6 +259,7 @@ def _topic(number: int, g: _Graded) -> tuple[str, str, int, int]:
         )
     problems = sum(1 for s in states if s != "pass")
     status = "has-p" if problems or flags else "clean"
+    status += " has-d" if disagreements else ""
     dots = "".join(f'<i class="d d-{s}"></i>' for s in states)
     nav = (
         f'<li class="{status}"><a href="#{anchor}"><span class="nt">'
@@ -192,6 +267,7 @@ def _topic(number: int, g: _Graded) -> tuple[str, str, int, int]:
         f'{escape(brief.topic)}</span><span class="strip" aria-label="{len(states)} facts, '
         f'{problems} with a problem">{dots}</span>'
         + "".join(f'<span class="flag">{escape(f)}</span>' for f in flags)
+        + (f'<span class="flag dis">{disagreements} disagree</span>' if disagreements else "")
         + "</a></li>"
     )
     meta = f"{len(states)} facts, " + (
@@ -199,6 +275,8 @@ def _topic(number: int, g: _Graded) -> tuple[str, str, int, int]:
     )
     if flags:
         meta += ". Brief: " + ", ".join(flags).lower()
+    if disagreements:
+        meta += f". The evals disagree with you on {disagreements}"
     key_points = "".join(f"<li>{_cited(k, anchor)}</li>" for k in brief.key_points)
     caveats = "".join(f"<li>{_cited(c, anchor)}</li>" for c in brief.caveats) or "<li>None</li>"
     section = f"""
@@ -220,11 +298,41 @@ def _topic(number: int, g: _Graded) -> tuple[str, str, int, int]:
     return nav, section, problems, len(flags)
 
 
+def _agreement_html(agreement: dict[str, Agreement]) -> str:
+    if not agreement:
+        return ""
+    rows = []
+    for name in ("judge-true", "judge-matches-quote"):
+        a = agreement.get(name)
+        if a is None:
+            continue
+        share = f"{a.agreed / a.compared:.0%}" if a.compared else "n/a"
+        both = f"{a.agreed} of {a.compared} where both said pass or fail"
+        false_pass_class = "bad" if a.false_pass else ""
+        rows.append(
+            f'<div class="ag"><p class="agn">{escape(EVAL_LABEL[name])}</p>'
+            f"<p><b>{share}</b> agreement ({both})</p>"
+            f'<p class="{false_pass_class}">{a.false_pass} false passes '
+            "(it passed what you failed)</p>"
+            f"<p>{a.false_fail} false fails (it failed what you passed)</p>"
+            f"<p>unsure: eval {a.eval_unsure}, you {a.human_unsure} "
+            f"(of {a.graded} graded)</p></div>"
+        )
+    return (
+        '<div class="agree"><h2>Evals against your grades</h2>'
+        + "".join(rows)
+        + '<label class="toggle"><input type="checkbox" '
+        "onchange=\"document.body.classList.toggle('dis',this.checked)\"> "
+        "Show only disagreements</label></div>"
+    )
+
+
 def render(briefs: list[_Graded], title: str) -> str:
     navs, sections = [], []
     fact_count = fact_problems = brief_problems = 0
+    agreement: dict[str, Agreement] = {}
     for number, graded in enumerate(briefs, start=1):
-        nav, section, problems, flags = _topic(number, graded)
+        nav, section, problems, flags = _topic(number, graded, agreement)
         navs.append(nav)
         sections.append(section)
         fact_count += len(graded.brief.claims)
@@ -245,10 +353,12 @@ def render(briefs: list[_Graded], title: str) -> str:
   <p class="intro">Your grades for each brief, read from Langfuse on {today}. Each square is one fact: green passed, red failed, yellow unsure.</p>
   <div class="totals"><div><b>{len(briefs)}</b><span>briefs</span></div><div><b>{fact_problems}</b><span>of {fact_count} facts with a problem</span></div><div><b>{brief_problems}</b><span>brief-level problems</span></div></div>
   <label class="toggle"><input type="checkbox" onchange="document.body.classList.toggle('only',this.checked)"> Show only problems</label>
+  {_agreement_html(agreement)}
   <nav aria-label="Topics"><ol>{"".join(navs)}</ol></nav>
   <div class="legend">
     <p><b>Quote</b>: the quote backs the fact at the same strength.</p>
     <p><b>True</b>: the fact is correct by current best evidence.</p>
+    <p>In each fact's margin, <b>you</b> is your grade and <b>eval</b> the automatic one. A highlighted row means they differ.</p>
     <p>Whole-brief grades are explained next to each one.</p>
   </div>
 </aside>
