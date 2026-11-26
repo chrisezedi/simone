@@ -4,6 +4,8 @@ the owner's grades.
     uv run python -m scripts.calibrate_judge factual-accuracy --split dev \
         --name judge-factual-accuracy-v1-sonnet
     uv run python -m scripts.calibrate_judge grounded --split dev --name judge-grounded-v1-jev
+    uv run python -m scripts.calibrate_judge all --split dev --name v1
+        (both judges, one after the other: judge-factual-accuracy-v1 and judge-grounded-v1)
     ... --briefs 1 15     only the facts of these briefs (a quick trial)
     ... --model anthropic/claude-opus-5.5     try another model for the factual-accuracy judge
 
@@ -125,16 +127,11 @@ def _build_task(judge: Judge, lf: Langfuse, model: str | None) -> tuple[TaskFunc
     return _task(run), str(run_metadata("factual-accuracy", used, prompt))
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Calibrate a judge against the owner's grades.")
-    parser.add_argument("judge", choices=sorted(JUDGE_BY_FOLDER))
-    parser.add_argument("--split", required=True, choices=["dev", "validation"])
-    parser.add_argument("--name", required=True, help="say what this judge version is")
-    parser.add_argument("--briefs", type=int, nargs="*", help="only these briefs (a trial)")
-    parser.add_argument("--model", help="override the factual-accuracy judge's model")
-    args = parser.parse_args(argv)
-    judge = JUDGE_BY_FOLDER[args.judge]
-    name = dataset_name(judge, args.split)
+def run_one(
+    judge: Judge, *, split: str, run_name: str, briefs: list[int] | None, model: str | None
+) -> int:
+    """Run one judge over its calibration dataset as the experiment ``run_name``."""
+    name = dataset_name(judge, split)
     try:
         lf = langfuse_from_env()
         try:
@@ -143,22 +140,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SetupError(
                 f"no dataset {name}: build it with scripts.build_judge_datasets"
             ) from None
-        task, described = _build_task(judge, lf, args.model)
+        task, described = _build_task(judge, lf, model)
     except (ConfigError, SetupError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     items = [
         i
         for i in dataset.items
-        if not args.briefs
-        or (isinstance(i.metadata, dict) and i.metadata.get("brief") in args.briefs)
+        if not briefs or (isinstance(i.metadata, dict) and i.metadata.get("brief") in briefs)
     ]
-    print(f"{name}: judging {len(items)} facts as '{args.name}' ({described})")
+    print(f"{name}: judging {len(items)} facts as '{run_name}' ({described})")
     with metered() as meter:
-        if args.briefs:
+        if briefs:
             result = lf.run_experiment(
-                name=args.name,
-                description=f"Trial on briefs {args.briefs}: {described}",
+                name=run_name,
+                description=f"Trial on briefs {briefs}: {described}",
                 data=items,
                 task=task,
                 evaluators=[_item_evaluator],
@@ -167,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         else:
             result = dataset.run_experiment(
-                name=args.name,
+                name=run_name,
                 description=described,
                 task=task,
                 evaluators=[_item_evaluator],
@@ -197,6 +193,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("cost: " + (f"${total:.4f}" if total is not None else "unknown"))
     print(f"run: {result.experiment_url or result.run_name}")
     return 1 if errored else 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Calibrate a judge against the owner's grades.")
+    parser.add_argument("judge", choices=[*sorted(JUDGE_BY_FOLDER), "all"])
+    parser.add_argument("--split", required=True, choices=["dev", "validation"])
+    parser.add_argument(
+        "--name",
+        required=True,
+        help="say what this judge version is; with 'all' it is a label: "
+        "each run is named judge-<judge>-<label>",
+    )
+    parser.add_argument("--briefs", type=int, nargs="*", help="only these briefs (a trial)")
+    parser.add_argument("--model", help="override the factual-accuracy judge's model")
+    args = parser.parse_args(argv)
+    if args.judge != "all":
+        return run_one(
+            JUDGE_BY_FOLDER[args.judge],
+            split=args.split,
+            run_name=args.name,
+            briefs=args.briefs,
+            model=args.model,
+        )
+    codes = []
+    for folder, judge in JUDGE_BY_FOLDER.items():
+        print(f"\n=== {folder} ===")
+        codes.append(
+            run_one(
+                judge,
+                split=args.split,
+                run_name=f"judge-{folder}-{args.name}",
+                briefs=args.briefs,
+                model=args.model,
+            )
+        )
+    return max(codes)
 
 
 if __name__ == "__main__":
