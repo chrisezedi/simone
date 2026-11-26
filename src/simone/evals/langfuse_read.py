@@ -1,4 +1,4 @@
-"""Read what the grade scripts need from Langfuse, as small typed models.
+"""Read what the grade scripts and evals need from Langfuse, as small typed models.
 
 Langfuse's own response types are unions keyed by data type and subject kind; each object is turned
 into JSON and validated into the models below, so the rest of the code sees plain typed fields.
@@ -7,12 +7,12 @@ into JSON and validated into the models below, so the rest of the code sees plai
 from datetime import datetime
 
 from langfuse import Langfuse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from simone.pipeline.schemas import Brief
 
 ROOT_STEP = "simone-research-brief"
-FACT_PREFIX = "fact "
+FACT_PREFIX = "fact "  # matches simone.pipeline.run.FACT_STEP_PREFIX
 PAGE_SIZE = 100
 
 
@@ -26,6 +26,7 @@ class Step(_Loose):
     parent_id: str | None = Field(default=None, alias="parentObservationId")
     environment: str | None = None
     end_time: datetime | None = Field(default=None, alias="endTime")
+    input: JsonValue = None
     output: str | None = None
 
 

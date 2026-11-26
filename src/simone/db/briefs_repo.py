@@ -345,6 +345,14 @@ def get_source_pages(session: Session, brief_id: str) -> dict[str, SourcePage]:
     return {r.source_id: SourcePage(r.source_id, r.url, r.text) for r in rows}
 
 
+def get_source_pages_for_trace(session: Session, trace_id: str) -> dict[str, SourcePage]:
+    """The saved page text of the run with this Langfuse trace id (empty when none was saved)."""
+    brief_id = session.exec(
+        select(BriefRow.id).where(col(BriefRow.langfuse_trace_id) == trace_id)
+    ).first()
+    return {} if brief_id is None else get_source_pages(session, brief_id)
+
+
 def list_briefs(
     session: Session,
     *,

@@ -13,74 +13,49 @@ import argparse
 import base64
 import json
 import sys
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from langfuse import Langfuse
-from langfuse.api import ConfigCategory, ScoreConfigDataType
 from opentelemetry import trace as otel
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
-from scripts.grades.langfuse_io import (
+from scripts.grades.sheet import BriefGrades, SheetError, read_sheet
+from scripts.load_topics import LANGFUSE_VARIABLES, langfuse_from_env
+from simone.config import ConfigError, read_env_value
+from simone.evals.langfuse_read import (
     FACT_PREFIX,
-    Score,
     Step,
     brief_of,
     fact_steps,
     root_step,
-    scores,
     trace_steps,
 )
-from scripts.grades.sheet import BriefGrades, SheetError, read_sheet
-from scripts.load_topics import LANGFUSE_VARIABLES, langfuse_from_env
-from simone.config import ConfigError, read_env_value
+from simone.evals.scores import GradeScore, boolean, categorical, ensure_configs, write_scores
 from simone.pipeline.schemas import Brief
 
-GRADE_CATEGORIES = [
-    ConfigCategory(label="pass", value=1),
-    ConfigCategory(label="unsure", value=0.5),
-    ConfigCategory(label="fail", value=0),
-]
-# name -> (Langfuse data type, description). Categorical ones use pass / unsure / fail.
-SCORE_CONFIGS: dict[str, tuple[ScoreConfigDataType, str]] = {
-    "human-matches-quote": (
-        ScoreConfigDataType("CATEGORICAL"),
-        "Per fact: the quote backs the fact at the same strength.",
-    ),
-    "human-true": (
-        ScoreConfigDataType("CATEGORICAL"),
-        "Per fact: the fact is correct by current best evidence.",
-    ),
-    "human-not-overstated": (
-        ScoreConfigDataType("CATEGORICAL"),
+HUMAN_SCORES = [
+    categorical("human-matches-quote", "Per fact: the quote backs the fact at the same strength."),
+    categorical("human-true", "Per fact: the fact is correct by current best evidence."),
+    categorical(
+        "human-not-overstated",
         "Whole brief: summary, angle, key points and caveats say no more than their facts.",
     ),
-    "human-disputed-credited": (
-        ScoreConfigDataType("CATEGORICAL"),
+    categorical(
+        "human-disputed-credited",
         "Whole brief: every disputed fact is credited to a specific named source it cites.",
     ),
-    "human-hook": (
-        ScoreConfigDataType("BOOLEAN"),
+    boolean(
+        "human-hook",
         "Whole brief: at least one hook fact is corroborated, not disputed and genuinely "
         "surprising.",
     ),
-}
+]
 OTHER_ISSUES = "human-other-issues"
 TEXT_LIMIT = 500
-BLANK_COMMENT = " "  # clears an earlier comment: leaving it out would keep the old one
-
-
-@dataclass(frozen=True)
-class _Grade:
-    name: str
-    value: str | bool  # str: categorical grade or text; bool: the hook grade
-    comment: str
-    key: str  # claim id, or "brief"
-    step_id: str | None  # fact step, or None for the whole trace
 
 
 def _keys() -> tuple[str, str, str]:
@@ -91,21 +66,6 @@ def _keys() -> tuple[str, str, str]:
             raise ConfigError(f"missing required environment variable {name}")
         values.append(value)
     return values[0], values[1], values[2]
-
-
-def _ensure_configs(lf: Langfuse) -> dict[str, str]:
-    """Score config ids by name, creating any that are missing (configs can't be edited later)."""
-    have = {c.name: c.id for c in lf.api.score_configs.get(limit=100).data}
-    for name, (data_type, description) in SCORE_CONFIGS.items():
-        if name not in have:
-            categories = (
-                GRADE_CATEGORIES if data_type == ScoreConfigDataType("CATEGORICAL") else None
-            )
-            created = lf.api.score_configs.create(
-                name=name, data_type=data_type, categories=categories, description=description
-            )
-            have[name] = created.id
-    return have
 
 
 def _fact_output(brief: Brief, claim_id: str) -> str:
@@ -175,23 +135,23 @@ def _add_fact_steps(trace_id: str, root: Step, brief: Brief, missing: list[str])
     return created
 
 
-def _grades(sheet: BriefGrades, steps: dict[str, str]) -> list[_Grade]:
-    out: list[_Grade] = []
+def _grades(sheet: BriefGrades, steps: dict[str, str]) -> list[GradeScore]:
+    out: list[GradeScore] = []
     for fact in sheet.facts:
         for name, value in (("human-matches-quote", fact.matches_quote), ("human-true", fact.true)):
-            out.append(_Grade(name, value, fact.note, fact.claim_id, steps[fact.claim_id]))
+            out.append(GradeScore(name, value, fact.note, fact.claim_id, steps[fact.claim_id]))
     brief_note = sheet.note
 
-    def whole(name: str, value: str) -> _Grade:
-        return _Grade(name, value, brief_note if value != "pass" else "", "brief", None)
+    def whole(name: str, value: str) -> GradeScore:
+        return GradeScore(name, value, brief_note if value != "pass" else "", "brief", None)
 
     out.append(whole("human-not-overstated", sheet.not_overstated))
     if sheet.disputed_credited != "n/a":
         out.append(whole("human-disputed-credited", sheet.disputed_credited))
-    out.append(_Grade("human-hook", sheet.hook, "", "brief", None))
+    out.append(GradeScore("human-hook", sheet.hook, "", "brief", None))
     if sheet.other_issues:
         text = "\n".join(f"- {issue}" for issue in sheet.other_issues)[:TEXT_LIMIT]
-        out.append(_Grade(OTHER_ISSUES, text, "", "brief", None))
+        out.append(GradeScore(OTHER_ISSUES, text, "", "brief", None, text=True))
     return out
 
 
@@ -209,42 +169,7 @@ def upload_brief(lf: Langfuse, sheet: BriefGrades, configs: dict[str, str]) -> s
     missing = [c.id for c in brief.claims if c.id not in existing_steps]
     fact_ids = {**existing_steps, **_add_fact_steps(sheet.trace_id, root, brief, missing)}
 
-    earlier: dict[str, Score] = {s.id: s for s in scores(lf, trace_id=sheet.trace_id)}
-    now = datetime.now(UTC)
-    for grade in _grades(sheet, fact_ids):
-        score_id = f"{sheet.trace_id}-{grade.key}-{grade.name}"
-        before = earlier.get(score_id)
-        comment = grade.comment or (
-            BLANK_COMMENT if before and (before.comment or "").strip() else None
-        )
-        timestamp = before.timestamp if before else now
-        if isinstance(grade.value, bool):
-            lf.create_score(
-                name=grade.name,
-                value=1.0 if grade.value else 0.0,
-                data_type="BOOLEAN",
-                score_id=score_id,
-                trace_id=sheet.trace_id,
-                observation_id=grade.step_id,
-                config_id=configs.get(grade.name),
-                comment=comment,
-                environment=root.environment,
-                timestamp=timestamp,
-            )
-        else:
-            lf.create_score(
-                name=grade.name,
-                value=grade.value,
-                data_type="TEXT" if grade.name == OTHER_ISSUES else "CATEGORICAL",
-                score_id=score_id,
-                trace_id=sheet.trace_id,
-                observation_id=grade.step_id,
-                config_id=configs.get(grade.name),
-                comment=comment,
-                environment=root.environment,
-                timestamp=timestamp,
-            )
-    lf.flush()
+    write_scores(lf, sheet.trace_id, root.environment, _grades(sheet, fact_ids), configs)
     return f"brief {sheet.number}: {len(fact_ids)} fact steps ({len(missing)} new), grades sent"
 
 
@@ -257,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         sheets = read_sheet(args.sheet)
         chosen = [s for s in sheets if not args.briefs or s.number in args.briefs]
         lf = langfuse_from_env()
-        configs = _ensure_configs(lf)
+        configs = ensure_configs(lf, HUMAN_SCORES)
         for sheet in chosen:
             print(upload_brief(lf, sheet, configs))
     except (SheetError, ConfigError, LookupError) as error:
