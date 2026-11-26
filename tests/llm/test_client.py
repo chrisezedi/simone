@@ -431,3 +431,12 @@ def test_passes_the_tracing_environment_to_langfuse(monkeypatch: pytest.MonkeyPa
     custom = replace(settings(), langfuse_tracing_environment="development")
     LLMClient(custom, PINS, tracing_enabled=False)
     assert seen == ["development"]
+
+
+def test_every_step_has_an_output_token_limit() -> None:
+    """A step without one fails at call time with a KeyError (found with the M3 judge)."""
+    from typing import get_args
+
+    from simone.llm.client import MAX_TOKENS
+
+    assert set(get_args(StepName)) == set(MAX_TOKENS)

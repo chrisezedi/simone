@@ -212,6 +212,8 @@ def _evaluate_fact(
         return _FactOutcome(claim, error=error.error_detail())
     except LLMCallError as error:
         return _FactOutcome(claim, error=error.error_detail())
+    except Exception as error:  # reported against this fact; the other facts carry on
+        return _FactOutcome(claim, error=f"internal: {type(error).__name__}: {error}")
     return _FactOutcome(claim, grounding, truth)
 
 

@@ -53,6 +53,7 @@ MAX_TOKENS: dict[StepName, int] = {
     "cross_check": 16000,
     "synthesize": 16000,
     "reflect": 16000,
+    "judge_true": 8000,  # medium reasoning plus a short verdict, reason and source list
 }
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 DETAIL_LIMIT = 500
