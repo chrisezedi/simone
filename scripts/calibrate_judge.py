@@ -16,7 +16,11 @@ Each run is a named experiment on ``simone/judges/<judge>/<split>``. Every fact 
 ``verdict`` and an ``agreement`` mark (agree, false_pass, false_fail, not_compared); the run gets
 its totals. Compare runs in Langfuse (Datasets > the judge's dataset > Experiments > Compare).
 With ``--repeat``, each run also gets a ``flip_rate`` score (the share of facts whose verdict was
-not the same in every run). Exit codes: 0 done, 1 some facts errored (no verdict), 2 setup problem.
+not the same in every run). Every run also gets ``meets_thresholds`` (yes or no): the judge is
+trusted only when agreement is at least ``JUDGE_MIN_AGREEMENT`` and, with ``--repeat``, the flip
+rate at most ``JUDGE_MAX_FLIP_RATE``.
+Exit codes: 0 done and trusted, 1 some facts errored (no verdict), 2 setup problem, 3 the judge
+missed a reliability threshold (the runs are still saved).
 """
 
 import argparse
@@ -51,6 +55,7 @@ from simone.evals.judges.calibrate import (
     run_metadata,
     threshold_check,
     totals,
+    trust_problems,
 )
 from simone.evals.judges.calibration import FOLDERS, Judge, dataset_name
 from simone.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
@@ -244,7 +249,7 @@ def run_one(
     )
 
 
-def report_consistency(outcomes: Sequence[RunOutcome]) -> None:
+def report_consistency(outcomes: Sequence[RunOutcome]) -> float | None:
     """Print how stable the judge was across the runs and score each run's ``flip_rate``."""
     c = consistency([o.verdicts for o in outcomes])
     names = ", ".join(o.run_name for o in outcomes)
@@ -262,7 +267,7 @@ def report_consistency(outcomes: Sequence[RunOutcome]) -> None:
     if c.missing:
         print(f"left out (errored in some run): {len(c.missing)} facts")
     if flip is None:
-        return
+        return None
     lf = langfuse_from_env()
     for o in outcomes:
         if o.experiment_id is not None:
@@ -270,6 +275,36 @@ def report_consistency(outcomes: Sequence[RunOutcome]) -> None:
                 dataset_run_id=o.experiment_id, name="flip_rate", value=flip, comment=summary
             )
     lf.flush()
+    return flip
+
+
+def judge_trusted(outcomes: Sequence[RunOutcome], flip: float | None) -> bool:
+    """Score each run's ``meets_thresholds`` and print the verdict as the last line."""
+    lf = langfuse_from_env()
+    every: list[str] = []
+    for o in outcomes:
+        found = trust_problems(
+            o.agreement_rate,
+            flip,
+            min_agreement=JUDGE_MIN_AGREEMENT,
+            max_flip_rate=JUDGE_MAX_FLIP_RATE,
+        )
+        every.extend(p for p in found if p not in every)
+        if o.experiment_id is not None:
+            lf.create_score(
+                dataset_run_id=o.experiment_id,
+                name="meets_thresholds",
+                value=0 if found else 1,
+                data_type="BOOLEAN",
+                comment="; ".join(found) or "agreement and flip rate within thresholds",
+            )
+    lf.flush()
+    if every:
+        print("\n✗ judge NOT trusted: " + "; ".join(every))
+        return False
+    checked = "agreement and flip rate" if flip is not None else "agreement (flips not measured)"
+    print(f"\n✓ judge trusted: {checked} within thresholds")
+    return True
 
 
 def run_judge(
@@ -284,7 +319,9 @@ def run_judge(
     """Run a judge once as ``name``, or ``repeat`` times as ``name-run1`` … and compare them."""
     if repeat == 1:
         once = run_one(judge, split=split, run_name=name, briefs=briefs, model=model)
-        return once.code if once is not None else 2
+        if once is None:
+            return 2
+        return max(once.code, 0 if judge_trusted([once], None) else 3)
     outcomes: list[RunOutcome] = []
     for i in range(1, repeat + 1):
         print(f"\n--- run {i} of {repeat} ---")
@@ -292,8 +329,9 @@ def run_judge(
         if outcome is None:
             return 2
         outcomes.append(outcome)
-    report_consistency(outcomes)
-    return max(o.code for o in outcomes)
+    flip = report_consistency(outcomes)
+    trusted = judge_trusted(outcomes, flip)
+    return max(*(o.code for o in outcomes), 0 if trusted else 3)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

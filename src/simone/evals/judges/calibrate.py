@@ -236,3 +236,22 @@ def threshold_check(
         ok = value <= at_most
         return f"{'within' if ok else 'ABOVE'} the {at_most:.0%} maximum"
     raise ValueError("give at_least or at_most")
+
+
+def trust_problems(
+    agreement_rate: float | None,
+    flip_rate: float | None,
+    *,
+    min_agreement: float,
+    max_flip_rate: float,
+) -> list[str]:
+    """Why a judge run is not trusted (empty when it meets the reliability thresholds). A flip
+    rate of ``None`` (a single run) is not measured, so it is not held against the judge."""
+    found: list[str] = []
+    if agreement_rate is None:
+        found.append("agreement could not be measured")
+    elif agreement_rate < min_agreement:
+        found.append(f"agreement {agreement_rate:.0%} is below the {min_agreement:.0%} minimum")
+    if flip_rate is not None and flip_rate > max_flip_rate:
+        found.append(f"flip rate {flip_rate:.0%} is above the {max_flip_rate:.0%} maximum")
+    return found

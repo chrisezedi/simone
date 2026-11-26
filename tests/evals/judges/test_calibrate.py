@@ -16,6 +16,7 @@ from simone.evals.judges.calibrate import (
     mark,
     threshold_check,
     totals,
+    trust_problems,
 )
 from simone.evals.judges.factual_accuracy import JudgeAnswer, JudgeSource
 from simone.llm.errors import StepName
@@ -171,3 +172,23 @@ def test_consistency_needs_at_least_two_runs() -> None:
 )
 def test_threshold_check(value: float | None, kwargs: dict[str, float], expected: str) -> None:
     assert threshold_check(value, **kwargs) == expected
+
+
+def problems(agreement_rate: float | None, flip_rate: float | None) -> list[str]:
+    return trust_problems(agreement_rate, flip_rate, min_agreement=0.95, max_flip_rate=0.05)
+
+
+def test_a_judge_within_both_thresholds_has_no_problems() -> None:
+    assert problems(0.97, 0.0) == []
+    assert problems(0.97, None) == []  # a single run: flips not measured, not held against it
+
+
+def test_each_missed_threshold_is_named() -> None:
+    assert problems(0.93, 0.08) == [
+        "agreement 93% is below the 95% minimum",
+        "flip rate 8% is above the 5% maximum",
+    ]
+
+
+def test_no_compared_facts_is_not_trusted() -> None:
+    assert problems(None, None) == ["agreement could not be measured"]
