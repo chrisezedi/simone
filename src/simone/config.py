@@ -47,7 +47,20 @@ PINS = Pins(
     exa={"type": "auto", "num_results": 5, "max_characters": 20000},
 )
 
-# Checks that each merged quote backs its claim (TypeSafe's Jev, via OpenRouter's Decisions API).
+# The M3 eval's judge (feature 7): an Anthropic model (owner), a different family from the
+# writer (OpenAI) and the reviewer (Gemini). Sonnet vs Opus is settled by agreement with the
+# owner's grades. Its Exa search is smaller than Simone's: 5 results of up to 4,000 characters.
+JUDGE_PINS = Pins(
+    steps={
+        "judge_true": StepPin(
+            model="anthropic/claude-sonnet-5.5", provider="anthropic", reasoning_effort="medium"
+        ),
+    },
+    exa={"type": "auto", "num_results": 5, "max_characters": 4000},
+)
+
+# Jev (TypeSafe, via OpenRouter's Decisions API): used by the M2 eval to judge whether a passage
+# backs a fact.
 # A constant rather than a Pins field, so the stored briefs.pins shape does not change.
 JEV_MODEL = "typesafe/jev-1.14"
 

@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-StepName = Literal["plan", "extract", "cross_check", "synthesize", "reflect"]
+StepName = Literal["plan", "extract", "cross_check", "synthesize", "reflect", "judge_true"]
 
 ErrorKind = Literal[
     "http",
