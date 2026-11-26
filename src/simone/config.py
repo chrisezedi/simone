@@ -64,6 +64,12 @@ JUDGE_PINS = Pins(
 # A constant rather than a Pins field, so the stored briefs.pins shape does not change.
 JEV_MODEL = "typesafe/jev-1.14"
 
+# Reliability thresholds for every judge (owner, 2026-11-26; simone.md Phase 4): a judge is trusted
+# only while it agrees with the owner's grades at least this often and, over repeated runs, changes
+# its verdict on at most this share of facts.
+JUDGE_MIN_AGREEMENT = 0.95
+JUDGE_MAX_FLIP_RATE = 0.05
+
 
 class ConfigError(Exception):
     """Raised at startup for a missing or invalid variable. Names the variable, never its value."""

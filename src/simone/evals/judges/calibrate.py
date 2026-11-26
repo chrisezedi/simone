@@ -221,3 +221,18 @@ def consistency(runs: Sequence[Mapping[str, Grade]]) -> Consistency:
         flipped=tuple(i for i in in_all if len({run[i] for run in runs}) > 1),
         missing=tuple(i for i in every if i not in in_all),
     )
+
+
+def threshold_check(
+    value: float | None, *, at_least: float | None = None, at_most: float | None = None
+) -> str:
+    """Say whether a reliability metric meets its threshold, in words for the run printout."""
+    if value is None:
+        return "not measured"
+    if at_least is not None:
+        ok = value >= at_least
+        return f"{'meets' if ok else 'BELOW'} the {at_least:.0%} minimum"
+    if at_most is not None:
+        ok = value <= at_most
+        return f"{'within' if ok else 'ABOVE'} the {at_most:.0%} maximum"
+    raise ValueError("give at_least or at_most")

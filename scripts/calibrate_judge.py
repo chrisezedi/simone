@@ -30,7 +30,14 @@ from langfuse.api import DatasetItem, NotFoundError
 from langfuse.experiment import ExperimentItemResult, TaskFunction
 
 from scripts.load_topics import langfuse_from_env
-from simone.config import JEV_MODEL, JUDGE_PINS, ConfigError, load_settings_from_env
+from simone.config import (
+    JEV_MODEL,
+    JUDGE_MAX_FLIP_RATE,
+    JUDGE_MIN_AGREEMENT,
+    JUDGE_PINS,
+    ConfigError,
+    load_settings_from_env,
+)
 from simone.costs import metered
 from simone.evals.judges.calibrate import (
     Grade,
@@ -42,6 +49,7 @@ from simone.evals.judges.calibrate import (
     mark,
     parse,
     run_metadata,
+    threshold_check,
     totals,
 )
 from simone.evals.judges.calibration import FOLDERS, Judge, dataset_name
@@ -213,6 +221,7 @@ def run_one(
         + f"; false passes {t.false_pass}; false fails {t.false_fail}; "
         f"judge unsure {t.judge_unsure}; your unsure {t.human_unsure}"
     )
+    print(f"agreement {threshold_check(rate, at_least=JUDGE_MIN_AGREEMENT)}")
     if errored:
         print(f"errored (no verdict): {errored} facts; see the run in Langfuse")
     cost = meter.summary()
@@ -249,6 +258,7 @@ def report_consistency(outcomes: Sequence[RunOutcome]) -> None:
     flip = c.flip_rate
     summary = f"{len(c.flipped)} of {c.compared} facts changed verdict across {names}"
     print("\nflip rate: " + (f"{flip:.0%}" if flip is not None else "n/a") + f" ({summary})")
+    print(f"flip rate {threshold_check(flip, at_most=JUDGE_MAX_FLIP_RATE)}")
     if c.missing:
         print(f"left out (errored in some run): {len(c.missing)} facts")
     if flip is None:

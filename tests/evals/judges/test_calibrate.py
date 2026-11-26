@@ -14,6 +14,7 @@ from simone.evals.judges.calibrate import (
     factual_accuracy_task,
     grounded_task,
     mark,
+    threshold_check,
     totals,
 )
 from simone.evals.judges.factual_accuracy import JudgeAnswer, JudgeSource
@@ -156,3 +157,17 @@ def test_consistency_of_identical_runs_is_no_flips() -> None:
 def test_consistency_needs_at_least_two_runs() -> None:
     with pytest.raises(ValueError, match="two runs"):
         consistency([{"a": "pass"}])
+
+
+@pytest.mark.parametrize(
+    ("value", "kwargs", "expected"),
+    [
+        (0.97, {"at_least": 0.95}, "meets the 95% minimum"),
+        (0.94, {"at_least": 0.95}, "BELOW the 95% minimum"),
+        (0.0, {"at_most": 0.05}, "within the 5% maximum"),
+        (0.06, {"at_most": 0.05}, "ABOVE the 5% maximum"),
+        (None, {"at_least": 0.95}, "not measured"),
+    ],
+)
+def test_threshold_check(value: float | None, kwargs: dict[str, float], expected: str) -> None:
+    assert threshold_check(value, **kwargs) == expected
