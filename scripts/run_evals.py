@@ -31,13 +31,14 @@ from simone.db.briefs_repo import get_source_pages_for_trace
 from simone.db.connection import SessionFactory, make_engine, session_factory
 from simone.evals.grounding import GroundingResult, ground_claim
 from simone.evals.langfuse_read import (
+    ROOT_STEP,
     brief_of,
     fact_steps,
     root_step,
     scores,
     trace_steps,
 )
-from simone.evals.page_text import page_texts
+from simone.evals.page_text import EXTRACT_STEP, page_texts
 from simone.evals.scores import GradeScore, categorical, ensure_configs, write_scores
 from simone.evals.truth import JUDGE_TRUE_PROMPT, TruthResult, judge_fact
 from simone.llm.client import LLMClient
@@ -223,7 +224,7 @@ def evaluate_trace(
     *,
     dry_run: bool,
 ) -> None:
-    steps = trace_steps(lf, trace_id)
+    steps = trace_steps(lf, trace_id, with_io=(ROOT_STEP, EXTRACT_STEP))
     root = root_step(steps)
     brief = brief_of(root)
     step_ids = fact_steps(steps, root)

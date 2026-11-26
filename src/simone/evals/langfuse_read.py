@@ -49,18 +49,29 @@ class _Cursor(_Loose):
     cursor: str | None = None
 
 
-def trace_steps(lf: Langfuse, trace_id: str) -> list[Step]:
-    """Every step (observation) in one trace, with its output."""
+def _steps(lf: Langfuse, trace_id: str, *, fields: str, name: str | None = None) -> list[Step]:
     steps: list[Step] = []
     cursor: str | None = None
     while True:
         page = lf.api.observations.get_many(
-            trace_id=trace_id, limit=PAGE_SIZE, cursor=cursor, fields="core,basic,io"
+            trace_id=trace_id, name=name, limit=PAGE_SIZE, cursor=cursor, fields=fields
         )
         steps += [Step.model_validate_json(o.json()) for o in page.data]
         cursor = _Cursor.model_validate_json(page.meta.json()).cursor
         if not cursor or not page.data:
             return steps
+
+
+def trace_steps(
+    lf: Langfuse, trace_id: str, *, with_io: tuple[str, ...] = (ROOT_STEP,)
+) -> list[Step]:
+    """Every step (observation) in one trace. Input and output are fetched only for the steps
+    named in ``with_io`` (by default the brief step): fetching them for every step at once
+    carries every page Simone read and times out."""
+    full = {
+        s.id: s for name in with_io for s in _steps(lf, trace_id, fields="core,basic,io", name=name)
+    }
+    return [full.get(s.id, s) for s in _steps(lf, trace_id, fields="core,basic")]
 
 
 def scores(
