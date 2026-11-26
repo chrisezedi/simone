@@ -202,7 +202,7 @@ def run_one(
     for item_result, m in zip(result.item_results, marks, strict=True):
         if m.agreement in ("false_pass", "false_fail"):
             given = parse(JudgeOutput, item_result.output)
-            fact = item_result.item.input if isinstance(item_result.item, DatasetItem) else None
+            fact = _fact_text(item_result.item)
             print(f"\n{m.agreement}: judge {m.verdict}, you {m.expected}\n  fact: {fact}")
             print(f"  judge: {given.comment.splitlines()[0]}")
     errored = len(items) - len(result.item_results)
