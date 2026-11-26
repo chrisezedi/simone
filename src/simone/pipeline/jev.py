@@ -2,7 +2,7 @@
 
 One request per claim: the claim and every passage go in the state as named fields, and one
 Noul question per passage asks whether that passage supports the claim. Code decides what to do
-with the answers (see ``merged_quotes``).
+with the answers (the M2 eval, ``simone.evals.grounding``).
 
 Retry: one retry, after 1 s, on 408/429/5xx, a timeout or a connection error. Anything else, or
 a second failure, raises ``JevError``. Response bodies and the key are never logged or kept.
@@ -16,6 +16,7 @@ import httpx2
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from simone.config import JEV_MODEL
+from simone.costs import add_cost
 
 DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 TIMEOUT_SECONDS = 30.0
@@ -82,10 +83,17 @@ class _Answer(BaseModel):
     noul: float = Field(ge=0.0, le=1.0)
 
 
+class _Usage(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    cost: float | None = None
+
+
 class _Response(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     answers: dict[str, _Answer]
+    usage: _Usage | None = None
 
 
 def _passage_key(n: int) -> str:
@@ -133,6 +141,7 @@ class JevClient:
             parsed = _Response.model_validate_json(content)
         except ValidationError:
             raise JevError("malformed response") from None
+        add_cost("jev", parsed.usage.cost if parsed.usage else None)
         nouls: list[float] = []
         for n in range(1, len(passages) + 1):
             answer = parsed.answers.get(_question_key(n))

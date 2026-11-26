@@ -17,7 +17,7 @@ from simone.pipeline.prompt_store import (
     EXTRACT_PROMPT,
     LangfusePromptSource,
 )
-from simone.pipeline.quotes import verify_all
+from simone.pipeline.quotes import widen_all
 from simone.pipeline.search_stage import run_search
 from simone.pipeline.synthesize import synthesize
 from simone.search.exa_search import ExaSearch
@@ -34,10 +34,10 @@ def test_synthesize_on_a_real_topic() -> None:
     found = run_search(planned.queries, ExaSearch(settings.exa_api_key, PINS))
     prompts = LangfusePromptSource(client.langfuse)
     extracted = extract_all(found.sources, TOPIC, client, prompt=prompts.get(EXTRACT_PROMPT))
-    verified = verify_all(extracted.claims, found.sources)
-    print(f"verified {len(verified.claims)} of {len(extracted.claims)}")
+    widened = widen_all(extracted.claims, found.sources)
+    print(f"widened {len(widened.widened)} of {len(widened.claims)} quotes")
     cross = cross_check(
-        verified.claims, found.sources, TOPIC, client, prompt=prompts.get(CROSS_CHECK_PROMPT)
+        widened.claims, found.sources, TOPIC, client, prompt=prompts.get(CROSS_CHECK_PROMPT)
     )
     brief = synthesize(TOPIC, planned.topic_type, now, cross, found.sources, client)
     client.flush()

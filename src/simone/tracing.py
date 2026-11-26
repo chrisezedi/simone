@@ -20,6 +20,7 @@ from langfuse import (
     LangfuseChain,
     LangfuseGuardrail,
     LangfuseRetriever,
+    LangfuseSpan,
     propagate_attributes,
 )
 
@@ -32,7 +33,7 @@ EXCERPT_CHARS = 500
 _NO_TRACE = "0" * 32  # what a disabled Langfuse client reports as its trace id
 
 type JsonValue = str | int | float | bool | Sequence[JsonValue] | Mapping[str, JsonValue] | None
-StageKind = Literal["chain", "retriever", "guardrail"]
+StageKind = Literal["chain", "retriever", "guardrail", "span"]
 ScoreType = Literal["BOOLEAN", "NUMERIC"]
 
 
@@ -232,7 +233,7 @@ class GuardedTracer:
 
 # --- Langfuse ------------------------------------------------------------------------------
 
-type _Observation = LangfuseChain | LangfuseRetriever | LangfuseGuardrail
+type _Observation = LangfuseChain | LangfuseRetriever | LangfuseGuardrail | LangfuseSpan
 
 
 class _LangfuseSpan:
@@ -306,6 +307,10 @@ def _open(
     if kind == "guardrail":
         return langfuse.start_as_current_observation(
             name=name, as_type="guardrail", input=input, metadata=metadata
+        )
+    if kind == "span":
+        return langfuse.start_as_current_observation(
+            name=name, as_type="span", input=input, metadata=metadata
         )
     return langfuse.start_as_current_observation(
         name=name, as_type="chain", input=input, metadata=metadata

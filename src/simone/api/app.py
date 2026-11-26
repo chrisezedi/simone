@@ -42,7 +42,6 @@ from simone.db.briefs_repo import (
 )
 from simone.db.connection import SessionFactory, make_engine, session_factory
 from simone.llm.client import LLMClient
-from simone.pipeline.jev import JevClient
 from simone.pipeline.prompt_store import LangfusePromptSource
 from simone.pipeline.run import PipelineDeps, PipelineRunner, make_runner
 from simone.search.exa_search import ExaSearch
@@ -241,7 +240,7 @@ class BuiltRunner:
 
 
 def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltRunner:
-    """The real pipeline: LLMClient, a LangfuseTracer on its client, ExaSearch, Jev.
+    """The real pipeline: LLMClient, a LangfuseTracer on its client, ExaSearch.
 
     No network calls."""
     llm = LLMClient(settings, PINS, tracing_enabled=True)
@@ -253,7 +252,6 @@ def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltR
         clock=lambda: datetime.now(UTC),
         pins=PINS,
         prompts=LangfusePromptSource(llm.langfuse),  # fetched per run; no local fallback
-        passage_support=JevClient(settings.openrouter_api_key),
         tracer=LangfuseTracer(llm.langfuse),  # the client LLMClient configured, not a second one
     )
     return BuiltRunner(run=make_runner(deps), flush=llm.flush, langfuse=llm.langfuse)

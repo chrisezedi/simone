@@ -86,7 +86,6 @@ class World:
             brief if brief is not None else self.brief,
             merged=self.merged,
             origin_of=self.origin_of,
-            sources=self.sources,
         )
 
 
@@ -111,8 +110,6 @@ def test_valid_brief_passes() -> None:
     result = World().validate()
     assert result.m1_passed is True
     assert result.problems == []
-    assert [v.claim_id for v in result.m3] == [f"C{n}" for n in range(1, 9)]
-    assert all(v.passed and v.reason is None for v in result.m3)
 
 
 class TestUniqueIds:
@@ -210,27 +207,15 @@ class TestQuotesMatchSourceIds:
         assert "C1 quotes source S2 but cites S1" in result.problems
 
 
-class TestQuotesReverified:
-    def test_quote_missing_from_original_page_fails_m1_and_m3(self) -> None:
+class TestQuotesAreNotReverified:
+    """Owner, 2026-11-26: whether a quote is on its page is the M2 eval's job, not Simone's."""
+
+    def test_quote_missing_from_its_page_does_not_fail_m1(self) -> None:
         world = World()
         world.sources[1] = source_doc("S2", [])  # S2's page no longer holds its quotes
         result = world.validate()
-        assert result.m1_passed is False
-        failed = {v.claim_id: v.reason for v in result.m3 if not v.passed}
-        assert failed == {f"C{n}": "not_found" for n in (2, 4, 6, 8)}
-        assert result.problems == [
-            f"C{n} quote from S2 failed verification: not_found" for n in (2, 4, 6, 8)
-        ]
-        assert all(v.passed for v in result.m3 if v.claim_id in {"C1", "C3", "C5", "C7"})
-
-    def test_quote_too_short_fails(self) -> None:
-        world = World()
-        short = "alpha1 beta1 gamma1"
-        quotes = [Quote(source_id="S1", text=short)]
-        world.merged[0] = replace(world.merged[0], quotes=quotes)
-        result = world.validate(replace_claim(world.brief, "C1", quotes=quotes))
-        assert result.m1_passed is False
-        assert [(v.claim_id, v.reason) for v in result.m3 if not v.passed] == [("C1", "too_short")]
+        assert result.m1_passed is True
+        assert result.problems == []
 
 
 class TestClaimMatchesVerifiedCandidate:
@@ -316,7 +301,6 @@ class TestSupport:
         world = World()
         result = world.validate(corroborate(world))
         assert result.m1_passed is True
-        assert all(v.passed for v in result.m3)
 
     def test_two_sources_from_one_origin_cannot_be_corroborated(self) -> None:
         world = World()
@@ -351,20 +335,6 @@ class TestSupport:
 
 
 class TestOneQuotePerSource:
-    def test_quote_of_a_corroborated_claim_is_checked_against_its_own_source(self) -> None:
-        world = World()
-        brief = corroborate(world)
-        # C3's sentence is only on S1's page, so a quote of it "from S2" must fail.
-        wrong = [
-            Quote(source_id="S1", text=quote_text(1)),
-            Quote(source_id="S2", text=quote_text(3)),
-        ]
-        world.merged[0] = replace(world.merged[0], quotes=wrong)
-        result = world.validate(replace_claim(brief, "C1", quotes=wrong))
-        assert result.m1_passed is False
-        assert [(v.claim_id, v.reason) for v in result.m3 if not v.passed] == [("C1", "not_found")]
-        assert result.problems == ["C1 quote from S2 failed verification: not_found"]
-
     def test_missing_quote_for_a_source(self) -> None:
         world = World()
         brief = corroborate(world)

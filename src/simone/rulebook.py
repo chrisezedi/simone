@@ -1,8 +1,9 @@
 """The rulebook: its version, the criteria the code checks and the reviewer-facing criteria text.
 
 Version 2 adds only the reviewer criteria text (M2 judge side, M3, M4, M5) that the reflector is
-given. Judges come later, in the eval track, so verdicts are still only written for the code
-checks (M1, M2).
+given. Simone writes verdicts only for M1 (format). Quote grounding (M2) and truth (M3) are
+independent evals run outside Simone (feature 7, owner 2026-11-26); old briefs may still carry
+M2 code verdicts.
 """
 
 from dataclasses import dataclass

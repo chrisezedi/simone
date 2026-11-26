@@ -1,4 +1,6 @@
-"""Stage 4, Verify quotes: pure code. A quote must appear in its source after normalisation."""
+"""Quote text helpers: normalising, finding a quote in its source, and widening it to whole
+sentences. Simone only widens; whether a quote is really on its page is the M2 eval's job
+(owner, 2026-11-26), and the eval reuses these helpers."""
 
 import re
 import unicodedata
@@ -158,46 +160,28 @@ def widen_quote(quote: str, source_text: str, *, cap: int = MAX_WIDENED_CHARS) -
 
 
 @dataclass(frozen=True)
-class DroppedClaim:
-    id: str
-    source_id: str
-    reason: QuoteReason
-    quote: str
-
-
-@dataclass(frozen=True)
-class QuoteStageResult:
+class WidenResult:
     claims: list[IdentifiedCandidate]
-    dropped: list[DroppedClaim]
-    # dropped / extracted per source; None when the source yielded no claims.
-    drop_rates: dict[str, float | None]
-    # Ids of kept claims whose quote was widened to its whole sentence(s).
+    # Ids of claims whose quote was widened to its whole sentence(s).
     widened: list[str] = field(default_factory=list)
 
 
-def verify_all(claims: list[IdentifiedCandidate], sources: list[SourceDoc]) -> QuoteStageResult:
+def widen_all(claims: list[IdentifiedCandidate], sources: list[SourceDoc]) -> WidenResult:
+    """Widen each claim's quote to its whole sentence(s) where it is found on its source.
+
+    Never drops a claim: a quote that is not found (or too short to match) is kept as written,
+    for the M2 eval to report.
+    """
     normalised = {source.id: normalise(source.text) for source in sources}  # once per source
     blocks = {source.id: sentence_blocks(source.text) for source in sources}
     kept: list[IdentifiedCandidate] = []
-    dropped: list[DroppedClaim] = []
     widened: list[str] = []
     for claim in claims:
         source_text = normalised.get(claim.source_id)
-        if source_text is None:
-            dropped.append(DroppedClaim(claim.id, claim.source_id, "not_found", claim.quote))
-            continue
-        check = _check(normalise(claim.quote), source_text)
-        if check.ok:
+        if source_text is not None and _check(normalise(claim.quote), source_text).ok:
             quote = _widen(claim.quote, blocks[claim.source_id], source_text)
             if quote != claim.quote:
                 widened.append(claim.id)
                 claim = replace(claim, quote=quote)
-            kept.append(claim)
-        else:
-            dropped.append(DroppedClaim(claim.id, claim.source_id, check.reason, claim.quote))
-    rates: dict[str, float | None] = {}
-    for source in sources:
-        extracted = sum(1 for c in claims if c.source_id == source.id)
-        lost = sum(1 for d in dropped if d.source_id == source.id)
-        rates[source.id] = lost / extracted if extracted else None
-    return QuoteStageResult(kept, dropped, rates, widened)
+        kept.append(claim)
+    return WidenResult(kept, widened)

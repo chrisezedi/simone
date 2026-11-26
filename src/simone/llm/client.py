@@ -35,6 +35,7 @@ from openai.types.shared_params.response_format_json_schema import JSONSchema
 from pydantic import BaseModel, ValidationError
 
 from simone.config import Settings
+from simone.costs import add_cost
 from simone.db.briefs_repo import Pins, StepPin
 from simone.llm.errors import ErrorKind, LLMCallError, StepName
 
@@ -264,6 +265,7 @@ class LLMClient:
         while True:
             outcome = self._attempt(step, pin, system, user, schema)
             if isinstance(outcome, _Success):
+                add_cost("llm", outcome.usage.cost_usd)  # paid even if the reply fails its schema
                 try:
                     value = schema.model_validate_json(outcome.content)
                 except ValidationError as exc:

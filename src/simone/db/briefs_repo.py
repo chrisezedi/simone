@@ -19,7 +19,7 @@ import sqlalchemy as sa
 from pydantic import BaseModel, Field
 from sqlmodel import Session, col, insert, select, update
 
-from simone.db.models import BriefEventRow, BriefRow, VerdictRecordRow
+from simone.db.models import BriefEventRow, BriefRow, SourcePageRow, VerdictRecordRow
 from simone.pipeline.schemas import SCHEMA_VERSION, Brief
 
 TopicType = Literal["evergreen", "current"]
@@ -308,6 +308,41 @@ def get_brief(session: Session, brief_id: str) -> BriefRecord | None:
     ).all()
     record.verdicts = [VerdictRow.model_validate(v, from_attributes=True) for v in verdict_rows]
     return record
+
+
+@dataclass(frozen=True)
+class SourcePage:
+    """One source's page text, as Simone read it."""
+
+    source_id: str
+    url: str
+    text: str
+
+
+def save_source_pages(session: Session, brief_id: str, pages: list[SourcePage]) -> None:
+    """Save the page text of each source of a run, replacing any saved earlier for it."""
+    with _unit_of_work(session):
+        session.execute(sa.delete(SourcePageRow).where(col(SourcePageRow.brief_id) == brief_id))
+        if pages:
+            session.execute(
+                insert(SourcePageRow).values(
+                    [
+                        {
+                            "brief_id": brief_id,
+                            "source_id": p.source_id,
+                            "url": p.url,
+                            "text": p.text,
+                        }
+                        for p in pages
+                    ]
+                )
+            )
+
+
+def get_source_pages(session: Session, brief_id: str) -> dict[str, SourcePage]:
+    """The saved page text of a run, by source id (empty when none was saved)."""
+    rows = session.exec(select(SourcePageRow).where(col(SourcePageRow.brief_id) == brief_id)).all()
+    return {r.source_id: SourcePage(r.source_id, r.url, r.text) for r in rows}
 
 
 def list_briefs(

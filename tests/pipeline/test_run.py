@@ -24,19 +24,17 @@ from simone.db.briefs_repo import (
     create_running_brief,
     finish_brief,
     get_brief,
+    get_source_pages,
 )
 from simone.db.connection import SessionFactory, session_factory
 from simone.llm.errors import ErrorKind, LLMCallError, StepName
-from simone.pipeline.cross_check import CrossCheckOutput, MergedClaim
+from simone.pipeline.cross_check import CrossCheckOutput
 from simone.pipeline.extract import ExtractOutput
-from simone.pipeline.jev import JevError
 from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
 from simone.pipeline.reflect import ReflectOutput
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
 from simone.pipeline.schemas import Brief
-from simone.pipeline.search_stage import SourceDoc
 from simone.pipeline.synthesize import SynthOutput
-from simone.pipeline.validate import ClaimQuoteVerdict, ValidationResult
 from simone.rulebook import RULEBOOK_VERSION, check_name
 from simone.search.exa_search import SearchError, SearchHit, SearchResponse
 from simone.tracing import JsonValue, RunSpan, Score, Tracer, excerpt
@@ -236,28 +234,12 @@ def load(factory: SessionFactory, brief_id: str) -> BriefRecord:
     return record
 
 
-@dataclass
-class FakeJev:
-    """Stands in for Jev: every passage gets ``noul`` unless ``error`` is set."""
-
-    noul: float = 0.95
-    error: JevError | None = None
-    calls: list[tuple[str, list[str]]] = field(default_factory=list)
-
-    def support(self, claim: str, passages: list[str]) -> list[float]:
-        self.calls.append((claim, passages))
-        if self.error is not None:
-            raise self.error
-        return [self.noul] * len(passages)
-
-
 def deps_for(
     factory: SessionFactory,
     llm: FakeLLM,
     search: FakeSearch,
     tracer: Tracer | None = None,
     prompts: FakePrompts | None = None,
-    jev: FakeJev | None = None,
 ) -> PipelineDeps:
     deps = PipelineDeps(
         llm=llm,
@@ -266,7 +248,6 @@ def deps_for(
         clock=lambda: NOW,
         pins=PINS,
         prompts=FakePrompts() if prompts is None else prompts,
-        passage_support=FakeJev() if jev is None else jev,
     )
     return deps if tracer is None else replace(deps, tracer=tracer)
 
@@ -423,7 +404,7 @@ def test_insufficient_save_is_retried_once(
     )
     run_pipeline(brief_id, TOPIC, deps)
     record = load(factory, brief_id)
-    assert (record.status, record.error_detail) == ("insufficient", "7 verified claims (needs 8)")
+    assert (record.status, record.error_detail) == ("insufficient", "7 claims extracted (needs 8)")
 
 
 def test_run_never_raises_when_every_save_fails(
@@ -638,29 +619,37 @@ def test_insufficient_detail_lists_why_sources_were_dropped(factory: SessionFact
     record = load(factory, brief_id)
     assert (record.status, record.error_detail) == (
         "insufficient",
-        "5 verified claims (needs 8); 3 sources failed: openrouter:extract: http (503)",
+        "5 claims extracted (needs 8); 3 sources failed: openrouter:extract: http (503)",
     )
 
 
-def test_fewer_than_eight_verified_claims_is_insufficient(factory: SessionFactory) -> None:
+def test_fewer_than_eight_extracted_claims_is_insufficient(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     llm = FakeLLM(claims_per_source=7)
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, FakeSearch([hit("https://a.com/1", 1)])))
     record = load(factory, brief_id)
-    assert (record.status, record.error_detail) == ("insufficient", "7 verified claims (needs 8)")
+    assert (record.status, record.error_detail) == ("insufficient", "7 claims extracted (needs 8)")
 
 
-def test_unverifiable_quotes_are_dropped_and_logged(
-    factory: SessionFactory, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_quotes_not_on_their_page_are_kept_for_the_m2_eval(factory: SessionFactory) -> None:
+    """Owner, 2026-11-26: Simone no longer drops claims whose quote isn't on the page."""
     brief_id = new_brief(factory)
     search = FakeSearch([hit("https://a.com/1", 1, text="A page that never says the quote.")])
-    with caplog.at_level(logging.INFO):
-        run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
+    run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
     record = load(factory, brief_id)
-    assert (record.status, record.error_detail) == ("insufficient", "0 verified claims (needs 8)")
-    assert "C1" in caplog.text
-    assert "not_found" in caplog.text
+    assert (record.status, record.passed) == ("complete", True)
+    assert record.brief is not None
+    assert len(record.brief.claims) == 8
+
+
+def test_page_text_of_every_source_is_saved(factory: SessionFactory) -> None:
+    brief_id = new_brief(factory)
+    run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), two_sources()))
+    with factory() as db:
+        pages = get_source_pages(db, brief_id)
+    assert sorted(pages) == ["S1", "S2"]
+    assert QUOTE in pages["S1"].text
+    assert pages["S1"].url == "https://a.com/1"
 
 
 # --- cross-check ---------------------------------------------------------------------------
@@ -772,24 +761,14 @@ def run_one(factory: SessionFactory, llm: FakeLLM) -> tuple[str, BriefRecord]:
     return brief_id, load(factory, brief_id)
 
 
-def test_verdict_rows_are_one_m1_and_one_m3_per_claim(factory: SessionFactory) -> None:
+def test_the_only_verdict_row_is_m1(factory: SessionFactory) -> None:
     _, record = run_one(factory, FakeLLM())
-    expected = [
+    assert record.verdicts == [
         VerdictRow(
             criterion="M1", source="code", claim_id=None, verdict="pass",
             reason=None, rulebook_version=RULEBOOK_VERSION,
-        ),
-        *[
-            VerdictRow(
-                criterion="M2", source="code", claim_id=f"C{n}", verdict="pass",
-                reason=None, rulebook_version=RULEBOOK_VERSION,
-            )
-            for n in range(1, 9)
-        ],
+        )
     ]  # fmt: skip
-    assert sorted(record.verdicts, key=lambda v: (v.criterion, v.claim_id or "")) == sorted(
-        expected, key=lambda v: (v.criterion, v.claim_id or "")
-    )
 
 
 def test_m1_failure_still_saves_the_brief_with_passed_false(factory: SessionFactory) -> None:
@@ -800,31 +779,6 @@ def test_m1_failure_still_saves_the_brief_with_passed_false(factory: SessionFact
     [m1] = [v for v in record.verdicts if v.criterion == "M1"]
     assert (m1.verdict, m1.claim_id) == ("fail", None)
     assert m1.reason == "summary cites C99, which does not exist"
-    assert all(v.verdict == "pass" for v in record.verdicts if v.criterion == "M2")
-
-
-def test_m3_failure_makes_passed_false(
-    factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def fake_validate(
-        brief: Brief,
-        *,
-        merged: list[MergedClaim],
-        origin_of: dict[str, str],
-        sources: list[SourceDoc],
-    ) -> ValidationResult:
-        del merged, origin_of, sources
-        m3 = [
-            ClaimQuoteVerdict(c.id, c.id != "C2", None if c.id != "C2" else "not_found")
-            for c in brief.claims
-        ]
-        return ValidationResult(m1_passed=True, problems=[], m3=m3)
-
-    monkeypatch.setattr("simone.pipeline.run.validate_brief", fake_validate)
-    _, record = run_one(factory, FakeLLM())
-    assert (record.status, record.passed) == ("complete", False)
-    failed = [v for v in record.verdicts if v.verdict == "fail"]
-    assert [(v.criterion, v.claim_id, v.reason) for v in failed] == [("M2", "C2", "not_found")]
 
 
 def test_stops_quietly_when_brief_stops_running_during_synthesize(
@@ -866,12 +820,19 @@ def traced_run(
     search: FakeSearch,
     tracer: RecordingTracer,
     origin: Origin = "api",
-    jev: FakeJev | None = None,
 ) -> str:
     with factory() as db:
         brief_id = create_running_brief(db, topic=TOPIC, origin=origin, forced=False)
-    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, tracer, jev=jev))
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, tracer))
     return brief_id
+
+
+def run_metadata(tracer: RecordingTracer) -> dict[str, JsonValue]:
+    """The root's reflection metadata, without the run's duration and cost."""
+    assert tracer.root is not None
+    return {
+        k: v for k, v in tracer.root.metadata.items() if k not in {"duration_seconds", "cost_usd"}
+    }
 
 
 def two_sources(text: str = BODY) -> FakeSearch:
@@ -904,12 +865,12 @@ class TestRunTrace:
             ("search-sources", "retriever"),
             ("extract-claims", "chain"),
             ("extract-claims", "chain"),
-            ("verify-quotes", "guardrail"),
+            ("widen-quotes", "chain"),
             ("cross-check-claims", "chain"),
-            ("check-merged-quotes", "guardrail"),
             ("synthesize-brief", "chain"),
             ("reflect-draft", "chain"),
             ("validate-brief", "guardrail"),
+            *[(f"fact C{n}", "span") for n in range(1, 9)],
         ]
         assert all(node.closed and node.error is None for node in root.walk())
         assert tracer.run_args == {"origin": "api", "brief_id": brief_id}
@@ -961,9 +922,9 @@ class TestRunTrace:
         root = tracer.root
         assert root is not None
         all_ids = [f"C{n}" for n in range(1, 17)]
-        verify = root.child("verify-quotes")
-        assert verify.input == {"claim_ids": all_ids, "source_ids": ["S1", "S2"]}
-        assert verify.output == {"verified": 16, "dropped": [], "widened": 0}
+        widen = root.child("widen-quotes")
+        assert widen.input == {"claim_ids": all_ids, "source_ids": ["S1", "S2"]}
+        assert widen.output == {"claims": 16, "widened": []}
         synth = root.child("synthesize-brief")
         assert synth.input == {
             "topic": TOPIC, "topic_type": "evergreen", "merged_claim_ids": all_ids,
@@ -971,7 +932,7 @@ class TestRunTrace:
         assert synth.output == {"claims": 8, "key_points": 5, "sources": 1}
         validate = root.child("validate-brief")
         assert validate.input == {"claim_ids": [f"C{n}" for n in range(1, 9)]}
-        assert validate.output == {"m1_passed": True, "problems": [], "m3_failed": []}
+        assert validate.output == {"m1_passed": True, "problems": []}
 
     def test_cross_check_reports_its_counts(self, factory: SessionFactory) -> None:
         tracer = RecordingTracer()
@@ -1016,21 +977,28 @@ class TestRunTrace:
         assert root.child("cross-check-claims").error == "LLMCallError"
         assert root.error == "openrouter:cross_check: schema (no status)"
 
-    def test_dropped_claims_are_reported_with_reasons(self, factory: SessionFactory) -> None:
+    def test_each_fact_gets_a_step_with_its_quotes(self, factory: SessionFactory) -> None:
         tracer = RecordingTracer()
-        search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2, "No quote.")])
-        traced_run(factory, FakeLLM(claims_per_source=8), search, tracer)
+        traced_run(factory, FakeLLM(), two_sources(), tracer)
         root = tracer.root
         assert root is not None
-        verify = root.child("verify-quotes")
-        assert isinstance(verify.output, dict)
-        assert verify.output["verified"] == 8
-        dropped = verify.output["dropped"]
-        assert isinstance(dropped, list)
-        assert len(dropped) == 8
-        assert dropped[0] == {
-            "id": "C9", "source_id": "S2", "reason": "not_found", "quote": QUOTE,
-        }  # fmt: skip
+        fact = root.child("fact C1")
+        assert fact.input == {"topic": TOPIC, "claim_id": "C1"}
+        assert isinstance(fact.output, dict)
+        assert fact.output["fact"] == "A fact."
+        assert fact.output["quotes"] == [
+            {"source": "S1: a.com, T https://a.com/1", "url": "https://a.com/1", "quote": QUOTE}
+        ]
+
+    def test_run_records_its_duration_and_cost(self, factory: SessionFactory) -> None:
+        tracer = RecordingTracer()
+        traced_run(factory, FakeLLM(), two_sources(), tracer)
+        root = tracer.root
+        assert root is not None
+        cost = root.metadata["cost_usd"]
+        assert isinstance(cost, dict)
+        assert set(cost) == {"llm", "exa", "jev", "total"}
+        assert isinstance(root.metadata["duration_seconds"], float)
 
     def test_tags_come_from_the_origin_and_the_planned_topic_type(
         self, factory: SessionFactory
@@ -1154,20 +1122,6 @@ class TestRunScores:
         [(trace_id, scores)] = tracer.sent
         assert trace_id == "c" * 32
         m1 = Score(check_name("M1", "code"), 1.0, "BOOLEAN", None, {}, f"{'c' * 32}-m1")
-        m3 = [
-            Score(
-                check_name("M2", "code"), 1.0, "BOOLEAN", f"C{n}: ok", {"claim_id": f"C{n}"},
-                f"{'c' * 32}-m2-C{n}",
-            )
-            for n in range(1, 9)
-        ]  # fmt: skip
-        drops = [
-            Score(
-                "Quote drop rate", 0.0, "NUMERIC", f"{s}: 0 of 8 claims dropped",
-                {"source_id": s}, f"{'c' * 32}-drop-{s}",
-            )
-            for s in ("S1", "S2")
-        ]  # fmt: skip
         corroborated = Score(
             "Corroborated claims", 0.0, "NUMERIC", "0 of 16 merged claims", {},
             f"{'c' * 32}-corroborated",
@@ -1182,8 +1136,8 @@ class TestRunScores:
             ),
             Score("Reflector problems", 0.0, "NUMERIC", None, {}, f"{'c' * 32}-reflector-problems"),
         ]
-        assert scores == [m1, *m3, *drops, corroborated, contradictions, *reflection]
-        assert [s.name for s in scores][:2] == ["Format check", "Quote check"]
+        assert scores == [m1, corroborated, contradictions, *reflection]
+        assert "Quote check" not in [s.name for s in scores]  # quotes are the M2 eval's job
 
     def test_cross_check_scores_count_corroborated_claims_and_contradictions(
         self, factory: SessionFactory
@@ -1214,8 +1168,6 @@ class TestRunScores:
         assert seen == ["insufficient"]
         [(_, scores)] = tracer.sent
         assert [(s.name, s.value) for s in scores] == [
-            ("Quote drop rate", 0.0),
-            ("Quote drop rate", 0.0),
             ("Corroborated claims", 1.0),
             ("Contradictions", 0.0),
         ]
@@ -1227,28 +1179,6 @@ class TestRunScores:
         [(_, scores)] = tracer.sent
         [m1] = [s for s in scores if s.name == "Format check"]
         assert (m1.value, m1.comment) == (0.0, "summary cites C99, which does not exist")
-
-    def test_partial_drop_rate_is_a_numeric_score(self, factory: SessionFactory) -> None:
-        tracer = RecordingTracer()
-        search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2, "No quote.")])
-        traced_run(factory, FakeLLM(), search, tracer)
-        [(_, scores)] = tracer.sent
-        [s2] = [
-            s for s in scores if s.name == "Quote drop rate" and s.metadata["source_id"] == "S2"
-        ]
-        assert (s2.value, s2.data_type, s2.comment) == (1.0, "NUMERIC", "S2: 8 of 8 claims dropped")
-
-    def test_insufficient_run_still_reports_drop_rates_after_its_commit(
-        self, factory: SessionFactory
-    ) -> None:
-        brief_id = new_brief(factory)
-        seen: list[str] = []
-        tracer = RecordingTracer(on_scores=lambda: seen.append(load(factory, brief_id).status))
-        search = FakeSearch([hit("https://a.com/1", 1, text="A page that never says the quote.")])
-        run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search, tracer))
-        assert seen == ["insufficient"]
-        [(_, scores)] = tracer.sent
-        assert [(s.name, s.value) for s in scores] == [("Quote drop rate", 1.0)]  # none verified
 
     def test_no_scores_without_a_trace_id(self, factory: SessionFactory) -> None:
         tracer = RecordingTracer(trace_id=None)
@@ -1365,7 +1295,7 @@ class TestReflectionLoop:
         brief_id, tracer = run_two_sources(factory, llm)
         assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
         assert tracer.root is not None
-        assert tracer.root.metadata == {"draft_problem_counts": [3, 4, 5], "selected_draft": 2}
+        assert run_metadata(tracer) == {"draft_problem_counts": [3, 4, 5], "selected_draft": 2}
 
     def test_a_rejected_claim_in_every_draft_falls_back_to_the_usual_rules(
         self, factory: SessionFactory
@@ -1386,7 +1316,7 @@ class TestReflectionLoop:
         brief_id, tracer = run_two_sources(factory, llm)
         assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
         assert tracer.root is not None
-        assert tracer.root.metadata == {"draft_problem_counts": [2, None], "selected_draft": 2}
+        assert run_metadata(tracer) == {"draft_problem_counts": [2, None], "selected_draft": 2}
         [(_, scores)] = tracer.sent
         assert "Reflector problems" not in [score.name for score in scores]
         assert "Selected draft" in [score.name for score in scores]
@@ -1463,11 +1393,7 @@ class TestReflectionLoop:
         llm = reflecting([["M2", "M3", "M4", "M5"], []])
         brief_id, _ = run_two_sources(factory, llm)
         record = load(factory, brief_id)
-        assert {(v.criterion, v.source) for v in record.verdicts} == {
-            ("M1", "code"),
-            ("M2", "code"),
-        }
-        assert len(record.verdicts) == 1 + 8
+        assert [(v.criterion, v.source) for v in record.verdicts] == [("M1", "code")]
         assert record.rulebook_version == RULEBOOK_VERSION == 2
         assert all(v.rulebook_version == 2 for v in record.verdicts)
 
@@ -1526,8 +1452,8 @@ class TestReflectionTrace:
     def test_each_round_has_reflect_and_revise_stages(self, factory: SessionFactory) -> None:
         _, tracer = run_two_sources(factory, reflecting([["M4"], []]))
         assert tracer.root is not None
-        names = [(c.name, c.kind) for c in tracer.root.children][7:]
-        assert names == [
+        names = [(c.name, c.kind) for c in tracer.root.children if not c.name.startswith("fact ")]
+        assert names[6:] == [
             ("synthesize-brief", "chain"),
             ("reflect-draft", "chain"),
             ("revise-draft", "chain"),
@@ -1601,13 +1527,13 @@ class TestReflectionTrace:
     ) -> None:
         _, tracer = run_two_sources(factory, reflecting([["M4"] * 3, ["M4"], ["M4"] * 2]))
         assert tracer.root is not None
-        assert tracer.root.metadata == {"draft_problem_counts": [3, 1, 2], "selected_draft": 2}
+        assert run_metadata(tracer) == {"draft_problem_counts": [3, 1, 2], "selected_draft": 2}
 
     def test_a_failed_reflect_has_no_count_in_the_metadata(self, factory: SessionFactory) -> None:
         error = LLMCallError("reflect", "timeout", "slow", None)
         _, tracer = run_two_sources(factory, reflecting([["M4"] * 2], reflect_errors={1: error}))
         assert tracer.root is not None
-        assert tracer.root.metadata == {"draft_problem_counts": [2, None], "selected_draft": 1}
+        assert run_metadata(tracer) == {"draft_problem_counts": [2, None], "selected_draft": 1}
 
     def test_reflection_scores_follow_the_commit(self, factory: SessionFactory) -> None:
         brief_id = new_brief(factory)
@@ -1640,71 +1566,6 @@ def test_widened_quotes_reach_the_saved_brief_and_pass_validation(
     assert {q.text for c in record.brief.claims for q in c.quotes} == {sentence}
     root = tracer.root
     assert root is not None
-    verify = root.child("verify-quotes")
-    assert isinstance(verify.output, dict)
-    assert verify.output["widened"] == 16
-
-
-# --- check merged quotes (Jev) -------------------------------------------------------------
-
-
-def test_merged_quote_jev_rejects_is_removed_before_synthesis(factory: SessionFactory) -> None:
-    tracer = RecordingTracer()
-    jev = FakeJev(noul=0.1)
-    llm = FakeLLM(cross_groups=[["C1", "C9"]])
-    brief_id = traced_run(factory, llm, two_sources(), tracer, jev=jev)
-    assert jev.calls == [("A fact.", [QUOTE])]  # only S2's quote; S1's is the canonical one
-    record = load(factory, brief_id)
-    assert (record.status, record.passed) == ("complete", True)
-    assert record.brief is not None
-    first = record.brief.claims[0]
-    assert (first.id, first.support, first.source_ids) == ("C1", "single_source", ["S1"])
-    assert [q.source_id for q in first.quotes] == ["S1"]
-    assert 'support="corroborated"' not in llm.synth_users[0]
-    root = tracer.root
-    assert root is not None
-    node = root.child("check-merged-quotes")
-    assert node.input == {"claim_ids": ["C1"]}
-    assert node.output == {
-        "claims_checked": 1,
-        "quotes_removed": [{"claim_id": "C1", "source_id": "S2", "noul": 0.1}],
-        "not_sure": 0,
-    }
-    assert node.closed and node.error is None
-
-
-def test_not_sure_merged_quote_is_kept_and_counted(factory: SessionFactory) -> None:
-    tracer = RecordingTracer()
-    llm = FakeLLM(cross_groups=[["C1", "C9"]])
-    brief_id = traced_run(factory, llm, two_sources(), tracer, jev=FakeJev(noul=0.5))
-    record = load(factory, brief_id)
-    assert record.brief is not None
-    assert record.brief.claims[0].support == "corroborated"
-    assert tracer.root is not None
-    node = tracer.root.child("check-merged-quotes")
-    assert isinstance(node.output, dict)
-    assert (node.output["quotes_removed"], node.output["not_sure"]) == ([], 1)
-
-
-def test_no_merged_claims_means_no_jev_call(factory: SessionFactory) -> None:
-    tracer = RecordingTracer()
-    jev = FakeJev()
-    traced_run(factory, FakeLLM(), two_sources(), tracer, jev=jev)
-    assert jev.calls == []
-    assert tracer.root is not None
-    node = tracer.root.child("check-merged-quotes")
-    assert node.output == {"claims_checked": 0, "quotes_removed": [], "not_sure": 0}
-
-
-def test_jev_failure_ends_the_run_as_an_error(factory: SessionFactory) -> None:
-    tracer = RecordingTracer()
-    llm = FakeLLM(cross_groups=[["C1", "C9"]])
-    jev = FakeJev(error=JevError("http 503"))
-    brief_id = traced_run(factory, llm, two_sources(), tracer, jev=jev)
-    record = load(factory, brief_id)
-    assert (record.status, record.passed, record.brief) == ("error", None, None)
-    assert record.error_detail == "jev: http 503"
-    assert llm.synth_users == []
-    assert tracer.root is not None
-    assert tracer.root.child("check-merged-quotes").error == "JevError"
-    assert tracer.root.error == "jev: http 503"
+    widen = root.child("widen-quotes")
+    assert isinstance(widen.output, dict)
+    assert widen.output["widened"] == [f"C{n}" for n in range(1, 17)]

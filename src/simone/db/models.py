@@ -106,3 +106,20 @@ class BriefEventRow(SQLModel, table=True):
         default=None, sa_column=sa.Column(JSONB(none_as_null=True))
     )
     created_at: datetime = Field(sa_column=_timestamp())
+
+
+class SourcePageRow(SQLModel, table=True):
+    """The page text Simone read for one source of a run, saved for the M2 eval to check quotes
+    against exactly what Simone saw (owner, 2026-11-26). Saved right after search."""
+
+    __tablename__ = "source_pages"
+
+    brief_id: str = Field(
+        sa_column=sa.Column(
+            sa.Text, sa.ForeignKey("briefs.id", ondelete="CASCADE"), primary_key=True
+        )
+    )
+    source_id: str = Field(sa_column=sa.Column(sa.Text, primary_key=True))
+    url: str = Field(sa_type=sa.Text)
+    text: str = Field(sa_type=sa.Text)
+    saved_at: datetime = Field(sa_column=_timestamp())

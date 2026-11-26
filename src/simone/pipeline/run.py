@@ -1,5 +1,9 @@
-"""Pipeline entry points: Plan, Search, Extract, Verify, Cross-check, Check merged quotes,
-Synthesize, Reflect, Validate, Save."""
+"""Pipeline entry points: Plan, Search (pages saved), Extract, Widen quotes, Cross-check,
+Synthesize, Reflect, Validate (M1), Save, one ``fact Cn`` step per fact.
+
+Simone does not check whether quotes are on their pages or back their facts: that is the
+independent M2 eval (owner, 2026-11-26). Each run records its duration and cost.
+"""
 
 import logging
 import time
@@ -11,28 +15,24 @@ from typing import Literal
 from sqlalchemy.exc import InterfaceError, OperationalError
 
 from simone.config import PINS
+from simone.costs import add_cost, metered
 from simone.db.briefs_repo import (
     Origin,
     Pins,
+    SourcePage,
     VerdictRow,
     complete_brief,
     finish_brief,
     get_brief,
+    save_source_pages,
     set_langfuse_trace_id,
     set_topic_type,
 )
 from simone.db.connection import SessionFactory
 from simone.llm.errors import LLMCallError
 from simone.pipeline.cross_check import CrossCheckResult, cross_check
-from simone.pipeline.extract import (
-    AllSourcesFailedError,
-    DroppedSource,
-    IdentifiedCandidate,
-    extract_all,
-)
-from simone.pipeline.jev import JevError, PassageSupport
+from simone.pipeline.extract import AllSourcesFailedError, DroppedSource, extract_all
 from simone.pipeline.llm_protocol import StructuredLLM
-from simone.pipeline.merged_quotes import QuoteJudgement, check_merged_quotes
 from simone.pipeline.plan import plan
 from simone.pipeline.prompt_store import (
     CROSS_CHECK_PROMPT,
@@ -43,9 +43,9 @@ from simone.pipeline.prompt_store import (
     PromptSource,
     PromptUnavailableError,
 )
-from simone.pipeline.quotes import DroppedClaim, QuoteStageResult, verify_all
+from simone.pipeline.quotes import widen_all
 from simone.pipeline.reflect import ReflectorProblem, reflect
-from simone.pipeline.schemas import Brief
+from simone.pipeline.schemas import Brief, Claim
 from simone.pipeline.search_stage import SearchProvider, SearchStageResult, run_search
 from simone.pipeline.synthesize import Revision, SynthesisError, synthesize
 from simone.pipeline.validate import ValidationResult, validate_brief
@@ -63,8 +63,8 @@ from simone.tracing import (
 
 logger = logging.getLogger(__name__)
 
-MIN_VERIFIED_CLAIMS = 8
-DROP_RATE_SCORE = "Quote drop rate"
+MIN_CLAIMS = 8
+FACT_STEP_PREFIX = "fact "  # scripts/grades and the evals find fact steps by this name
 CORROBORATED_SCORE = "Corroborated claims"
 CONTRADICTIONS_SCORE = "Contradictions"
 REFLECTION_ROUNDS_SCORE = "Reflection rounds"
@@ -109,7 +109,6 @@ class PipelineDeps:
     clock: Callable[[], datetime]
     pins: Pins
     prompts: PromptSource  # Langfuse prompt management; no local fallback
-    passage_support: PassageSupport  # Jev: does each merged quote back its claim?
     tracer: Tracer = field(default_factory=NoopTracer)
     # The final save is retried once after a database blip, this long after the failure.
     retry_delay: float = 1.0
@@ -157,26 +156,17 @@ def _dropped_sources_note(dropped: list[DroppedSource]) -> str:
 
 
 def _verdict_rows(result: ValidationResult) -> list[VerdictRow]:
-    m1 = VerdictRow(
-        criterion="M1",
-        source="code",
-        claim_id=None,
-        verdict="pass" if result.m1_passed else "fail",
-        reason="; ".join(result.problems) or None,
-        rulebook_version=RULEBOOK_VERSION,
-    )
-    m3 = [
+    """The M1 format verdict: the only check Simone records itself."""
+    return [
         VerdictRow(
-            criterion="M2",
+            criterion="M1",
             source="code",
-            claim_id=v.claim_id,
-            verdict="pass" if v.passed else "fail",
-            reason=v.reason,
+            claim_id=None,
+            verdict="pass" if result.m1_passed else "fail",
+            reason="; ".join(result.problems) or None,
             rulebook_version=RULEBOOK_VERSION,
         )
-        for v in result.m3
     ]
-    return [m1, *m3]
 
 
 @dataclass(frozen=True)
@@ -215,49 +205,18 @@ def _record_trace_id(deps: PipelineDeps, brief_id: str, trace_id: str) -> bool:
 
 
 def _check_scores(trace_id: str, rows: list[VerdictRow]) -> list[Score]:
-    """One score per verdict row, named like the check (a claim's id is in its comment)."""
-    scores: list[Score] = []
-    for row in rows:
-        name = check_name(row.criterion, row.source)
-        value = 1.0 if row.verdict == "pass" else 0.0
-        if row.claim_id is None:
-            scores.append(
-                Score(name, value, "BOOLEAN", row.reason, {}, f"{trace_id}-{row.criterion.lower()}")
-            )
-        else:
-            scores.append(
-                Score(
-                    name,
-                    value,
-                    "BOOLEAN",
-                    f"{row.claim_id}: {row.reason or 'ok'}",
-                    {"claim_id": row.claim_id},
-                    f"{trace_id}-{row.criterion.lower()}-{row.claim_id}",
-                )
-            )
-    return scores
-
-
-def _drop_rate_scores(
-    trace_id: str, extracted: list[IdentifiedCandidate], result: QuoteStageResult
-) -> list[Score]:
-    scores: list[Score] = []
-    for source_id, rate in result.drop_rates.items():
-        if rate is None:
-            continue
-        total = sum(1 for c in extracted if c.source_id == source_id)
-        lost = sum(1 for d in result.dropped if d.source_id == source_id)
-        scores.append(
-            Score(
-                DROP_RATE_SCORE,
-                rate,
-                "NUMERIC",
-                f"{source_id}: {lost} of {total} claims dropped",
-                {"source_id": source_id},
-                f"{trace_id}-drop-{source_id}",
-            )
+    """One score per verdict row (only M1 now), named like the check."""
+    return [
+        Score(
+            check_name(row.criterion, row.source),
+            1.0 if row.verdict == "pass" else 0.0,
+            "BOOLEAN",
+            row.reason,
+            {},
+            f"{trace_id}-{row.criterion.lower()}",
         )
-    return scores
+        for row in rows
+    ]
 
 
 def _cross_check_scores(trace_id: str, cross: CrossCheckResult) -> list[Score]:
@@ -386,23 +345,6 @@ def _sources_output(found: SearchStageResult) -> JsonValue:
     }
 
 
-def _dropped_output(drop: DroppedClaim) -> JsonValue:
-    return {
-        "id": drop.id,
-        "source_id": drop.source_id,
-        "reason": drop.reason,
-        "quote": excerpt(drop.quote),
-    }
-
-
-def _judgement_output(judgement: QuoteJudgement) -> JsonValue:
-    return {
-        "claim_id": judgement.claim_id,
-        "source_id": judgement.source_id,
-        "noul": judgement.noul,
-    }
-
-
 def _prompt_metadata(prompt: FetchedPrompt) -> dict[str, JsonValue]:
     return {"prompt": prompt.name, "prompt_version": prompt.version}
 
@@ -444,6 +386,14 @@ def _run_stages(
                 "excerpts": {src.id: excerpt(src.text) for src in found.sources},
             }
         )
+    add_cost("exa", found.cost_dollars)
+    # The page text exactly as read, for the M2 eval to check quotes against (never re-fetched).
+    with deps.sessions() as session:
+        save_source_pages(
+            session,
+            brief_id,
+            [SourcePage(src.id, src.url, src.text) for src in found.sources],
+        )
     if not found.sources:
         _finish(deps, brief_id, "insufficient", "no usable sources")
         return _status_output("insufficient", "no usable sources")
@@ -460,56 +410,37 @@ def _run_stages(
         ),
     )
     with run.stage(
-        "verify-quotes",
-        "guardrail",
+        "widen-quotes",
+        "chain",
         input={
             "claim_ids": [c.id for c in extracted.claims],
             "source_ids": [src.id for src in found.sources],
         },
     ) as s:
-        verified = verify_all(extracted.claims, found.sources)
-        s.set_output(
-            {
-                "verified": len(verified.claims),
-                "dropped": [_dropped_output(d) for d in verified.dropped],
-                "widened": len(verified.widened),
-            }
-        )
+        widened = widen_all(extracted.claims, found.sources)
+        s.set_output({"claims": len(widened.claims), "widened": widened.widened})
     logger.info(
         "run %s widened %d quotes to whole sentences: %s",
         brief_id,
-        len(verified.widened),
-        verified.widened,
+        len(widened.widened),
+        widened.widened,
     )
-    for drop in verified.dropped:
-        logger.info(
-            "run %s dropped %s (%s, %s): %r",
-            brief_id,
-            drop.id,
-            drop.source_id,
-            drop.reason,
-            drop.quote,
-        )
-    drop_scores = (
-        [] if trace_id is None else _drop_rate_scores(trace_id, extracted.claims, verified)
-    )
-    if len(verified.claims) < MIN_VERIFIED_CLAIMS:
-        detail = f"{len(verified.claims)} verified claims (needs {MIN_VERIFIED_CLAIMS})"
+    if len(widened.claims) < MIN_CLAIMS:
+        detail = f"{len(widened.claims)} claims extracted (needs {MIN_CLAIMS})"
         detail += _dropped_sources_note(extracted.dropped)
-        if _finish(deps, brief_id, "insufficient", detail):
-            _report_scores(tracer, trace_id, drop_scores)
+        _finish(deps, brief_id, "insufficient", detail)
         return _status_output("insufficient", detail)
     with run.stage(
         "cross-check-claims",
         "chain",
         input={
-            "claim_ids": [c.id for c in verified.claims],
+            "claim_ids": [c.id for c in widened.claims],
             "source_ids": [src.id for src in found.sources],
         },
         metadata=_prompt_metadata(cross_check_prompt),
     ) as s:
         cross = cross_check(
-            verified.claims, found.sources, topic, deps.llm, prompt=cross_check_prompt
+            widened.claims, found.sources, topic, deps.llm, prompt=cross_check_prompt
         )
         s.set_output(
             {
@@ -520,35 +451,12 @@ def _run_stages(
                 "contradictions": len(cross.contradictions),
             }
         )
-    with run.stage(
-        "check-merged-quotes",
-        "guardrail",
-        input={"claim_ids": [c.id for c in cross.claims if len(c.quotes) >= 2]},
-    ) as s:
-        quote_check = check_merged_quotes(cross, deps.passage_support)
-        s.set_output(
-            {
-                "claims_checked": len(quote_check.checked),
-                "quotes_removed": [_judgement_output(j) for j in quote_check.removed],
-                "not_sure": len(quote_check.not_sure),
-            }
-        )
-        s.set_metadata({"not_sure": [_judgement_output(j) for j in quote_check.not_sure]})
-    logger.info(
-        "run %s: Jev checked %d merged claims, removed %d quotes %s, %d not sure",
-        brief_id,
-        len(quote_check.checked),
-        len(quote_check.removed),
-        [(j.claim_id, j.source_id, round(j.noul, 3)) for j in quote_check.removed],
-        len(quote_check.not_sure),
-    )
-    cross = quote_check.cross  # every later step sees only quotes that back their claim
     cross_scores = [] if trace_id is None else _cross_check_scores(trace_id, cross)
-    if len(cross.claims) < MIN_VERIFIED_CLAIMS:
-        detail = f"{len(cross.claims)} claims after cross-check (needs {MIN_VERIFIED_CLAIMS})"
+    if len(cross.claims) < MIN_CLAIMS:
+        detail = f"{len(cross.claims)} claims after cross-check (needs {MIN_CLAIMS})"
         detail += _dropped_sources_note(extracted.dropped)
         if _finish(deps, brief_id, "insufficient", detail):
-            _report_scores(tracer, trace_id, [*drop_scores, *cross_scores])
+            _report_scores(tracer, trace_id, cross_scores)
         return _status_output("insufficient", detail)
     with run.stage(
         "synthesize-brief",
@@ -569,9 +477,7 @@ def _run_stages(
         )
 
     def check(draft: Brief) -> list[str]:
-        return validate_brief(
-            draft, merged=cross.claims, origin_of=cross.origin_of, sources=found.sources
-        ).problems
+        return validate_brief(draft, merged=cross.claims, origin_of=cross.origin_of).problems
 
     drafts = [_Draft(1, first, check(first), None)]
     rounds = 0
@@ -624,7 +530,7 @@ def _run_stages(
             c.id for c in cross.claims
         }
         offered = replace(cross, claims=[c for c in cross.claims if c.id not in rejected])
-        if len(offered.claims) < MIN_VERIFIED_CLAIMS:
+        if len(offered.claims) < MIN_CLAIMS:
             logger.info("run %s: too few claims left to revise; keeping best draft", brief_id)
             break
         feedback = Revision(
@@ -675,20 +581,10 @@ def _run_stages(
     with run.stage(
         "validate-brief", "guardrail", input={"claim_ids": [c.id for c in brief.claims]}
     ) as s:
-        result = validate_brief(
-            brief, merged=cross.claims, origin_of=cross.origin_of, sources=found.sources
-        )
-        s.set_output(
-            {
-                "m1_passed": result.m1_passed,
-                "problems": result.problems,
-                "m3_failed": [
-                    {"claim_id": v.claim_id, "reason": v.reason} for v in result.m3 if not v.passed
-                ],
-            }
-        )
-    # Temporary scope: passed is the code verdicts only (judges: eval track, feature 7).
-    passed = result.m1_passed and all(v.passed for v in result.m3)
+        result = validate_brief(brief, merged=cross.claims, origin_of=cross.origin_of)
+        s.set_output({"m1_passed": result.m1_passed, "problems": result.problems})
+    # passed is M1 only until the evals are trusted and wired in as gates (feature 7 brief).
+    passed = result.m1_passed
     rows = _verdict_rows(result)
 
     def save_complete() -> bool:
@@ -712,12 +608,42 @@ def _run_stages(
             trace_id,
             [
                 *_check_scores(trace_id, rows),
-                *drop_scores,
                 *cross_scores,
                 *_reflection_scores(trace_id, rounds, selected, len(drafts)),
             ],
         )
+    _record_facts(run, topic, brief)
     return _Outcome(brief.model_dump(mode="json"))
+
+
+def _fact_output(claim: Claim, brief: Brief) -> JsonValue:
+    sources = {s.id: s for s in brief.sources}
+    return {
+        "fact": claim.text,
+        "support": claim.support,
+        "disputed": claim.disputed,
+        "hook_potential": claim.hook_potential,
+        "quotes": [
+            {
+                "source": f"{q.source_id}: {sources[q.source_id].publisher}, "
+                f"{sources[q.source_id].title}"
+                if q.source_id in sources
+                else q.source_id,
+                "url": sources[q.source_id].url if q.source_id in sources else None,
+                "quote": q.text,
+            }
+            for q in claim.quotes
+        ],
+    }
+
+
+def _record_facts(run: RunSpan, topic: str, brief: Brief) -> None:
+    """One ``fact Cn`` step per fact, for per-fact eval scores and human grades to attach to."""
+    for claim in brief.claims:
+        with run.stage(
+            f"{FACT_STEP_PREFIX}{claim.id}", "span", input={"topic": topic, "claim_id": claim.id}
+        ) as s:
+            s.set_output(_fact_output(claim, brief))
 
 
 def _execute(
@@ -732,7 +658,6 @@ def _execute(
         AllSourcesFailedError,
         SynthesisError,
         PromptUnavailableError,
-        JevError,
     ) as error:
         detail = error.error_detail()
     except Exception as error:
@@ -743,10 +668,19 @@ def _execute(
 
 
 def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:
-    """Run one brief to a final status, as one trace. Never raises."""
+    """Run one brief to a final status, as one trace, recording its duration and cost (tracked,
+    never graded). Never raises."""
     tracer = GuardedTracer(deps.tracer)
     with tracer.run(topic=topic, origin=_origin_of(deps, brief_id), brief_id=brief_id) as run:
-        outcome = _execute(brief_id, topic, deps, tracer, run)
+        started = time.monotonic()
+        with metered() as meter:
+            outcome = _execute(brief_id, topic, deps, tracer, run)
+        run.set_metadata(
+            {
+                "duration_seconds": round(time.monotonic() - started, 3),
+                "cost_usd": meter.summary(),
+            }
+        )
         run.set_output(outcome.output)
         if outcome.error is not None:
             run.mark_error(outcome.error)

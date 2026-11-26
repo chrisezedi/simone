@@ -9,7 +9,7 @@ from sqlmodel import SQLModel
 
 import simone.db.models  # noqa: F401  (registers the tables on SQLModel.metadata)
 
-TABLES = {"briefs", "verdicts", "brief_events", "alembic_version"}
+TABLES = {"briefs", "verdicts", "brief_events", "source_pages", "alembic_version"}
 ENUMS = {"brief_status", "topic_type", "brief_origin"}
 CHECKS = {
     "briefs": {

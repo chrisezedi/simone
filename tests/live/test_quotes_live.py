@@ -1,4 +1,5 @@
-"""Real Plan + Search + Extract + Verify. Costs about $0.05.
+"""Real Plan + Search + Extract, then a report of which quotes are found on their pages
+(diagnostic only: Simone keeps every claim; the M2 eval judges quotes). Costs about $0.05.
 
 Run: SIMONE_LIVE=1 uv run pytest tests/live/test_quotes_live.py -v -s
 """
@@ -14,7 +15,7 @@ from simone.llm.client import LLMClient
 from simone.pipeline.extract import extract_all
 from simone.pipeline.plan import plan
 from simone.pipeline.prompt_store import EXTRACT_PROMPT, LangfusePromptSource
-from simone.pipeline.quotes import normalise, verify_all
+from simone.pipeline.quotes import normalise, verify_quote
 from simone.pipeline.search_stage import run_search
 from simone.search.exa_search import ExaSearch
 
@@ -37,7 +38,7 @@ def closest_window(quote: str, source: str) -> tuple[float, str]:
 
 
 @pytest.mark.live
-def test_plan_search_extract_verify_on_a_real_topic() -> None:
+def test_plan_search_extract_and_report_quotes_on_a_real_topic() -> None:
     settings = load_settings_from_env()
     client = LLMClient(settings, PINS)
     planned = plan(TOPIC, client, today=date.today())
@@ -49,20 +50,20 @@ def test_plan_search_extract_verify_on_a_real_topic() -> None:
         prompt=LangfusePromptSource(client.langfuse).get(EXTRACT_PROMPT),
     )
     client.flush()
-    verified = verify_all(extracted.claims, found.sources)
-
     by_source = {source.id: source for source in found.sources}
-    reasons = Counter(d.reason for d in verified.dropped)
-    print(
-        f"\nextracted={len(extracted.claims)} verified={len(verified.claims)} "
-        f"dropped={len(verified.dropped)} by_reason={dict(reasons)}"
-    )
-    for source_id, rate in verified.drop_rates.items():
-        print(f"{source_id} {by_source[source_id].publisher} drop_rate={rate}")
-    for drop in verified.dropped:
-        print(f"\n--- {drop.id} {drop.source_id} {drop.reason}\n  quote:   {drop.quote!r}")
-        if drop.reason == "not_found":
-            ratio, window = closest_window(drop.quote, by_source[drop.source_id].text)
+    checks = [
+        (c, verify_quote(c.quote, by_source[c.source_id].text))
+        for c in extracted.claims
+        if c.source_id in by_source
+    ]
+    reasons = Counter(check.reason for _, check in checks)
+    print(f"\nextracted={len(extracted.claims)} by_reason={dict(reasons)}")
+    for claim, check in checks:
+        if check.ok:
+            continue
+        print(f"\n--- {claim.id} {claim.source_id} {check.reason}\n  quote:   {claim.quote!r}")
+        if check.reason == "not_found":
+            ratio, window = closest_window(claim.quote, by_source[claim.source_id].text)
             print(f"  closest ({ratio:.2f}): {window!r}")
-            print(f"  normalised quote:  {normalise(drop.quote)!r}")
+            print(f"  normalised quote:  {normalise(claim.quote)!r}")
     assert extracted.claims

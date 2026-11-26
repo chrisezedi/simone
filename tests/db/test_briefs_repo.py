@@ -14,6 +14,7 @@ from sqlmodel import Session
 from simone.db.briefs_repo import (
     BriefRecord,
     Pins,
+    SourcePage,
     Status,
     StepPin,
     VerdictRow,
@@ -21,9 +22,11 @@ from simone.db.briefs_repo import (
     create_running_brief,
     finish_brief,
     get_brief,
+    get_source_pages,
     insert_verdicts,
     list_briefs,
     new_brief_id,
+    save_source_pages,
     set_langfuse_trace_id,
     set_topic_type,
 )
@@ -515,3 +518,23 @@ class TestListBriefs:
         )
         assert [i.id for i in page3.items] == newest_first[4:]
         assert page3.next_cursor is None
+
+
+class TestSourcePages:
+    def test_saved_pages_read_back_by_source_id(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        pages = [
+            SourcePage("S1", "https://e.com/a", "Page one text."),
+            SourcePage("S2", "https://e.com/b", "Page two text."),
+        ]
+        save_source_pages(session, brief_id, pages)
+        assert get_source_pages(session, brief_id) == {p.source_id: p for p in pages}
+
+    def test_saving_again_replaces_the_earlier_pages(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        save_source_pages(session, brief_id, [SourcePage("S1", "https://e.com/a", "old")])
+        save_source_pages(session, brief_id, [SourcePage("S2", "https://e.com/b", "new")])
+        assert list(get_source_pages(session, brief_id)) == ["S2"]
+
+    def test_no_pages_saved_reads_as_empty(self, session: Session) -> None:
+        assert get_source_pages(session, new_brief(session)) == {}

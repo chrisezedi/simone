@@ -10,6 +10,7 @@ from langfuse import Langfuse
 from pydantic import BaseModel, Field
 
 from simone.config import PINS, Settings
+from simone.costs import metered
 from simone.llm.client import LLMClient, StepName
 from simone.llm.errors import LLMCallError
 
@@ -330,6 +331,14 @@ def test_invalid_json_is_a_schema_violation() -> None:
 
 
 # --- cost ----------------------------------------------------------------------------------
+
+
+def test_every_paid_reply_is_added_to_the_run_meter_even_a_schema_retry() -> None:
+    usage: dict[str, object] = {"cost": 0.001, "is_byok": False}
+    client, _ = build(ok(completion("not json", usage=usage)), ok(completion(usage=usage)))
+    with metered() as meter:
+        client.structured("plan", system="s", user="u", schema=Probe)
+    assert meter.summary()["llm"] == pytest.approx(0.002)
 
 
 def test_cost_non_byok_uses_usage_cost() -> None:

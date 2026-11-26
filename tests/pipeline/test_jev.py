@@ -7,6 +7,7 @@ import httpx2
 import pytest
 
 from simone.config import JEV_MODEL
+from simone.costs import metered
 from simone.pipeline.jev import (
     DECISIONS_URL,
     SUPPORT_FALSE,
@@ -159,3 +160,22 @@ def test_malformed_response_raises_without_retry(body: bytes) -> None:
         client.support(CLAIM, ["p"])
     assert caught.value.error_detail() == "jev: malformed response"
     assert len(harness.requests) == 1
+
+
+def test_each_response_cost_is_added_to_the_run_meter() -> None:
+    client, _ = build(answers(0.9))  # the helper's body reports no cost
+    with metered() as meter:
+        client.support(CLAIM, ["p"])
+    assert meter.summary()["jev"] is None
+
+    paid = httpx2.Response(
+        200,
+        json={
+            "answers": {"passage_1_supports_claim": {"type": "noul", "noul": 0.9}},
+            "usage": {"input_tokens": 100, "cost": 0.0002},
+        },
+    )
+    client, _ = build(paid)
+    with metered() as meter:
+        client.support(CLAIM, ["p"])
+    assert meter.summary()["jev"] == 0.0002

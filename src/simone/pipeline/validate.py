@@ -1,29 +1,24 @@
-"""Stage 8, Validate: pure code checks of the final brief (M1 format, M2 quote grounding)."""
+"""Stage 8, Validate: pure code checks of the final brief (M1 format).
+
+Whether each quote is really on its page is no longer checked here: that is the independent M2
+eval (owner, 2026-11-26).
+"""
 
 from collections import Counter
 from dataclasses import dataclass
 
 from simone.pipeline.cross_check import MergedClaim
-from simone.pipeline.quotes import normalise, verify_quote
-from simone.pipeline.schemas import Brief, Claim, Quote
-from simone.pipeline.search_stage import SourceDoc
+from simone.pipeline.quotes import normalise
+from simone.pipeline.schemas import Brief, Claim
 
 MIN_CLAIMS, MAX_CLAIMS = 8, 15
 MIN_KEY_POINTS, MAX_KEY_POINTS = 5, 8
 
 
 @dataclass(frozen=True)
-class ClaimQuoteVerdict:
-    claim_id: str
-    passed: bool
-    reason: str | None
-
-
-@dataclass(frozen=True)
 class ValidationResult:
     m1_passed: bool
     problems: list[str]
-    m3: list[ClaimQuoteVerdict]
 
 
 def _duplicates(ids: list[str]) -> list[str]:
@@ -147,53 +142,23 @@ def _count_problems(brief: Brief) -> list[str]:
     return problems
 
 
-def _reverify(claim: Claim, pages: dict[str, SourceDoc]) -> tuple[ClaimQuoteVerdict, list[str]]:
-    reasons: list[str] = []
-    problems: list[str] = []
-    for quote in claim.quotes:
-        page = pages.get(quote.source_id)
-        reason = "source_missing" if page is None else _quote_reason(quote, page)
-        if reason is not None:
-            reasons.append(reason)
-            problems.append(
-                f"{claim.id} quote from {quote.source_id} failed verification: {reason}"
-            )
-    if not reasons:
-        return ClaimQuoteVerdict(claim.id, True, None), problems
-    return ClaimQuoteVerdict(claim.id, False, "; ".join(reasons)), problems
-
-
-def _quote_reason(quote: Quote, page: SourceDoc) -> str | None:
-    check = verify_quote(quote.text, page.text)
-    return None if check.ok else check.reason
-
-
 def validate_brief(
     brief: Brief,
     *,
     merged: list[MergedClaim],
     origin_of: dict[str, str],
-    sources: list[SourceDoc],
 ) -> ValidationResult:
-    """Check the final brief against the cross-checked claims.
-
-    M2 is the per-claim quote re-verification against each quote's own source page.
-    """
+    """Check the final brief's format (M1) against the cross-checked claims."""
     cross_checked = {c.id: c for c in merged}
-    pages = {s.id: s for s in sources}
     problems = [
         *_unique_ids(brief),
         *_references(brief),
         *_uncited_sources(brief),
         *_count_problems(brief),
     ]
-    m3: list[ClaimQuoteVerdict] = []
     for claim in brief.claims:
         problems += _quote_matches(claim)
         problems += _matches_cross_checked(claim, cross_checked.get(claim.id))
         problems += _support_problems(claim, origin_of)
         problems += _hook_problems(claim)
-        verdict, quote_problems = _reverify(claim, pages)
-        m3.append(verdict)
-        problems += quote_problems
-    return ValidationResult(m1_passed=not problems, problems=problems, m3=m3)
+    return ValidationResult(m1_passed=not problems, problems=problems)

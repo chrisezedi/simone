@@ -7,8 +7,8 @@ from simone.pipeline.quotes import (
     MAX_WIDENED_CHARS,
     normalise,
     sentence_blocks,
-    verify_all,
     verify_quote,
+    widen_all,
     widen_quote,
 )
 from simone.pipeline.search_stage import SourceDoc
@@ -168,28 +168,23 @@ def claim(cid: str, source_id: str, quote: str) -> IdentifiedCandidate:
     return IdentifiedCandidate(cid, source_id, f"fact {cid}", quote, False)
 
 
-def test_verify_all_keeps_ok_claims_and_records_drops() -> None:
-    sources = [
-        doc("S1", f"Intro. {SENTENCE}."),
-        doc("S2", "Nothing relevant here at all."),
-        doc("S3", "x"),
-    ]
+def test_widen_all_never_drops_a_claim() -> None:
+    """Owner, 2026-11-26: Simone no longer checks quotes; the M2 eval reports missing ones."""
+    sources = [doc("S1", f"Intro. {SENTENCE}."), doc("S2", "Nothing relevant here at all.")]
     claims = [
         claim("C1", "S1", SENTENCE),
         claim("C2", "S1", "this quote does not exist in the source at all ok"),
         claim("C3", "S2", "too short"),
-        claim("C4", "S1", SENTENCE),
-        claim("C5", "S9", SENTENCE),
+        claim("C4", "S9", SENTENCE),
     ]
-    result = verify_all(claims, sources)
-    assert [c.id for c in result.claims] == ["C1", "C4"]
-    assert [(d.id, d.source_id, d.reason) for d in result.dropped] == [
-        ("C2", "S1", "not_found"),
-        ("C3", "S2", "too_short"),
-        ("C5", "S9", "not_found"),
+    result = widen_all(claims, sources)
+    assert [c.id for c in result.claims] == ["C1", "C2", "C3", "C4"]
+    assert [c.quote for c in result.claims[1:]] == [
+        "this quote does not exist in the source at all ok",
+        "too short",
+        SENTENCE,
     ]
-    assert result.dropped[0].quote == "this quote does not exist in the source at all ok"
-    assert result.drop_rates == {"S1": 1 / 3, "S2": 1.0, "S3": None}
+    assert result.widened == []
 
 
 # --- widening a verified quote to its whole sentence(s) --------------------------------------
@@ -298,12 +293,12 @@ def test_quote_across_lines_is_unchanged() -> None:
     assert widen_quote(quote, source) == quote
 
 
-def test_verify_all_widens_kept_quotes_and_counts_them() -> None:
+def test_widen_all_widens_found_quotes_and_counts_them() -> None:
     sources = [doc("S1", f"Intro text. {BEES} Other text.")]
     claims = [
         claim("C1", "S1", "Honey bees can see ultraviolet light patterns on many flowers"),
         claim("C2", "S1", BEES),
     ]
-    result = verify_all(claims, sources)
+    result = widen_all(claims, sources)
     assert [c.quote for c in result.claims] == [BEES, BEES]
     assert result.widened == ["C1"]
