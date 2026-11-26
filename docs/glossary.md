@@ -17,7 +17,7 @@ Domain terms used in this project. Updated as new concepts are introduced.
 | Rulebook | The single versioned definition of the quality criteria. The reflector and the judges each build their prompts from it. |
 | Reflector | The LLM step inside the pipeline that critiques drafts and sends revision feedback, up to 2 rounds. |
 | Judge | An independent LLM grader (different model family) that decides pass or fail on a mandatory criterion. |
-| Mandatory criterion | A blocking quality check (M1, M3, M4, M5, M7). Any failure means the brief does not pass. |
+| Mandatory criterion | A blocking quality check (M1, M2, M3, M4, M5). Any failure means the brief does not pass. |
 | Passed | A `complete` brief whose effective verdicts on every mandatory criterion are pass. Only passed briefs reach the scriptwriter. |
 | Override | A human change to one criterion's verdict, with a required note. The original verdict is kept. |
 | Insufficient | Status for a topic without enough credible material: its premise was rejected, or fewer than 8 claims remained after quote verification or cross-check. |
@@ -31,5 +31,5 @@ Domain terms used in this project. Updated as new concepts are introduced.
 | Heartbeat | The `heartbeat_at` time a running brief updates at every stage. Without one for 5 minutes, the run counts as dead. |
 | Brief origin | `api` for real requests, or `experiment` for evaluation runs. Experiment briefs never block topics or reach the scriptwriter. |
 | Effective verdict | A criterion's final verdict: every check row for it must pass (per claim where applicable), unless an override replaces it. |
-| Label | Your own pass, fail or unsure judgment on a criterion (per claim for M3/M4), exported from Langfuse into Postgres and used to accept or reject judges. |
+| Label | Your own pass, fail or unsure judgment on a criterion (per claim for M2/M3), exported from Langfuse into Postgres and used to accept or reject judges. |
 | Judge acceptance | A judge is trusted when it has zero false passes and at least 90% agreement with your labels on both the dev and validation sets. |
