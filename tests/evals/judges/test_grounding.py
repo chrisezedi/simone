@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from simone.evals.grounding import (
+from simone.evals.judges.grounding import (
     GroundingResult,
     QuoteResult,
     QuoteStatus,

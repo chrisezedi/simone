@@ -29,7 +29,9 @@ from simone.config import JUDGE_PINS, ConfigError, Settings, load_settings_from_
 from simone.costs import metered
 from simone.db.briefs_repo import get_source_pages_for_trace
 from simone.db.connection import SessionFactory, make_engine, session_factory
-from simone.evals.grounding import GroundingResult, ground_claim
+from simone.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT, TruthResult, judge_fact
+from simone.evals.judges.grounding import GroundingResult, ground_claim
+from simone.evals.judges.page_text import EXTRACT_STEP, page_texts
 from simone.evals.langfuse_read import (
     ROOT_STEP,
     brief_of,
@@ -38,9 +40,7 @@ from simone.evals.langfuse_read import (
     scores,
     trace_steps,
 )
-from simone.evals.page_text import EXTRACT_STEP, page_texts
 from simone.evals.scores import GradeScore, categorical, ensure_configs, write_scores
-from simone.evals.truth import JUDGE_TRUE_PROMPT, TruthResult, judge_fact
 from simone.llm.client import LLMClient
 from simone.llm.errors import LLMCallError
 from simone.pipeline.jev import JevClient, JevError

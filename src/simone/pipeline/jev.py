@@ -2,7 +2,7 @@
 
 One request per claim: the claim and every passage go in the state as named fields, and one
 Noul question per passage asks whether that passage supports the claim. Code decides what to do
-with the answers (the M2 eval, ``simone.evals.grounding``).
+with the answers (the M2 eval, ``simone.evals.judges.grounding``).
 
 Retry: one retry, after 1 s, on 408/429/5xx, a timeout or a connection error. Anything else, or
 a second failure, raises ``JevError``. Response bodies and the key are never logged or kept.

@@ -2,8 +2,8 @@
 
 import json
 
+from simone.evals.judges.page_text import page_texts, pages_from_extract_inputs
 from simone.evals.langfuse_read import Step
-from simone.evals.page_text import page_texts, pages_from_extract_inputs
 from simone.pipeline.search_stage import SourceDoc
 from simone.pipeline.untrusted import source_block
 
