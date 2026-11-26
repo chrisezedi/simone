@@ -189,9 +189,11 @@ class FakeSearch:
 
 REFLECT_TEXT = "FAKE REFLECT PROMPT\n{{criteria}}\nEND"
 REVISE_TEXT = "FAKE REVISE PROMPT"
+PLAN_TEXT = "FAKE PLAN PROMPT"
 EXTRACT_TEXT = "FAKE EXTRACT PROMPT"
 CROSS_CHECK_TEXT = "FAKE CROSS-CHECK PROMPT"
 PROMPT_TEXTS = {
+    "simone/plan": (2, PLAN_TEXT),
     "simone/extract": (7, EXTRACT_TEXT),
     "simone/cross_check": (9, CROSS_CHECK_TEXT),
     "simone/reflect": (3, REFLECT_TEXT),
@@ -500,6 +502,7 @@ def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, prompts=prompts))
     assert load(factory, brief_id).status == "complete"
     assert prompts.asked == [
+        "simone/plan",
         "simone/extract",
         "simone/cross_check",
         "simone/reflect",

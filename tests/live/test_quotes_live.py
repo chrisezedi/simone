@@ -14,7 +14,7 @@ from simone.config import PINS, load_settings_from_env
 from simone.llm.client import LLMClient
 from simone.pipeline.extract import extract_all
 from simone.pipeline.plan import plan
-from simone.pipeline.prompt_store import EXTRACT_PROMPT, LangfusePromptSource
+from simone.pipeline.prompt_store import EXTRACT_PROMPT, PLAN_PROMPT, LangfusePromptSource
 from simone.pipeline.quotes import normalise, verify_quote
 from simone.pipeline.search_stage import run_search
 from simone.search.exa_search import ExaSearch
@@ -41,7 +41,12 @@ def closest_window(quote: str, source: str) -> tuple[float, str]:
 def test_plan_search_extract_and_report_quotes_on_a_real_topic() -> None:
     settings = load_settings_from_env()
     client = LLMClient(settings, PINS)
-    planned = plan(TOPIC, client, today=date.today())
+    planned = plan(
+        TOPIC,
+        client,
+        today=date.today(),
+        prompt=LangfusePromptSource(client.langfuse).get(PLAN_PROMPT),
+    )
     found = run_search(planned.queries, ExaSearch(settings.exa_api_key, PINS))
     extracted = extract_all(
         found.sources,

@@ -15,6 +15,7 @@ from typing import Literal, Protocol
 from langfuse.api.core.api_error import ApiError
 from langfuse.model import ChatPromptClient, TextPromptClient
 
+PLAN_PROMPT = "simone/plan"
 EXTRACT_PROMPT = "simone/extract"
 CROSS_CHECK_PROMPT = "simone/cross_check"
 REFLECT_PROMPT = "simone/reflect"

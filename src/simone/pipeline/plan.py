@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from simone.pipeline.llm_protocol import StructuredLLM
-from simone.pipeline.prompts import load_prompt
+from simone.pipeline.prompt_store import FetchedPrompt
 
 MAX_QUERY_CHARS = 200
 
@@ -36,10 +36,11 @@ class PlanOutput(BaseModel):
         return queries
 
 
-def plan(topic: str, llm: StructuredLLM, *, today: date) -> PlanOutput:
+def plan(topic: str, llm: StructuredLLM, *, today: date, prompt: FetchedPrompt) -> PlanOutput:
+    """Classify the topic and write the queries, with ``prompt`` (``simone/plan`` in Langfuse)."""
     return llm.structured(
         "plan",
-        system=load_prompt("plan"),
+        system=prompt.text,
         user=f"<topic>{topic}</topic>\n<today>{today.isoformat()}</today>",
         schema=PlanOutput,
     )

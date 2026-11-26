@@ -129,8 +129,9 @@ def test_an_empty_folder_is_an_error(tmp_path: Path) -> None:
         local_prompts(tmp_path)
 
 
-def test_the_repository_holds_the_four_langfuse_prompts() -> None:
+def test_the_repository_holds_the_five_langfuse_prompts() -> None:
     assert set(local_prompts(REPO_PROMPTS)) == {
+        "simone/plan",
         "simone/extract",
         "simone/cross_check",
         "simone/reflect",

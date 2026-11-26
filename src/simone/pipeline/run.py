@@ -37,6 +37,7 @@ from simone.pipeline.plan import plan
 from simone.pipeline.prompt_store import (
     CROSS_CHECK_PROMPT,
     EXTRACT_PROMPT,
+    PLAN_PROMPT,
     REFLECT_PROMPT,
     REVISE_PROMPT,
     FetchedPrompt,
@@ -356,14 +357,20 @@ def _run_stages(
     if trace_id is not None and not _record_trace_id(deps, brief_id, trace_id):
         return STOPPED  # the brief is no longer running: stop quietly
     # Before any paid call: a prompt that cannot be fetched ends the run (PromptUnavailableError).
+    plan_prompt = deps.prompts.get(PLAN_PROMPT)
     extract_prompt = deps.prompts.get(EXTRACT_PROMPT)
     cross_check_prompt = deps.prompts.get(CROSS_CHECK_PROMPT)
     reflect_prompt = deps.prompts.get(REFLECT_PROMPT)
     revise_prompt = deps.prompts.get(REVISE_PROMPT)
     started_at = deps.clock()  # the one clock read: "today" for planning and researched_at
     today = started_at.date()
-    with run.stage("plan-topic", "chain", input={"topic": topic, "today": today.isoformat()}) as s:
-        planned = plan(topic, deps.llm, today=today)
+    with run.stage(
+        "plan-topic",
+        "chain",
+        input={"topic": topic, "today": today.isoformat()},
+        metadata=_prompt_metadata(plan_prompt),
+    ) as s:
+        planned = plan(topic, deps.llm, today=today, prompt=plan_prompt)
         s.set_output(
             {
                 "topic_type": planned.topic_type,

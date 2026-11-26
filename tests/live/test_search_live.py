@@ -10,6 +10,7 @@ import pytest
 from simone.config import PINS, load_settings_from_env
 from simone.llm.client import LLMClient
 from simone.pipeline.plan import plan
+from simone.pipeline.prompt_store import PLAN_PROMPT, LangfusePromptSource
 from simone.pipeline.search_stage import run_search
 from simone.search.exa_search import ExaSearch
 
@@ -20,7 +21,12 @@ TOPIC = "why we procrastinate"
 def test_plan_then_search_on_a_real_topic() -> None:
     settings = load_settings_from_env()
     client = LLMClient(settings, PINS)
-    planned = plan(TOPIC, client, today=date.today())
+    planned = plan(
+        TOPIC,
+        client,
+        today=date.today(),
+        prompt=LangfusePromptSource(client.langfuse).get(PLAN_PROMPT),
+    )
     print(f"\n==={TOPIC} ({planned.topic_type}, {planned.topic_type_confidence})")
     for query in planned.queries:
         print(f"query: {query}")

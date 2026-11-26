@@ -15,6 +15,7 @@ from simone.pipeline.plan import plan
 from simone.pipeline.prompt_store import (
     CROSS_CHECK_PROMPT,
     EXTRACT_PROMPT,
+    PLAN_PROMPT,
     LangfusePromptSource,
 )
 from simone.pipeline.quotes import widen_all
@@ -30,7 +31,12 @@ def test_synthesize_on_a_real_topic() -> None:
     settings = load_settings_from_env()
     client = LLMClient(settings, PINS)
     now = datetime.now(UTC)
-    planned = plan(TOPIC, client, today=now.date())
+    planned = plan(
+        TOPIC,
+        client,
+        today=now.date(),
+        prompt=LangfusePromptSource(client.langfuse).get(PLAN_PROMPT),
+    )
     found = run_search(planned.queries, ExaSearch(settings.exa_api_key, PINS))
     prompts = LangfusePromptSource(client.langfuse)
     extracted = extract_all(found.sources, TOPIC, client, prompt=prompts.get(EXTRACT_PROMPT))

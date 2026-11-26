@@ -1,4 +1,4 @@
-"""Plan stage: PlanOutput validation, the plan() call shape, and cheap guards on plan.md."""
+"""Plan stage: PlanOutput validation, the plan() call shape, and cheap guards on prompts/plan.md."""
 
 import json
 from datetime import date
@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from simone.llm.errors import StepName
 from simone.pipeline.plan import PlanOutput, plan
-from simone.pipeline.prompts import load_prompt
+from simone.pipeline.prompt_store import FetchedPrompt
+from tests.prompt_files import repo_prompt
 
 QUERIES = ["a basics", "b surprise", "c criticism", "d recent"]
 
@@ -120,11 +121,12 @@ class FakeLLM:
 def test_plan_calls_llm_with_step_prompt_and_topic() -> None:
     expected = PlanOutput.model_validate(make(topic_type="current"))
     llm = FakeLLM(expected)
-    result = plan("what's new with the iPhone", llm, today=date(2026, 11, 24))
+    fetched = FetchedPrompt(name="simone/plan", version=2, text="PLAN PROMPT FROM LANGFUSE")
+    result = plan("what's new with the iPhone", llm, today=date(2026, 11, 24), prompt=fetched)
     assert result is expected
     [(step, system, user, schema)] = llm.calls
     assert step == "plan"
-    assert system == load_prompt("plan")
+    assert system == "PLAN PROMPT FROM LANGFUSE"
     assert "<topic>what's new with the iPhone</topic>" in user
     assert "<today>2026-11-24</today>" in user
     assert schema is PlanOutput
@@ -135,7 +137,7 @@ def test_plan_calls_llm_with_step_prompt_and_topic() -> None:
 
 @pytest.fixture(scope="module")
 def prompt() -> str:
-    return load_prompt("plan").lower()
+    return repo_prompt("plan").lower()
 
 
 def test_prompt_asks_for_four_to_six_diverse_queries(prompt: str) -> None:
@@ -176,3 +178,9 @@ def test_prompt_tells_model_to_use_today_for_time_cues(prompt: str) -> None:
 def test_prompt_covers_all_four_angles_for_current_topics(prompt: str) -> None:
     assert "still cover all four angles" in prompt
     assert "favour recent angles" not in prompt
+
+
+def test_prompt_asks_for_english_queries_without_translating_names(prompt: str) -> None:
+    """Live finding 2026-11-26: a topic in Spanish produced Spanish queries and a Spanish brief."""
+    assert "every query in english" in prompt
+    assert "proper names" in prompt
