@@ -7,8 +7,8 @@ an experiment, and its verdicts are compared with the expected output.
 One item per fact of a graded run (owner, 2026-11-26), frozen at build time so every judge
 version is tested on exactly the same facts:
 
-- ``simone/judges/true/<split>`` (M3): the brief's topic and the fact. Nothing else, so the judge
-  stays independent of Simone's sources.
+- ``simone/judges/factual-accuracy/<split>`` (M3): the brief's topic and the fact. Nothing
+  else, so the judge stays independent of Simone's sources.
 - ``simone/judges/grounded/<split>`` (M2): the fact, its quotes and the page text Simone read for
   each quoted source.
 
@@ -33,8 +33,12 @@ DESCRIPTIONS: dict[Judge, str] = {
 }
 
 
+# Dataset folder names as the owner wants to see them in Langfuse (2026-11-26).
+FOLDERS: dict[Judge, str] = {"true": "factual-accuracy", "grounded": "grounded"}
+
+
 def dataset_name(judge: Judge, split: str) -> str:
-    return f"simone/judges/{judge}/{split}"
+    return f"simone/judges/{FOLDERS[judge]}/{split}"
 
 
 @dataclass(frozen=True)

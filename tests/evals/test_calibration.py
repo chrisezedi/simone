@@ -41,7 +41,7 @@ GRADE = GradedFact("C9", matches_quote="pass", true="fail", note="Pixel only.")
 
 
 def test_dataset_names_follow_judge_and_split() -> None:
-    assert dataset_name("true", "dev") == "simone/judges/true/dev"
+    assert dataset_name("true", "dev") == "simone/judges/factual-accuracy/dev"
     assert dataset_name("grounded", "validation") == "simone/judges/grounded/validation"
 
 
