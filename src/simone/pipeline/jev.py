@@ -8,6 +8,7 @@ Retry: one retry, after 1 s, on 408/429/5xx, a timeout or a connection error. An
 a second failure, raises ``JevError``. Response bodies and the key are never logged or kept.
 """
 
+import hashlib
 import time
 from collections.abc import Callable
 from typing import Literal, Protocol
@@ -39,6 +40,14 @@ SUPPORT_FALSE = (
     "example the passage says something may happen and the claim states it as fact, or the "
     "passage is about animals and the claim is about people"
 )
+
+
+def support_wording_id() -> str:
+    """A short fingerprint of the question wording above: changes whenever the wording does, so
+    each M2 eval run records exactly which wording it used (TypeSafe advises keeping the wording
+    in one place in code; git keeps its history)."""
+    wording = "\n".join((SUPPORT_INSTRUCTIONS, SUPPORT_TRUE, SUPPORT_FALSE))
+    return hashlib.sha256(wording.encode()).hexdigest()[:8]
 
 
 class JevError(Exception):

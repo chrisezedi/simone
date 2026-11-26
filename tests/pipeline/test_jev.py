@@ -14,6 +14,7 @@ from simone.pipeline.jev import (
     SUPPORT_TRUE,
     JevClient,
     JevError,
+    support_wording_id,
 )
 
 API_KEY = "sk-or-test-SECRET-123"
@@ -179,3 +180,9 @@ def test_each_response_cost_is_added_to_the_run_meter() -> None:
     with metered() as meter:
         client.support(CLAIM, ["p"])
     assert meter.summary()["jev"] == 0.0002
+
+
+def test_wording_fingerprint_is_short_and_stable() -> None:
+    first = support_wording_id()
+    assert len(first) == 8
+    assert first == support_wording_id()

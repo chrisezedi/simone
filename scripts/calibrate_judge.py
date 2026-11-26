@@ -4,8 +4,9 @@ the owner's grades.
     uv run python -m scripts.calibrate_judge factual-accuracy --split dev \
         --name judge-factual-accuracy-v1-sonnet
     uv run python -m scripts.calibrate_judge grounded --split dev --name judge-grounded-v1-jev
-    uv run python -m scripts.calibrate_judge all --split dev --name v1
-        (both judges, one after the other: judge-factual-accuracy-v1 and judge-grounded-v1)
+    uv run python -m scripts.calibrate_judge all --split dev --name first-baseline-judge-run
+        (both judges, one after the other: first-baseline-judge-run-factual-accuracy and
+        first-baseline-judge-run-grounded)
     ... --briefs 1 15     only the facts of these briefs (a quick trial)
     ... --model anthropic/claude-opus-5.5     try another model for the factual-accuracy judge
 
@@ -25,7 +26,7 @@ from langfuse.api import DatasetItem, NotFoundError
 from langfuse.experiment import ExperimentItemResult, TaskFunction
 
 from scripts.load_topics import langfuse_from_env
-from simone.config import JUDGE_PINS, ConfigError, load_settings_from_env
+from simone.config import JEV_MODEL, JUDGE_PINS, ConfigError, load_settings_from_env
 from simone.costs import metered
 from simone.evals.judges.calibrate import (
     ItemMark,
@@ -40,7 +41,7 @@ from simone.evals.judges.calibrate import (
 from simone.evals.judges.calibration import FOLDERS, Judge, dataset_name
 from simone.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
 from simone.llm.client import LLMClient
-from simone.pipeline.jev import JevClient
+from simone.pipeline.jev import JevClient, support_wording_id
 from simone.pipeline.prompt_store import LangfusePromptSource, PromptUnavailableError
 from simone.search.exa_search import ExaSearch
 
@@ -109,7 +110,7 @@ def _build_task(judge: Judge, lf: Langfuse, model: str | None) -> tuple[TaskFunc
     settings = load_settings_from_env()
     if judge == "grounded":
         return _task(grounded_task(jev=JevClient(settings.openrouter_api_key))), str(
-            run_metadata("grounded", "typesafe/jev", None)
+            run_metadata("grounded", JEV_MODEL, None, wording=support_wording_id())
         )
     pins = JUDGE_PINS
     if model is not None:
@@ -202,8 +203,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--name",
         required=True,
-        help="say what this judge version is; with 'all' it is a label: "
-        "each run is named judge-<judge>-<label>",
+        help="say what this judge version is; with 'all' each run is named <name>-<judge>",
     )
     parser.add_argument("--briefs", type=int, nargs="*", help="only these briefs (a trial)")
     parser.add_argument("--model", help="override the factual-accuracy judge's model")
@@ -223,7 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_one(
                 judge,
                 split=args.split,
-                run_name=f"judge-{folder}-{args.name}",
+                run_name=f"{args.name}-{folder}",
                 briefs=args.briefs,
                 model=args.model,
             )

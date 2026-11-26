@@ -173,11 +173,20 @@ def totals(marks: Sequence[ItemMark]) -> RunTotals:
     )
 
 
-def run_metadata(judge: str, model: str | None, prompt: FetchedPrompt | None) -> Mapping[str, str]:
-    """Experiment metadata (Langfuse wants string values)."""
+def run_metadata(
+    judge: str,
+    model: str | None,
+    prompt: FetchedPrompt | None,
+    *,
+    wording: str | None = None,
+) -> Mapping[str, str]:
+    """Experiment metadata (Langfuse wants string values): which model and which instructions a
+    run used (a Langfuse prompt version, or for Jev the fingerprint of its question wording)."""
     meta = {"judge": judge}
     if model is not None:
         meta["model"] = model
     if prompt is not None:
         meta["prompt"] = f"{prompt.name} v{prompt.version}"
+    if wording is not None:
+        meta["question_wording"] = wording
     return meta
