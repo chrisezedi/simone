@@ -8,8 +8,8 @@ GRADES = ("pass", "fail", "unsure")
 _BRIEF_SPLIT = re.compile(r"\n## (\d+)\. ")
 _TRACE = re.compile(r"Trace: `([0-9a-f]{32})`")
 _FACT = re.compile(
-    r"#### (C\d+) ·.*?- \*\*M3 matches its quote:\*\* (\w+)\n"
-    r"- \*\*M4 true:\*\* (\w+)\n- \*\*Note:\*\*([^\n]*)",
+    r"#### (C\d+) ·.*?- \*\*M2 matches its quote:\*\* (\w+)\n"
+    r"- \*\*M3 true:\*\* (\w+)\n- \*\*Note:\*\*([^\n]*)",
     re.S,
 )
 
@@ -58,8 +58,8 @@ def _brief(number: int, body: str) -> BriefGrades:
     facts = tuple(
         FactGrade(
             claim_id=m.group(1),
-            matches_quote=_grade(m.group(2), f"{m.group(1)} M3", number),
-            true=_grade(m.group(3), f"{m.group(1)} M4", number),
+            matches_quote=_grade(m.group(2), f"{m.group(1)} M2", number),
+            true=_grade(m.group(3), f"{m.group(1)} M3", number),
             note=m.group(4).strip(),
         )
         for m in _FACT.finditer(body)
@@ -67,9 +67,9 @@ def _brief(number: int, body: str) -> BriefGrades:
     if "### Whole brief" not in body:
         raise SheetError(f"brief {number}: no whole-brief section")
     whole = body[body.index("### Whole brief") :]
-    hook = _field(whole, "N2 has a genuinely surprising hook (1 or 0)", number)
+    hook = _field(whole, "N1 has a genuinely surprising hook (1 or 0)", number)
     if hook not in ("0", "1"):
-        raise SheetError(f"brief {number}: N2 is {hook!r}, expected 1 or 0")
+        raise SheetError(f"brief {number}: N1 is {hook!r}, expected 1 or 0")
     note = re.search(r"- \*\*Note:\*\*([^\n]*)", whole)
     other_part = whole.split("**Other issues:**", 1)
     other = (
@@ -81,10 +81,10 @@ def _brief(number: int, body: str) -> BriefGrades:
         number=number,
         trace_id=trace.group(1),
         facts=facts,
-        not_overstated=_grade(_field(whole, "M5 not overstated", number), "M5", number),
+        not_overstated=_grade(_field(whole, "M4 not overstated", number), "M4", number),
         disputed_credited=_grade(
-            _field(whole, "M7 disputed facts credited to a named source", number),
-            "M7",
+            _field(whole, "M5 disputed facts credited to a named source", number),
+            "M5",
             number,
             allow_na=True,
         ),

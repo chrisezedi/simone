@@ -348,7 +348,7 @@ def seed_validated_brief(engine: sa.Engine) -> str:
                 reason="K3 cites C99, which does not exist", rulebook_version=1,
             ),
             VerdictRow(
-                criterion="M3", source="code", claim_id="C1", verdict="pass",
+                criterion="M2", source="code", claim_id="C1", verdict="pass",
                 reason=None, rulebook_version=1,
             ),
         ]  # fmt: skip
@@ -375,7 +375,7 @@ class TestGetBrief:
                 "reason": "K3 cites C99, which does not exist",
             },
             {
-                "criterion": "M3", "check_name": "Quote check", "source": "code",
+                "criterion": "M2", "check_name": "Quote check", "source": "code",
                 "claim_id": "C1", "fact": c1_text, "verdict": "pass", "reason": None,
             },
         ]  # fmt: skip
@@ -390,7 +390,7 @@ class TestGetBrief:
                 db, brief_id, brief=make_brief(), passed=False, rulebook_version=1, pins=PINS,
                 verdicts=[
                     VerdictRow(
-                        criterion="M3", source="code", claim_id="C99", verdict="fail",
+                        criterion="M2", source="code", claim_id="C99", verdict="fail",
                         reason="not_found", rulebook_version=1,
                     )
                 ],

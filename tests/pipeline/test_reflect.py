@@ -69,7 +69,7 @@ def brief() -> Brief:
     )
 
 
-def problem(target: str = "K1", criterion: str = "M5") -> dict[str, str]:
+def problem(target: str = "K1", criterion: str = "M4") -> dict[str, str]:
     return {"criterion": criterion, "target": target, "problem": "p", "fix": "f"}
 
 
@@ -104,9 +104,9 @@ def test_bad_target_rejected(target: str) -> None:
 
 
 def test_criterion_is_limited_to_judged_reviewer_criteria() -> None:
-    for ok in ("M3", "M4", "M5", "M7"):
+    for ok in ("M2", "M3", "M4", "M5"):
         ReflectOutput.model_validate({"problems": [problem(criterion=ok)]})
-    for bad in ("M1", "M2", "M6"):
+    for bad in ("M1", "M6", "M7"):
         with pytest.raises(ValidationError):
             ReflectOutput.model_validate({"problems": [problem(criterion=bad)]})
 
@@ -155,11 +155,11 @@ def test_extra_fields_rejected() -> None:
 
 
 def test_passthrough_returns_problems() -> None:
-    llm = FakeLLM(output={"problems": [problem("C2", "M3"), problem("summary", "M5")]})
+    llm = FakeLLM(output={"problems": [problem("C2", "M2"), problem("summary", "M4")]})
     result = reflect(brief(), sources=SOURCES, llm=llm, prompt=PROMPT)
     assert result == [
-        ReflectorProblem(criterion="M3", target="C2", problem="p", fix="f"),
-        ReflectorProblem(criterion="M5", target="summary", problem="p", fix="f"),
+        ReflectorProblem(criterion="M2", target="C2", problem="p", fix="f"),
+        ReflectorProblem(criterion="M4", target="summary", problem="p", fix="f"),
     ]
 
 

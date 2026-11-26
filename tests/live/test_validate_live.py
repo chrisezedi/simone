@@ -44,16 +44,16 @@ def test_full_pipeline_validates_and_saves(session: Session, migrated_engine: sa
     print(f"\nSTATUS: {record.status}  PASSED: {record.passed}  ERROR: {record.error_detail}")
     print(f"RULEBOOK_VERSION: {record.rulebook_version}")
     m1 = [v for v in record.verdicts if v.criterion == "M1"]
-    m3 = [v for v in record.verdicts if v.criterion == "M3"]
+    m3 = [v for v in record.verdicts if v.criterion == "M2"]
     for v in m1:
         print(f"M1: {v.verdict}  reason={v.reason!r}")
     print(
-        f"M3: {sum(v.verdict == 'pass' for v in m3)} pass, "
+        f"M2: {sum(v.verdict == 'pass' for v in m3)} pass, "
         f"{sum(v.verdict == 'fail' for v in m3)} fail"
     )
     for v in m3:
         if v.verdict == "fail":
-            print(f"  M3 fail {v.claim_id}: {v.reason}")
+            print(f"  M2 fail {v.claim_id}: {v.reason}")
     if record.brief is not None:
         brief = record.brief
         print(

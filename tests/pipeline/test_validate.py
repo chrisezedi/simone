@@ -1,4 +1,4 @@
-"""validate_brief: each M1 invariant failing on its own, plus the per-claim M3 quote check."""
+"""validate_brief: each M1 invariant failing on its own, plus the per-claim M2 quote check."""
 
 from dataclasses import replace
 from datetime import UTC, date, datetime

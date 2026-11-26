@@ -315,7 +315,7 @@ class TestVerdicts:
                 reason=None, rulebook_version=1,
             ),
             VerdictRow(
-                criterion="M3", source="code", claim_id="C1", verdict="fail",
+                criterion="M2", source="code", claim_id="C1", verdict="fail",
                 reason="not_found", rulebook_version=1,
             ),
         ]  # fmt: skip
@@ -335,7 +335,7 @@ class TestVerdicts:
             session.execute(
                 sa.text(
                     "INSERT INTO verdicts (brief_id, criterion, source, verdict, rulebook_version) "
-                    "VALUES (:id, 'M4', 'code', 'pass', 1)"
+                    "VALUES (:id, 'M3', 'code', 'pass', 1)"
                 ),
                 {"id": brief_id},
             )
@@ -357,7 +357,7 @@ def two_verdicts() -> list[VerdictRow]:
             reason=None, rulebook_version=1,
         ),
         VerdictRow(
-            criterion="M3", source="code", claim_id="C1", verdict="fail",
+            criterion="M2", source="code", claim_id="C1", verdict="fail",
             reason="not_found", rulebook_version=1,
         ),
     ]  # fmt: skip

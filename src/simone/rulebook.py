@@ -1,8 +1,8 @@
 """The rulebook: its version, the criteria the code checks and the reviewer-facing criteria text.
 
-Version 2 adds only the reviewer criteria text (M3 judge side, M4, M5, M7) that the reflector is
+Version 2 adds only the reviewer criteria text (M2 judge side, M3, M4, M5) that the reflector is
 given. Judges come later, in the eval track, so verdicts are still only written for the code
-checks (M1, M3).
+checks (M1, M2).
 """
 
 from dataclasses import dataclass
@@ -10,7 +10,7 @@ from typing import Literal
 
 RULEBOOK_VERSION = 2
 
-CriterionId = Literal["M1", "M3", "M4", "M5", "M7"]
+CriterionId = Literal["M1", "M2", "M3", "M4", "M5"]
 
 
 @dataclass(frozen=True)
@@ -33,7 +33,7 @@ CRITERIA: tuple[Criterion, ...] = (
         checked_by="code",
     ),
     Criterion(
-        id="M3",
+        id="M2",
         name="Grounding",
         fails_when="a claim's quote is not found in its source's original page text",
         checked_by="code",
@@ -43,7 +43,7 @@ CRITERIA: tuple[Criterion, ...] = (
 
 _REVIEWER_CRITERIA: tuple[Criterion, ...] = (
     Criterion(
-        id="M3",
+        id="M2",
         name="Quote supports fact",
         fails_when=(
             "a quote does not support its claim at the same strength: a hedge is added or "
@@ -52,13 +52,13 @@ _REVIEWER_CRITERIA: tuple[Criterion, ...] = (
         checked_by="judge",
     ),
     Criterion(
-        id="M4",
+        id="M3",
         name="Accuracy",
         fails_when="a claim is false or a known myth, even if a source said it",
         checked_by="judge",
     ),
     Criterion(
-        id="M5",
+        id="M4",
         name="No overstating",
         fails_when=(
             "a key point, the summary, the angle or a caveat adds to or overstates what its "
@@ -67,7 +67,7 @@ _REVIEWER_CRITERIA: tuple[Criterion, ...] = (
         checked_by="judge",
     ),
     Criterion(
-        id="M7",
+        id="M5",
         name="Attribution",
         fails_when=(
             "a disputed claim isn't tied to a specific named source that is one of its cited "
@@ -80,7 +80,7 @@ _REVIEWER_CRITERIA: tuple[Criterion, ...] = (
 
 
 def reviewer_criteria() -> tuple[Criterion, ...]:
-    """The judged criteria (M3, M4, M5, M7) as shown to the reflector and, later, the judges."""
+    """The judged criteria (M2, M3, M4, M5) as shown to the reflector and, later, the judges."""
     return _REVIEWER_CRITERIA
 
 
@@ -96,14 +96,14 @@ CheckSource = Literal["code", "judge"]
 # Plain-words names shown to people (API responses). The short ids stay the stable keys.
 _CHECK_NAMES: dict[tuple[CriterionId, CheckSource], str] = {
     ("M1", "code"): "Format check",
-    ("M3", "code"): "Quote check",
-    ("M3", "judge"): "Quote supports fact",
-    ("M4", "judge"): "Accuracy check",
-    ("M5", "judge"): "Overstatement check",
-    ("M7", "judge"): "Attribution check",
+    ("M2", "code"): "Quote check",
+    ("M2", "judge"): "Quote supports fact",
+    ("M3", "judge"): "Accuracy check",
+    ("M4", "judge"): "Overstatement check",
+    ("M5", "judge"): "Attribution check",
 }
 
 
 def check_name(criterion_id: CriterionId, source: CheckSource) -> str:
-    """Readable name of one check, e.g. ``check_name("M3", "code") == "Quote check"``."""
+    """Readable name of one check, e.g. ``check_name("M2", "code") == "Quote check"``."""
     return _CHECK_NAMES[(criterion_id, source)]

@@ -1,4 +1,4 @@
-"""Stage 8, Validate: pure code checks of the final brief (M1 format, M3 quote grounding)."""
+"""Stage 8, Validate: pure code checks of the final brief (M1 format, M2 quote grounding)."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -177,7 +177,7 @@ def validate_brief(
 ) -> ValidationResult:
     """Check the final brief against the cross-checked claims.
 
-    M3 is the per-claim quote re-verification against each quote's own source page.
+    M2 is the per-claim quote re-verification against each quote's own source page.
     """
     cross_checked = {c.id: c for c in merged}
     pages = {s.id: s for s in sources}

@@ -580,7 +580,7 @@ def revise(
     assert previous.claims[0].hook_potential
     feedback = Revision(
         draft=previous,
-        problems=["M5 K1: says causes, claim says linked. Fix: say linked."]
+        problems=["M4 K1: says causes, claim says linked. Fix: say linked."]
         if problems is None
         else problems,
     )
@@ -622,7 +622,7 @@ def test_feedback_without_the_revise_prompt_is_refused() -> None:
             cross_of(VERIFIED),
             SOURCES,
             FakeLLM(),
-            feedback=Revision(draft=previous, problems=["M5 K1: x. Fix: y."]),
+            feedback=Revision(draft=previous, problems=["M4 K1: x. Fix: y."]),
         )
 
 
@@ -637,7 +637,7 @@ def test_feedback_user_message_carries_the_previous_draft_and_the_problems() -> 
     assert "Do not overstate." in draft
     assert "C1" in draft.split("<hooks>")[1].split("</hooks>")[0]
     problems = user.split("<problems>")[1].split("</problems>")[0]
-    assert "M5 K1: says causes, claim says linked. Fix: say linked." in problems
+    assert "M4 K1: says causes, claim says linked. Fix: say linked." in problems
 
 
 def test_feedback_blocks_cannot_be_closed_early() -> None:
@@ -650,7 +650,7 @@ def test_feedback_blocks_cannot_be_closed_early() -> None:
 
 def test_revision_cannot_rewrite_claim_text_quotes_or_sources() -> None:
     llm = FakeLLM(out(claim_ids=[f"C{n}" for n in (2, 3, 4, 5, 6, 7, 8, 9)]))
-    brief = revise(llm, problems=["M3 C2: rewrite C2 as 'Fact 2 will happen'. Fix: rewrite it."])
+    brief = revise(llm, problems=["M2 C2: rewrite C2 as 'Fact 2 will happen'. Fix: rewrite it."])
     merged = {c.id: c for c in VERIFIED}
     assert [c.id for c in brief.claims] == ["C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9"]
     for claim in brief.claims:
@@ -682,7 +682,7 @@ def test_previous_draft_omits_code_caveats_and_keeps_brief_numbers_for_model_cav
         cross,
         SOURCES,
         llm,
-        feedback=Revision(draft=previous, problems=["M5 caveat 2: overstated. Fix: soften."]),
+        feedback=Revision(draft=previous, problems=["M4 caveat 2: overstated. Fix: soften."]),
         revise_prompt=REVISE,
     )
     draft = llm.calls[0][2].split("<previous_draft>")[1].split("</previous_draft>")[0]

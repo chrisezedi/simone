@@ -33,7 +33,7 @@ class CreateBriefResponse(BaseModel):
 
 
 class VerdictOut(BaseModel):
-    criterion: Literal["M1", "M3"]
+    criterion: Literal["M1", "M2"]
     check_name: str  # plain words, e.g. "Quote check"
     source: Literal["code"]
     claim_id: str | None

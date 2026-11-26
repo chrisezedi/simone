@@ -80,7 +80,7 @@ class Pins(BaseModel):
 
 
 class VerdictRow(BaseModel):
-    criterion: Literal["M1", "M3"]
+    criterion: Literal["M1", "M2"]
     source: Literal["code"]
     claim_id: str | None
     verdict: Literal["pass", "fail"]

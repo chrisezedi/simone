@@ -29,7 +29,7 @@ _CLOSING_TAG = re.compile(r"</(\s*(?:claim|claims|draft|quote|source|item))", re
 class ReflectorProblem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    criterion: Literal["M3", "M4", "M5", "M7"]
+    criterion: Literal["M2", "M3", "M4", "M5"]
     target: str = Field(pattern=TARGET_PATTERN)
     # No maxLength in the schema (a long answer must not fail the call): too-long text is
     # truncated to MAX_TEXT by the validator below.

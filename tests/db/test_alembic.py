@@ -88,6 +88,37 @@ def test_upgrade_again_after_downgrade_is_clean(
     assert enum_names(blank_engine) == ENUMS
 
 
+def _criteria(engine: sa.Engine) -> list[str]:
+    with engine.connect() as connection:
+        rows = connection.execute(sa.text("SELECT criterion FROM verdicts ORDER BY id"))
+        return [str(row[0]) for row in rows]
+
+
+def test_0002_renumbers_saved_quote_checks_and_back(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0001")
+    with blank_engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO briefs (id, topic, origin, status, schema_version) "
+                "VALUES ('b1', 'Why is the sky blue?', 'api', 'error', 1)"
+            )
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO verdicts (brief_id, criterion, source, verdict, rulebook_version) "
+                "VALUES ('b1', 'M1', 'code', 'pass', 2), ('b1', 'M3', 'code', 'fail', 2)"
+            )
+        )
+
+    command.upgrade(alembic_config, "0002")
+    assert _criteria(blank_engine) == ["M1", "M2"]
+
+    command.downgrade(alembic_config, "0001")
+    assert _criteria(blank_engine) == ["M1", "M3"]
+
+
 def test_models_match_migrated_database(blank_engine: sa.Engine, alembic_config: Config) -> None:
     command.upgrade(alembic_config, "head")
 

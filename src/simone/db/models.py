@@ -65,7 +65,7 @@ class VerdictRecordRow(SQLModel, table=True):
 
     __tablename__ = "verdicts"
     __table_args__ = (
-        sa.CheckConstraint("criterion IN ('M1','M3')", name="ck_verdicts_criterion"),
+        sa.CheckConstraint("criterion IN ('M1','M2')", name="ck_verdicts_criterion"),
         sa.CheckConstraint("source IN ('code')", name="ck_verdicts_source"),
         sa.CheckConstraint("verdict IN ('pass','fail')", name="ck_verdicts_verdict"),
         sa.Index("idx_verdicts_brief", "brief_id", "criterion", "source", "claim_id", "created_at"),

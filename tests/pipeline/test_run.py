@@ -124,7 +124,7 @@ class FakeLLM:
         if index in self.reflect_errors:
             raise self.reflect_errors[index]
         criteria = self.reflect_script[index] if index < len(self.reflect_script) else []
-        # An entry is a criterion ("M5", targets K1) or "criterion:target" (e.g. "M3:C8").
+        # An entry is a criterion ("M4", targets K1) or "criterion:target" (e.g. "M2:C8").
         problems = [
             {
                 "criterion": c.split(":")[0],
@@ -514,7 +514,7 @@ def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
 ) -> None:
     brief_id = new_brief(factory)
     prompts = FakePrompts()
-    llm = FakeLLM(reflect_script=[["M5"], []])
+    llm = FakeLLM(reflect_script=[["M4"], []])
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, prompts=prompts))
     assert load(factory, brief_id).status == "complete"
@@ -527,7 +527,7 @@ def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
     reflect_systems = [system for step, system in llm.systems if step == "reflect"]
     assert len(reflect_systems) == 2
     for system in reflect_systems:
-        assert system.startswith("FAKE REFLECT PROMPT\n- M3 (") and system.endswith("\nEND")
+        assert system.startswith("FAKE REFLECT PROMPT\n- M2 (") and system.endswith("\nEND")
         assert "{{criteria}}" not in system
     synth_systems = [system for step, system in llm.systems if step == "synthesize"]
     assert len(synth_systems) == 2
@@ -781,7 +781,7 @@ def test_verdict_rows_are_one_m1_and_one_m3_per_claim(factory: SessionFactory) -
         ),
         *[
             VerdictRow(
-                criterion="M3", source="code", claim_id=f"C{n}", verdict="pass",
+                criterion="M2", source="code", claim_id=f"C{n}", verdict="pass",
                 reason=None, rulebook_version=RULEBOOK_VERSION,
             )
             for n in range(1, 9)
@@ -800,7 +800,7 @@ def test_m1_failure_still_saves_the_brief_with_passed_false(factory: SessionFact
     [m1] = [v for v in record.verdicts if v.criterion == "M1"]
     assert (m1.verdict, m1.claim_id) == ("fail", None)
     assert m1.reason == "summary cites C99, which does not exist"
-    assert all(v.verdict == "pass" for v in record.verdicts if v.criterion == "M3")
+    assert all(v.verdict == "pass" for v in record.verdicts if v.criterion == "M2")
 
 
 def test_m3_failure_makes_passed_false(
@@ -824,7 +824,7 @@ def test_m3_failure_makes_passed_false(
     _, record = run_one(factory, FakeLLM())
     assert (record.status, record.passed) == ("complete", False)
     failed = [v for v in record.verdicts if v.verdict == "fail"]
-    assert [(v.criterion, v.claim_id, v.reason) for v in failed] == [("M3", "C2", "not_found")]
+    assert [(v.criterion, v.claim_id, v.reason) for v in failed] == [("M2", "C2", "not_found")]
 
 
 def test_stops_quietly_when_brief_stops_running_during_synthesize(
@@ -1156,8 +1156,8 @@ class TestRunScores:
         m1 = Score(check_name("M1", "code"), 1.0, "BOOLEAN", None, {}, f"{'c' * 32}-m1")
         m3 = [
             Score(
-                check_name("M3", "code"), 1.0, "BOOLEAN", f"C{n}: ok", {"claim_id": f"C{n}"},
-                f"{'c' * 32}-m3-C{n}",
+                check_name("M2", "code"), 1.0, "BOOLEAN", f"C{n}: ok", {"claim_id": f"C{n}"},
+                f"{'c' * 32}-m2-C{n}",
             )
             for n in range(1, 9)
         ]  # fmt: skip
@@ -1332,7 +1332,7 @@ class TestReflectionLoop:
     def test_a_claim_rejected_for_m3_or_m4_is_not_offered_to_later_revisions(
         self, factory: SessionFactory
     ) -> None:
-        llm = reflecting([["M3:C8"], ["M4:C9"], []])
+        llm = reflecting([["M2:C8"], ["M3:C9"], []])
         run_two_sources(factory, llm)
         assert '<claim id="C8"' in llm.synth_users[0]
         assert '<claim id="C8"' not in llm.synth_users[1]
@@ -1340,14 +1340,14 @@ class TestReflectionLoop:
         assert '<claim id="C9"' not in llm.synth_users[2]
 
     def test_m5_and_m7_problems_do_not_remove_claims(self, factory: SessionFactory) -> None:
-        llm = reflecting([["M5:C8", "M7:C8"], []])
+        llm = reflecting([["M4:C8", "M5:C8"], []])
         run_two_sources(factory, llm)
         assert '<claim id="C8"' in llm.synth_users[1]
 
     def test_no_revision_when_rejections_leave_fewer_than_eight_claims(
         self, factory: SessionFactory
     ) -> None:
-        many = [f"M3:C{n}" for n in range(1, 20)]
+        many = [f"M2:C{n}" for n in range(1, 20)]
         llm = reflecting([many, []])
         brief_id, _ = run_two_sources(factory, llm)
         assert len(llm.synth_users) == 1  # the loop stops; draft 1 is kept
@@ -1359,7 +1359,7 @@ class TestReflectionLoop:
         self, factory: SessionFactory
     ) -> None:
         llm = reflecting(
-            [["M4:C8", "M5", "M5"], ["M5"] * 4, ["M5"] * 5],
+            [["M3:C8", "M4", "M4"], ["M4"] * 4, ["M4"] * 5],
             synth_ids_by_call={0: DRAFT_IDS[0], 1: DRAFT_IDS[1], 2: DRAFT_IDS[2]},
         )
         brief_id, tracer = run_two_sources(factory, llm)
@@ -1371,7 +1371,7 @@ class TestReflectionLoop:
         self, factory: SessionFactory
     ) -> None:
         llm = reflecting(
-            [["M3:C1", "M5", "M5"], ["M5"], ["M5"] * 2],
+            [["M2:C1", "M4", "M4"], ["M4"], ["M4"] * 2],
             synth_ids_by_call={0: DRAFT_IDS[0], 1: DRAFT_IDS[0], 2: DRAFT_IDS[0]},
         )
         brief_id, _ = run_two_sources(factory, llm)
@@ -1382,7 +1382,7 @@ class TestReflectionLoop:
         self, factory: SessionFactory
     ) -> None:
         error = LLMCallError("reflect", "timeout", "slow", None)
-        llm = reflecting([["M5"]], reflect_errors={1: error}, summary_ids_by_call={0: ["C99"]})
+        llm = reflecting([["M4"]], reflect_errors={1: error}, summary_ids_by_call={0: ["C99"]})
         brief_id, tracer = run_two_sources(factory, llm)
         assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
         assert tracer.root is not None
@@ -1400,25 +1400,25 @@ class TestReflectionLoop:
     def test_a_problem_draft_is_revised_and_a_clean_revision_stops_the_loop(
         self, factory: SessionFactory
     ) -> None:
-        llm = reflecting([["M5", "M3"], []])
+        llm = reflecting([["M4", "M2"], []])
         brief_id, _ = run_two_sources(factory, llm)
         assert (len(llm.synth_users), len(llm.reflect_users)) == (2, 2)
         assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
 
     def test_at_most_two_revisions_and_three_reflect_calls(self, factory: SessionFactory) -> None:
-        llm = reflecting([["M5"], ["M5"], ["M5"], ["M5"]])
+        llm = reflecting([["M4"], ["M4"], ["M4"], ["M4"]])
         run_two_sources(factory, llm)
         assert (len(llm.synth_users), len(llm.reflect_users)) == (3, 3)
 
     def test_the_revision_is_given_the_previous_draft_and_every_problem(
         self, factory: SessionFactory
     ) -> None:
-        llm = reflecting([["M5", "M7"], []])
+        llm = reflecting([["M4", "M5"], []])
         run_two_sources(factory, llm)
         revise_user = llm.synth_users[1]
         assert "<previous_draft>" in revise_user and "<problems>" in revise_user
         assert "problem 1" in revise_user and "fix 2" in revise_user
-        assert "M5" in revise_user and "M7" in revise_user
+        assert "M4" in revise_user and "M5" in revise_user
         assert "<previous_draft>" not in llm.synth_users[0]
 
     def test_code_problems_are_fed_to_the_revision_too(self, factory: SessionFactory) -> None:
@@ -1429,19 +1429,19 @@ class TestReflectionLoop:
         assert "summary cites C99, which does not exist" in llm.synth_users[1]
 
     def test_the_fewest_problems_wins(self, factory: SessionFactory) -> None:
-        llm = reflecting([["M5"] * 3, ["M5"], ["M5"] * 2])
+        llm = reflecting([["M4"] * 3, ["M4"], ["M4"] * 2])
         brief_id, _ = run_two_sources(factory, llm)
         assert saved_ids(factory, brief_id) == DRAFT_IDS[1]
 
     def test_ties_go_to_the_later_draft(self, factory: SessionFactory) -> None:
-        llm = reflecting([["M5"], ["M5"], ["M5"]])
+        llm = reflecting([["M4"], ["M4"], ["M4"]])
         brief_id, _ = run_two_sources(factory, llm)
         assert saved_ids(factory, brief_id) == DRAFT_IDS[2]
 
     def test_a_draft_with_an_m1_problem_is_set_aside_even_with_fewer_problems(
         self, factory: SessionFactory
     ) -> None:
-        llm = reflecting([["M5"] * 5, [], ["M5"] * 6], summary_ids_by_call={1: ["C99"]})
+        llm = reflecting([["M4"] * 5, [], ["M4"] * 6], summary_ids_by_call={1: ["C99"]})
         brief_id, _ = run_two_sources(factory, llm)
         record = load(factory, brief_id)
         assert saved_ids(factory, brief_id) == DRAFT_IDS[0]  # draft 3 has 6, draft 1 has 5
@@ -1451,7 +1451,7 @@ class TestReflectionLoop:
         self, factory: SessionFactory
     ) -> None:
         llm = reflecting(
-            [["M5"] * 3, ["M5"], ["M5"] * 2],
+            [["M4"] * 3, ["M4"], ["M4"] * 2],
             summary_ids_by_call={0: ["C99"], 1: ["C99"], 2: ["C99"]},
         )
         brief_id, _ = run_two_sources(factory, llm)
@@ -1460,12 +1460,12 @@ class TestReflectionLoop:
         assert (record.status, record.passed) == ("complete", False)
 
     def test_reflector_problems_are_not_stored_as_verdicts(self, factory: SessionFactory) -> None:
-        llm = reflecting([["M3", "M4", "M5", "M7"], []])
+        llm = reflecting([["M2", "M3", "M4", "M5"], []])
         brief_id, _ = run_two_sources(factory, llm)
         record = load(factory, brief_id)
         assert {(v.criterion, v.source) for v in record.verdicts} == {
             ("M1", "code"),
-            ("M3", "code"),
+            ("M2", "code"),
         }
         assert len(record.verdicts) == 1 + 8
         assert record.rulebook_version == RULEBOOK_VERSION == 2
@@ -1486,7 +1486,7 @@ class TestReflectionLoop:
 
     def test_a_revise_failure_keeps_the_best_draft_so_far(self, factory: SessionFactory) -> None:
         error = LLMCallError("synthesize", "timeout", "slow", None)
-        llm = reflecting([["M5", "M5"], [], []], synth_errors_by_call={1: error})
+        llm = reflecting([["M4", "M4"], [], []], synth_errors_by_call={1: error})
         brief_id, tracer = run_two_sources(factory, llm)
         assert load(factory, brief_id).status == "complete"
         assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
@@ -1498,7 +1498,7 @@ class TestReflectionLoop:
         self, factory: SessionFactory
     ) -> None:
         # the revision keeps only 2 resolvable claims, so no brief can be built from it
-        llm = reflecting([["M5"], []], synth_ids_by_call={1: ["C98", "C99", *DRAFT_IDS[0][:7]]})
+        llm = reflecting([["M4"], []], synth_ids_by_call={1: ["C98", "C99", *DRAFT_IDS[0][:7]]})
         brief_id, _ = run_two_sources(factory, llm)
         assert load(factory, brief_id).status == "complete"
         assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
@@ -1507,7 +1507,7 @@ class TestReflectionLoop:
         self, factory: SessionFactory
     ) -> None:
         error = LLMCallError("reflect", "timeout", "slow", None)
-        llm = reflecting([["M5"] * 4], reflect_errors={1: error})
+        llm = reflecting([["M4"] * 4], reflect_errors={1: error})
         brief_id, _ = run_two_sources(factory, llm)
         assert (len(llm.synth_users), len(llm.reflect_users)) == (2, 2)
         assert saved_ids(factory, brief_id) == DRAFT_IDS[0]
@@ -1524,7 +1524,7 @@ class TestReflectionLoop:
 
 class TestReflectionTrace:
     def test_each_round_has_reflect_and_revise_stages(self, factory: SessionFactory) -> None:
-        _, tracer = run_two_sources(factory, reflecting([["M5"], []]))
+        _, tracer = run_two_sources(factory, reflecting([["M4"], []]))
         assert tracer.root is not None
         names = [(c.name, c.kind) for c in tracer.root.children][7:]
         assert names == [
@@ -1539,19 +1539,19 @@ class TestReflectionTrace:
     def test_reflect_draft_reports_the_draft_and_problem_counts_by_criterion(
         self, factory: SessionFactory
     ) -> None:
-        _, tracer = run_two_sources(factory, reflecting([["M3", "M5", "M5"], []]))
+        _, tracer = run_two_sources(factory, reflecting([["M2", "M4", "M4"], []]))
         assert tracer.root is not None
         first, second = [c for c in tracer.root.children if c.name == "reflect-draft"]
         assert first.input == {"draft": 1} and second.input == {"draft": 2}
-        assert first.output == {"M3": 1, "M4": 0, "M5": 2, "M7": 0, "M1": 0, "total": 3}
-        assert second.output == {"M3": 0, "M4": 0, "M5": 0, "M7": 0, "M1": 0, "total": 0}
+        assert first.output == {"M2": 1, "M3": 0, "M4": 2, "M5": 0, "M1": 0, "total": 3}
+        assert second.output == {"M2": 0, "M3": 0, "M4": 0, "M5": 0, "M1": 0, "total": 0}
         listed = strings_in(first.metadata["problems"])
         assert {"problem 1", "problem 2", "problem 3"} <= set(listed)
 
     def test_reflect_and_revise_stages_name_the_prompt_version_they_used(
         self, factory: SessionFactory
     ) -> None:
-        _, tracer = run_two_sources(factory, reflecting([["M5"], []]))
+        _, tracer = run_two_sources(factory, reflecting([["M4"], []]))
         assert tracer.root is not None
         for node in tracer.root.children:
             if node.name == "reflect-draft":
@@ -1590,7 +1590,7 @@ class TestReflectionTrace:
     def test_revise_draft_reports_the_claims_added_and_removed(
         self, factory: SessionFactory
     ) -> None:
-        _, tracer = run_two_sources(factory, reflecting([["M5"], []]))
+        _, tracer = run_two_sources(factory, reflecting([["M4"], []]))
         assert tracer.root is not None
         revise = tracer.root.child("revise-draft")
         assert revise.input == {"draft": 2}
@@ -1599,13 +1599,13 @@ class TestReflectionTrace:
     def test_run_metadata_has_the_problem_counts_and_the_selected_draft(
         self, factory: SessionFactory
     ) -> None:
-        _, tracer = run_two_sources(factory, reflecting([["M5"] * 3, ["M5"], ["M5"] * 2]))
+        _, tracer = run_two_sources(factory, reflecting([["M4"] * 3, ["M4"], ["M4"] * 2]))
         assert tracer.root is not None
         assert tracer.root.metadata == {"draft_problem_counts": [3, 1, 2], "selected_draft": 2}
 
     def test_a_failed_reflect_has_no_count_in_the_metadata(self, factory: SessionFactory) -> None:
         error = LLMCallError("reflect", "timeout", "slow", None)
-        _, tracer = run_two_sources(factory, reflecting([["M5"] * 2], reflect_errors={1: error}))
+        _, tracer = run_two_sources(factory, reflecting([["M4"] * 2], reflect_errors={1: error}))
         assert tracer.root is not None
         assert tracer.root.metadata == {"draft_problem_counts": [2, None], "selected_draft": 1}
 
@@ -1615,7 +1615,7 @@ class TestReflectionTrace:
         tracer = RecordingTracer(
             trace_id="c" * 32, on_scores=lambda: seen.append(load(factory, brief_id).status)
         )
-        llm = reflecting([["M5"] * 3, ["M5"], ["M5"] * 2])
+        llm = reflecting([["M4"] * 3, ["M4"], ["M4"] * 2])
         run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources(), tracer))
         assert seen == ["complete"]
         [(_, scores)] = tracer.sent

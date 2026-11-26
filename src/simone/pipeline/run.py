@@ -71,8 +71,8 @@ REFLECTION_ROUNDS_SCORE = "Reflection rounds"
 SELECTED_DRAFT_SCORE = "Selected draft"
 REFLECTOR_PROBLEMS_SCORE = "Reflector problems"
 MAX_REVISIONS = 2
-REFLECTOR_CRITERIA = ("M3", "M4", "M5", "M7")
-REJECTING_CRITERIA = frozenset({"M3", "M4"})  # claim-level problems that remove the claim
+REFLECTOR_CRITERIA = ("M2", "M3", "M4", "M5")
+REJECTING_CRITERIA = frozenset({"M2", "M3"})  # claim-level problems that remove the claim
 
 # (brief_id, topic) -> None. Implementations never raise.
 PipelineRunner = Callable[[str, str], None]
@@ -167,7 +167,7 @@ def _verdict_rows(result: ValidationResult) -> list[VerdictRow]:
     )
     m3 = [
         VerdictRow(
-            criterion="M3",
+            criterion="M2",
             source="code",
             claim_id=v.claim_id,
             verdict="pass" if v.passed else "fail",
@@ -301,7 +301,7 @@ class _Draft:
 def _select_draft(drafts: list[_Draft]) -> _Draft:
     """Rank drafts; the first of these that differs decides.
 
-    1. A draft without a claim the reviewer rejected (M3 or M4, in any round) comes first, so
+    1. A draft without a claim the reviewer rejected (M2 or M3, in any round) comes first, so
        the pick never restores a drifted or false claim.
     2. M1-clean drafts come before M1-broken ones, reviewed or not.
     3. A reviewed draft comes before one whose review failed.
