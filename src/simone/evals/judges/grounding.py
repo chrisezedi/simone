@@ -14,13 +14,14 @@ The fact passes when at least half its quotes clearly back it; it fails when tha
 reach even counting every unsure quote as backing; otherwise it is unsure.
 """
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from math import ceil
 from typing import Literal
 
 from simone.pipeline.jev import PassageSupport
 from simone.pipeline.quotes import normalise
-from simone.pipeline.schemas import Brief, Claim
+from simone.pipeline.schemas import Brief, Claim, Quote
 
 PASSAGE_CHARS = 1500
 JEV_REQUEST_LIMIT = 30_000  # Jev runs slower and less accurately above ~32,000 characters
@@ -129,16 +130,23 @@ def verdict_for(statuses: list[QuoteStatus]) -> Verdict:
     return "unsure"
 
 
-def ground_claim(
-    claim: Claim, pages: dict[str, str], jev: PassageSupport, *, passage_chars: int = PASSAGE_CHARS
+def ground_fact(
+    claim_id: str,
+    fact: str,
+    quotes: Sequence[Quote],
+    pages: Mapping[str, str | None],
+    jev: PassageSupport,
+    *,
+    passage_chars: int = PASSAGE_CHARS,
 ) -> GroundingResult:
-    """Check every quote of ``claim`` against its page; one Jev request for the found ones.
+    """Check every quote of a fact against its page; one Jev request for the found ones.
 
-    Raises ``JevError`` when Jev fails after its retry (the caller records the fact as errored).
+    A page given as ``None`` (or absent) counts as unavailable. Raises ``JevError`` when Jev fails
+    after its retry (the caller records the fact as errored).
     """
     found: list[tuple[int, str]] = []  # (quote index, passage)
     results: list[QuoteResult | None] = []
-    for index, quote in enumerate(claim.quotes):
+    for index, quote in enumerate(quotes):
         page = pages.get(quote.source_id)
         if page is None:
             results.append(QuoteResult(quote.source_id, "no_page", None))
@@ -149,11 +157,11 @@ def ground_claim(
             continue
         results.append(None)
         found.append((index, passage))
-    budget = JEV_REQUEST_LIMIT - len(claim.text)
+    budget = JEV_REQUEST_LIMIT - len(fact)
     per_passage = budget // max(len(found), 1)
-    nouls = jev.support(claim.text, [p[:per_passage] for _, p in found]) if found else []
+    nouls = jev.support(fact, [p[:per_passage] for _, p in found]) if found else []
     for (index, _), noul in zip(found, nouls, strict=True):
-        results[index] = QuoteResult(claim.quotes[index].source_id, _status(noul), noul)
+        results[index] = QuoteResult(quotes[index].source_id, _status(noul), noul)
     quote_results = [r for r in results if r is not None]
     statuses = [r.status for r in quote_results]
     if any(s == "no_page" for s in statuses):
@@ -164,7 +172,18 @@ def ground_claim(
             verdict = "unsure"
     else:
         verdict = verdict_for(statuses)
-    return GroundingResult(claim.id, verdict, quote_results)
+    return GroundingResult(claim_id, verdict, quote_results)
+
+
+def ground_claim(
+    claim: Claim,
+    pages: Mapping[str, str | None],
+    jev: PassageSupport,
+    *,
+    passage_chars: int = PASSAGE_CHARS,
+) -> GroundingResult:
+    """``ground_fact`` for one claim of a brief."""
+    return ground_fact(claim.id, claim.text, claim.quotes, pages, jev, passage_chars=passage_chars)
 
 
 def ground_brief(
