@@ -523,6 +523,8 @@ def list_briefs(
 # --- API briefs that passed before the judges gate existed ---------------------------------
 
 PASSED_BEFORE_GATE = "passed before the gate existed"
+# The reason a retired brief shows on the board (its card shows "Retired: ..." text as it is).
+RETIRED_DETAIL = "Retired: made before fact-checking existed"
 
 
 @dataclass(frozen=True)
@@ -555,15 +557,16 @@ def list_ungated_passed_briefs(session: Session) -> list[UngatedBrief]:
 def unpass_ungated_briefs(
     session: Session, brief_ids: Sequence[str], *, reason: str
 ) -> list[UngatedBrief]:
-    """Set ``passed = false`` on those of ``brief_ids`` that are still ungated passed API
-    briefs, each with a ``status_changed`` event, in one transaction. Returns the briefs changed
+    """Set ``passed = false`` and the retired reason (``RETIRED_DETAIL``) on those of
+    ``brief_ids`` that are still ungated passed API briefs, each with a ``status_changed`` event,
+    in one transaction. Returns the briefs changed
     (oldest first); any other id is left alone."""
     if not brief_ids:
         return []
     stmt = (
         update(BriefRow)
         .where(col(BriefRow.id).in_(list(brief_ids)), *_ungated_passed())
-        .values(passed=False, updated_at=sa.func.now())
+        .values(passed=False, error_detail=RETIRED_DETAIL, updated_at=sa.func.now())
         .returning(col(BriefRow.id), col(BriefRow.topic))
     )
     with _unit_of_work(session):

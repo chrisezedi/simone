@@ -858,6 +858,7 @@ class TestUngatedBriefs:
         record = get_brief(session, brief_id)
         assert record is not None
         assert (record.status, record.passed, record.judged_with) == ("complete", False, None)
+        assert record.error_detail == "Retired: made before fact-checking existed"
         assert record.brief is not None  # still readable
         assert record.brief.model_dump() == make_brief().model_dump()
         assert updated_at(session, brief_id) > before
