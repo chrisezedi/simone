@@ -3,9 +3,11 @@
 import pytest
 from fastapi import FastAPI
 
-from simone.api.app import build_app_from_environ, build_pipeline_runner
-from simone.config import ConfigError, load_settings
+from simone.api.app import build_app_from_environ, build_gate_factory, build_pipeline_runner
+from simone.config import JUDGE_PINS, PINS, ConfigError, load_settings
 from simone.db.connection import make_engine, session_factory
+from simone.llm.client import LLMClient
+from simone.pipeline.prompt_store import FetchedPrompt
 
 REQUIRED = {
     "OPENROUTER_API_KEY": "or-key",
@@ -33,3 +35,14 @@ def test_build_app_from_environ_wires_the_real_runner_without_network() -> None:
     )
     assert callable(runner.run)
     assert callable(runner.flush)
+
+
+def test_the_gate_judges_share_the_pipeline_llm_and_the_locked_judge_pin() -> None:
+    settings = load_settings(REQUIRED)
+    llm = LLMClient(settings, PINS, tracing_enabled=False)
+    prompt = FetchedPrompt(name="simone/judge-true", version=1, text="Judge.")
+    judges = build_gate_factory(settings, llm)(prompt)
+    assert judges.llm is llm
+    assert judges.prompt == prompt
+    assert judges.m3_pin == PINS.steps["judge_true"] == JUDGE_PINS.steps["judge_true"]
+    assert judges.jev_model == "typesafe/jev-1.14"

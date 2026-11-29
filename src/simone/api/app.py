@@ -31,7 +31,14 @@ from simone.api.models import (
     ErrorOut,
     VerdictOut,
 )
-from simone.config import PINS, ConfigError, Settings, load_settings, load_settings_from_env
+from simone.config import (
+    JUDGE_PINS,
+    PINS,
+    ConfigError,
+    Settings,
+    load_settings,
+    load_settings_from_env,
+)
 from simone.db.briefs_repo import (
     Origin,
     Status,
@@ -42,7 +49,9 @@ from simone.db.briefs_repo import (
 )
 from simone.db.connection import SessionFactory, make_engine, session_factory
 from simone.llm.client import LLMClient
-from simone.pipeline.prompt_store import LangfusePromptSource
+from simone.pipeline.gate import GateFactory, GateJudges
+from simone.pipeline.jev import JevClient
+from simone.pipeline.prompt_store import FetchedPrompt, LangfusePromptSource
 from simone.pipeline.run import PipelineDeps, PipelineRunner, make_runner
 from simone.search.exa_search import ExaSearch
 from simone.tracing import LangfuseTracer
@@ -239,8 +248,21 @@ class BuiltRunner:
     langfuse: Langfuse  # the pipeline's own client, so an experiment's spans nest with it
 
 
+def build_gate_factory(settings: Settings, llm: LLMClient) -> GateFactory:
+    """The judges gate's judges: the pipeline's one LLM client (its pins include ``judge_true``),
+    Exa with the judge's own settings, and Jev, as the grounded judge uses it. No network calls."""
+    search = ExaSearch(settings.exa_api_key, JUDGE_PINS)  # 5 results of up to 4,000 characters
+    jev = JevClient(settings.openrouter_api_key)
+    pin = PINS.steps["judge_true"]
+
+    def judges(prompt: FetchedPrompt) -> GateJudges:
+        return GateJudges(search=search, llm=llm, prompt=prompt, jev=jev, m3_pin=pin)
+
+    return judges
+
+
 def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltRunner:
-    """The real pipeline: LLMClient, a LangfuseTracer on its client, ExaSearch.
+    """The real pipeline: LLMClient, a LangfuseTracer on its client, ExaSearch, the gate's judges.
 
     No network calls."""
     llm = LLMClient(settings, PINS, tracing_enabled=True)
@@ -252,6 +274,7 @@ def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltR
         clock=lambda: datetime.now(UTC),
         pins=PINS,
         prompts=LangfusePromptSource(llm.langfuse),  # fetched per run; no local fallback
+        gate=build_gate_factory(settings, llm),
         tracer=LangfuseTracer(llm.langfuse),  # the client LLMClient configured, not a second one
     )
     return BuiltRunner(run=make_runner(deps), flush=llm.flush, langfuse=llm.langfuse)

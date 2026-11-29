@@ -25,8 +25,22 @@ REQUIRED_VARIABLES = (
 DEFAULT_MAX_CONCURRENT_RUNS = 2
 DEFAULT_PORT = 8000
 
+# The factual-accuracy (M3) judge: an Anthropic model (owner), a different family from the
+# writer (OpenAI) and the reviewer (Gemini). Sonnet vs Opus is settled by agreement with the
+# owner's grades. Shared by the pipeline's gate (PINS) and calibration (JUDGE_PINS), so the two
+# cannot drift apart.
+JUDGE_TRUE_PIN = StepPin(
+    model="anthropic/claude-sonnet-5.5", provider="anthropic", reasoning_effort="medium"
+)
+
+# The judge version the gate runs is locked here, next to its model (ADR 0012): the exact
+# ``simone/judge-true`` prompt version, fetched from Langfuse by version, never by label.
+# Calibration runs this version by default. Change it only after the candidate's calibration
+# meets the thresholds below.
+JUDGE_TRUE_PROMPT_VERSION = 1
+
 # Copied into briefs.pins on every run. Writer steps are pinned to provider "openai"
-# (build note L6).
+# (build note L6). ``judge_true`` is the judges gate's factual-accuracy judge.
 PINS = Pins(
     steps={
         "plan": StepPin(model="openai/gpt-6-luna", provider="openai"),
@@ -42,20 +56,16 @@ PINS = Pins(
         "reflect": StepPin(
             model="google/gemini-4-argon", provider="google-ai-studio", reasoning_effort="medium"
         ),
+        "judge_true": JUDGE_TRUE_PIN,
     },
     embedding_model="openai/text-embedding-3-small",
     exa={"type": "auto", "num_results": 5, "max_characters": 20000},
 )
 
-# The M3 eval's judge (feature 7): an Anthropic model (owner), a different family from the
-# writer (OpenAI) and the reviewer (Gemini). Sonnet vs Opus is settled by agreement with the
-# owner's grades. Its Exa search is smaller than Simone's: 5 results of up to 4,000 characters.
+# The M3 judge on its own (calibration, and the gate's Exa settings). Its Exa search is smaller
+# than Simone's: 5 results of up to 4,000 characters.
 JUDGE_PINS = Pins(
-    steps={
-        "judge_true": StepPin(
-            model="anthropic/claude-sonnet-5.5", provider="anthropic", reasoning_effort="medium"
-        ),
-    },
+    steps={"judge_true": JUDGE_TRUE_PIN},
     exa={"type": "auto", "num_results": 5, "max_characters": 4000},
 )
 

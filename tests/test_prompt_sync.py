@@ -73,6 +73,7 @@ class FakeLangfuse:
         self,
         name: str,
         *,
+        version: int | None = None,
         label: str | None = None,
         type: Literal["text"] = "text",
         cache_ttl_seconds: int | None = None,

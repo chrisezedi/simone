@@ -14,9 +14,10 @@ from pydantic import BaseModel
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlmodel import Session
 
-from simone.config import PINS
+from simone.config import JUDGE_TRUE_PROMPT_VERSION, PINS
 from simone.db.briefs_repo import (
     BriefRecord,
+    Judged,
     Origin,
     Pins,
     VerdictRow,
@@ -33,11 +34,12 @@ from simone.pipeline.extract import ExtractOutput
 from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
 from simone.pipeline.reflect import ReflectOutput
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
-from simone.pipeline.schemas import Brief
+from simone.pipeline.schemas import Brief, GatedBrief
 from simone.pipeline.synthesize import SynthOutput
 from simone.rulebook import RULEBOOK_VERSION, check_name
 from simone.search.exa_search import SearchError, SearchHit, SearchResponse
 from simone.tracing import JsonValue, RunSpan, Score, Tracer, excerpt
+from tests.fake_judges import FakeGate, FakeJudgeLLM
 from tests.fake_tracer import RecordingTracer
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
@@ -73,6 +75,7 @@ class FakeLLM:
     summary_ids_by_call: dict[int, list[str]] = field(default_factory=dict)
     synth_errors_by_call: dict[int, Exception] = field(default_factory=dict)
     systems: list[tuple[StepName, str]] = field(default_factory=list)  # every call, in order
+    fact_texts: list[str] | None = None  # distinct extracted facts (default: all "A fact.")
 
     def structured[T: BaseModel](
         self, step: StepName, *, system: str, user: str, schema: type[T]
@@ -164,8 +167,9 @@ class FakeLLM:
         for source_id, error in self.extract_errors.items():
             if f'<source id="{source_id}"' in user:
                 raise error
-        claim = {"text": "A fact.", "quote": QUOTE, "hedged": False}
-        return schema.model_validate({"claims": [claim] * self.claims_per_source})
+        texts = self.fact_texts or ["A fact."] * self.claims_per_source
+        claims = [{"text": text, "quote": QUOTE, "hedged": False} for text in texts]
+        return schema.model_validate({"claims": claims})
 
 
 def hit(url: str, rank: int, text: str | None = BODY) -> SearchHit:
@@ -192,6 +196,7 @@ REVISE_TEXT = "FAKE REVISE PROMPT"
 PLAN_TEXT = "FAKE PLAN PROMPT"
 EXTRACT_TEXT = "FAKE EXTRACT PROMPT"
 CROSS_CHECK_TEXT = "FAKE CROSS-CHECK PROMPT"
+JUDGE_TEXT = "FAKE JUDGE-TRUE PROMPT v1"
 PROMPT_TEXTS = {
     "simone/plan": (2, PLAN_TEXT),
     "simone/extract": (7, EXTRACT_TEXT),
@@ -209,12 +214,22 @@ class FakePrompts:
     fail_name: str | None = None  # with ``error``: only this prompt fails (None: every prompt)
     asked: list[str] = field(default_factory=list)
 
+    versions: list[tuple[str, int]] = field(default_factory=list)  # exact-version fetches
+
     def get(self, name: str) -> FetchedPrompt:
         self.asked.append(name)
         if self.error is not None and self.fail_name in (None, name):
             raise self.error
         version, text = PROMPT_TEXTS[name]
         return FetchedPrompt(name=name, version=version, text=text)
+
+    def get_version(self, name: str, version: int) -> FetchedPrompt:
+        self.asked.append(name)
+        self.versions.append((name, version))
+        if self.error is not None and self.fail_name in (None, name):
+            raise self.error
+        assert name == "simone/judge-true"
+        return FetchedPrompt(name=name, version=version, text=JUDGE_TEXT)
 
 
 @pytest.fixture
@@ -224,9 +239,9 @@ def factory(session: Session, migrated_engine: sa.Engine) -> SessionFactory:
     return session_factory(migrated_engine)
 
 
-def new_brief(factory: SessionFactory) -> str:
+def new_brief(factory: SessionFactory, origin: Origin = "api") -> str:
     with factory() as db:
-        return create_running_brief(db, topic=TOPIC, origin="api", forced=False)
+        return create_running_brief(db, topic=TOPIC, origin=origin, forced=False)
 
 
 def load(factory: SessionFactory, brief_id: str) -> BriefRecord:
@@ -242,6 +257,7 @@ def deps_for(
     search: FakeSearch,
     tracer: Tracer | None = None,
     prompts: FakePrompts | None = None,
+    gate: FakeGate | None = None,
 ) -> PipelineDeps:
     deps = PipelineDeps(
         llm=llm,
@@ -250,6 +266,7 @@ def deps_for(
         clock=lambda: NOW,
         pins=PINS,
         prompts=FakePrompts() if prompts is None else prompts,
+        gate=FakeGate() if gate is None else gate,  # judges that pass every fact
     )
     return deps if tracer is None else replace(deps, tracer=tracer)
 
@@ -303,11 +320,12 @@ class CompleteBrief(Protocol):
         session: Session,
         brief_id: str,
         *,
-        brief: Brief,
+        brief: Brief | GatedBrief,
         passed: bool,
         verdicts: list[VerdictRow],
         rulebook_version: int,
         pins: Pins,
+        judged: Judged | None = None,
     ) -> bool: ...
 
 
@@ -322,11 +340,12 @@ def flaky_complete(failures: int) -> CompleteBrief:
         session: Session,
         brief_id: str,
         *,
-        brief: Brief,
+        brief: Brief | GatedBrief,
         passed: bool,
         verdicts: list[VerdictRow],
         rulebook_version: int,
         pins: Pins,
+        judged: Judged | None = None,
     ) -> bool:
         nonlocal remaining
         if remaining > 0:
@@ -334,7 +353,7 @@ def flaky_complete(failures: int) -> CompleteBrief:
             raise blip()
         return complete_brief(
             session, brief_id, brief=brief, passed=passed, verdicts=verdicts,
-            rulebook_version=rulebook_version, pins=pins,
+            rulebook_version=rulebook_version, pins=pins, judged=judged,
         )  # fmt: skip
 
     return wrapper
@@ -388,6 +407,7 @@ def test_insufficient_save_is_retried_once(
         error_detail: str | None,
         rulebook_version: int | None,
         pins: Pins,
+        judged: Judged | None = None,
     ) -> bool:
         nonlocal calls
         calls += 1
@@ -396,6 +416,7 @@ def test_insufficient_save_is_retried_once(
         return real(
             session, brief_id, status=status, passed=passed, brief=brief,
             error_detail=error_detail, rulebook_version=rulebook_version, pins=pins,
+            judged=judged,
         )  # fmt: skip
 
     monkeypatch.setattr("simone.pipeline.run.finish_brief", flaky_finish)
@@ -464,7 +485,9 @@ def test_a_prompt_that_cannot_be_fetched_ends_the_run_before_any_paid_call(
     assert (llm.systems, search.asked) == ([], [])
 
 
-@pytest.mark.parametrize("name", ["simone/extract", "simone/cross_check", "simone/revise"])
+@pytest.mark.parametrize(
+    "name", ["simone/extract", "simone/cross_check", "simone/revise", "simone/judge-true"]
+)
 def test_any_of_the_four_prompts_failing_ends_the_run_before_any_paid_call(
     factory: SessionFactory, name: str
 ) -> None:
@@ -507,7 +530,9 @@ def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
         "simone/cross_check",
         "simone/reflect",
         "simone/revise",
+        "simone/judge-true",
     ]
+    assert prompts.versions == [("simone/judge-true", JUDGE_TRUE_PROMPT_VERSION)]
     reflect_systems = [system for step, system in llm.systems if step == "reflect"]
     assert len(reflect_systems) == 2
     for system in reflect_systems:
@@ -635,8 +660,9 @@ def test_fewer_than_eight_extracted_claims_is_insufficient(factory: SessionFacto
 
 
 def test_quotes_not_on_their_page_are_kept_for_the_m2_eval(factory: SessionFactory) -> None:
-    """Owner, 2026-11-26: Simone no longer drops claims whose quote isn't on the page."""
-    brief_id = new_brief(factory)
+    """Owner, 2026-11-26: Simone no longer drops claims whose quote isn't on the page (on an API
+    brief the gate's grounded judge removes them; an experiment brief skips the gate)."""
+    brief_id = new_brief(factory, "experiment")
     search = FakeSearch([hit("https://a.com/1", 1, text="A page that never says the quote.")])
     run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
     record = load(factory, brief_id)
@@ -757,15 +783,17 @@ def test_synthesize_llm_error_becomes_error_detail(factory: SessionFactory) -> N
     )
 
 
-def run_one(factory: SessionFactory, llm: FakeLLM) -> tuple[str, BriefRecord]:
-    brief_id = new_brief(factory)
+def run_one(
+    factory: SessionFactory, llm: FakeLLM, origin: Origin = "api"
+) -> tuple[str, BriefRecord]:
+    brief_id = new_brief(factory, origin)
     search = FakeSearch([hit("https://a.com/1", 1)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     return brief_id, load(factory, brief_id)
 
 
-def test_the_only_verdict_row_is_m1(factory: SessionFactory) -> None:
-    _, record = run_one(factory, FakeLLM())
+def test_an_experiment_briefs_only_verdict_row_is_m1(factory: SessionFactory) -> None:
+    _, record = run_one(factory, FakeLLM(), "experiment")
     assert record.verdicts == [
         VerdictRow(
             criterion="M1", source="code", claim_id=None, verdict="pass",
@@ -802,6 +830,170 @@ def test_stops_quietly_when_brief_stops_running_during_synthesize(
     assert (record.status, record.error_detail) == ("error", "interrupted")
     assert record.verdicts == []
     assert record.brief is None
+
+
+# --- the judges gate ---------------------------------------------------------------------------
+
+TEN_FACTS = [f"fact number {n}" for n in range(1, 11)]
+TEN_IDS = [f"C{n}" for n in range(1, 11)]
+
+
+def gated_run(
+    factory: SessionFactory,
+    gate: FakeGate,
+    *,
+    origin: Origin = "api",
+    summary_claim_ids: list[str] | None = None,
+    prompts: FakePrompts | None = None,
+) -> tuple[str, BriefRecord, FakeLLM]:
+    brief_id = new_brief(factory, origin)
+    llm = FakeLLM(fact_texts=TEN_FACTS, synth_ids=TEN_IDS, summary_claim_ids=summary_claim_ids)
+    search = FakeSearch([hit("https://a.com/1", 1)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, prompts=prompts, gate=gate))
+    return brief_id, load(factory, brief_id), llm
+
+
+def event_details(factory: SessionFactory, brief_id: str) -> list[tuple[str, JsonValue]]:
+    with factory() as db:
+        rows = db.execute(
+            sa.text("SELECT kind, detail FROM brief_events WHERE brief_id = :id ORDER BY id"),
+            {"id": brief_id},
+        ).all()
+    return [(str(r[0]), r[1]) for r in rows]
+
+
+def judge_rows(record: BriefRecord, claim_id: str) -> list[VerdictRow]:
+    return [v for v in record.verdicts if v.source == "judge" and v.claim_id == claim_id]
+
+
+class TestJudgesGate:
+    def test_an_api_brief_is_saved_gated_with_every_judge_row_and_the_judged_event(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = FakeGate(
+            llm=FakeJudgeLLM(verdicts={"fact number 9": "fail", "fact number 10": "unsure"})
+        )
+        brief_id, record, _ = gated_run(factory, gate, summary_claim_ids=["C9"])
+        assert (record.status, record.passed, record.schema_version) == ("complete", True, 2)
+        assert record.brief is not None
+        assert record.brief.summary is None  # it cited the removed C9
+        assert [c.id for c in record.brief.claims] == [i for i in TEN_IDS if i != "C9"]
+        assert "fact number 9" not in json.dumps(record.brief.model_dump(mode="json"))
+        # One M1 row, then one row per fact per judge, removed facts included.
+        assert [(v.criterion, v.source) for v in record.verdicts[:1]] == [("M1", "code")]
+        assert len(record.verdicts) == 1 + 2 * 10
+        c9 = judge_rows(record, "C9")
+        assert [(v.criterion, v.verdict, v.outcome) for v in c9] == [
+            ("M2", "pass", "removed"),
+            ("M3", "fail", "removed"),
+        ]
+        m2, m3 = c9
+        assert (m2.judge_model, m2.judge_provider, m2.prompt_version) == (
+            "typesafe/jev-1.14", None, None,
+        )  # fmt: skip
+        assert (m3.judge_model, m3.judge_provider, m3.prompt_version) == (
+            "anthropic/claude-sonnet-5.5", "anthropic", "simone/judge-true@1",
+        )  # fmt: skip
+        assert m3.reason == "reason for fact number 9"
+        assert m3.judge_sources == [{"url": "https://ev.com", "title": "Ev", "line": "a line"}]
+        assert m3.fact == {
+            "text": "fact number 9",
+            "quotes": [{"source_id": "S1", "text": QUOTE}],
+            "source_ids": ["S1"],
+        }
+        assert {v.outcome for v in judge_rows(record, "C10")} == {"unsure"}
+        assert {v.outcome for v in judge_rows(record, "C1")} == {"kept"}
+        assert event_details(factory, brief_id) == [
+            ("created", None),
+            (
+                "judged",
+                {
+                    "judged": 10,
+                    "removed": ["C9"],
+                    "unsure": ["C10"],
+                    "deleted_elements": ["summary"],
+                },
+            ),
+            ("status_changed", {"from": "running", "to": "complete"}),
+        ]
+        assert record.judged_with is not None
+        m3_version = record.judged_with["M3"]
+        assert isinstance(m3_version, dict)
+        assert m3_version["prompt_version"] == "simone/judge-true@1"
+        assert record.pins is not None and "judge_true" in record.pins.steps
+
+    def test_the_gate_runs_the_locked_judge_prompt_on_the_page_text_read_this_run(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = FakeGate()
+        gated_run(factory, gate)
+        assert gate.prompts == [
+            FetchedPrompt(name="simone/judge-true", version=JUDGE_TRUE_PROMPT_VERSION,
+                          text=JUDGE_TEXT)
+        ]  # fmt: skip
+        assert set(gate.llm.systems) == {JUDGE_TEXT}
+        assert sorted(gate.llm.asked) == sorted(TEN_FACTS)
+        assert sorted(gate.jev.asked) == sorted(TEN_FACTS)  # every quote was found on its page
+
+    def test_an_experiment_brief_skips_the_gate(self, factory: SessionFactory) -> None:
+        gate = FakeGate()
+        prompts = FakePrompts()
+        _, record, _ = gated_run(factory, gate, origin="experiment", prompts=prompts)
+        assert (record.status, record.passed, record.schema_version) == ("complete", True, 1)
+        assert record.judged_with is None
+        assert [(v.criterion, v.source) for v in record.verdicts] == [("M1", "code")]
+        assert (gate.prompts, gate.llm.asked) == ([], [])
+        assert "simone/judge-true" not in prompts.asked
+
+    def test_an_api_brief_failing_the_format_check_is_not_judged(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = FakeGate()
+        _, record, _ = gated_run(factory, gate, summary_claim_ids=["C99"])
+        assert (record.status, record.passed, record.schema_version) == ("complete", False, 1)
+        assert record.judged_with is None
+        assert gate.llm.asked == []
+
+    def test_fewer_than_8_verified_facts_is_insufficient_with_the_judge_rows_saved(
+        self, factory: SessionFactory
+    ) -> None:
+        failing = {"fact number 1": "fail", "fact number 2": "unsure", "fact number 3": "fail"}
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts=failing))
+        brief_id, record, _ = gated_run(factory, gate)
+        assert (record.status, record.error_detail) == ("insufficient", "not enough verified facts")
+        assert record.brief is None
+        assert len([v for v in record.verdicts if v.source == "judge"]) == 20
+        assert {v.outcome for v in judge_rows(record, "C1")} == {"removed"}
+        assert record.judged_with is not None
+        kinds = [kind for kind, _ in event_details(factory, brief_id)]
+        assert kinds == ["created", "judged", "status_changed"]
+
+    def test_a_judge_failure_ends_the_brief_as_error(self, factory: SessionFactory) -> None:
+        error = LLMCallError("judge_true", "http", "boom", 502)
+        gate = FakeGate(llm=FakeJudgeLLM(errors={"fact number 4": error}))
+        _, record, _ = gated_run(factory, gate)
+        assert (record.status, record.error_detail) == (
+            "error",
+            "fact check could not run: openrouter:judge_true: http (502)",
+        )
+        assert record.brief is None
+
+    def test_judging_is_counted_in_the_run_cost(self, factory: SessionFactory) -> None:
+        tracer = RecordingTracer()
+        brief_id = new_brief(factory)
+        llm = FakeLLM(fact_texts=TEN_FACTS, synth_ids=TEN_IDS)
+        search = FakeSearch([hit("https://a.com/1", 1)])
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, tracer, gate=FakeGate()))
+        assert tracer.root is not None
+        cost = tracer.root.metadata["cost_usd"]
+        assert isinstance(cost, dict)
+        assert cost["jev"] == pytest.approx(0.01)  # only the gate calls Jev
+        stage = next(c for c in tracer.root.children if c.name == "judge-facts")
+        assert stage.kind == "guardrail"
+        assert stage.output == {
+            "ending": "passed", "kept": TEN_IDS, "unsure": [], "removed": [],
+            "deleted_elements": [], "error_detail": None,
+        }  # fmt: skip
 
 
 # --- tracing -------------------------------------------------------------------------------
@@ -873,6 +1065,7 @@ class TestRunTrace:
             ("synthesize-brief", "chain"),
             ("reflect-draft", "chain"),
             ("validate-brief", "guardrail"),
+            ("judge-facts", "guardrail"),
             *[(f"fact C{n}", "span") for n in range(1, 9)],
         ]
         assert all(node.closed and node.error is None for node in root.walk())
@@ -1396,7 +1589,9 @@ class TestReflectionLoop:
         llm = reflecting([["M2", "M3", "M4", "M5"], []])
         brief_id, _ = run_two_sources(factory, llm)
         record = load(factory, brief_id)
-        assert [(v.criterion, v.source) for v in record.verdicts] == [("M1", "code")]
+        assert [(v.criterion, v.source) for v in record.verdicts if v.source == "code"] == [
+            ("M1", "code")
+        ]
         assert record.rulebook_version == RULEBOOK_VERSION == 2
         assert all(v.rulebook_version == 2 for v in record.verdicts)
 
@@ -1462,6 +1657,7 @@ class TestReflectionTrace:
             ("revise-draft", "chain"),
             ("reflect-draft", "chain"),
             ("validate-brief", "guardrail"),
+            ("judge-facts", "guardrail"),
         ]
         assert all(node.closed and node.error is None for node in tracer.root.walk())
 

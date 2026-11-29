@@ -16,6 +16,7 @@ from langfuse.api.core.api_error import ApiError
 from sqlmodel import Session
 
 from scripts.live._common import JSONValue, to_json
+from simone.api.app import build_gate_factory
 from simone.config import PINS, load_settings_from_env
 from simone.db.briefs_repo import create_running_brief, get_brief
 from simone.db.connection import session_factory
@@ -52,6 +53,7 @@ def test_traced_run_is_readable_back(
         clock=lambda: datetime.now(UTC),
         pins=PINS,
         prompts=LangfusePromptSource(client.langfuse),
+        gate=build_gate_factory(settings, client),
         tracer=LangfuseTracer(client.langfuse),
     )
     brief_id = create_running_brief(session, topic=TOPIC, origin="experiment", forced=False)

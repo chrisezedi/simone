@@ -5,7 +5,16 @@ from datetime import UTC, date, datetime
 import pytest
 from pydantic import ValidationError
 
-from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
+from simone.pipeline.schemas import (
+    GATED_SCHEMA_VERSION,
+    Brief,
+    Cited,
+    Claim,
+    GatedBrief,
+    KeyPoint,
+    Quote,
+    Source,
+)
 
 
 def make_claim(n: int) -> Claim:
@@ -127,3 +136,35 @@ def test_author_and_published_date_are_nullable() -> None:
 
     assert source.author is None
     assert source.published_date is None
+
+
+# --- schema v2: the gated brief ---------------------------------------------------------------
+
+
+def test_gated_schema_version_is_2() -> None:
+    assert GATED_SCHEMA_VERSION == 2
+
+
+def test_every_v1_document_is_a_valid_gated_brief() -> None:
+    document = make_brief().model_dump(mode="json")
+    assert GatedBrief.model_validate(document).model_dump(mode="json") == document
+
+
+def test_a_gated_brief_may_lack_summary_angle_and_key_points() -> None:
+    document = make_brief().model_dump(mode="json")
+    document.update(summary=None, angle=None, key_points=[])
+    gated = GatedBrief.model_validate(document)
+    assert (gated.summary, gated.angle, gated.key_points) == (None, None, [])
+    with pytest.raises(ValidationError):
+        Brief.model_validate(document)
+
+
+def test_a_gated_brief_still_needs_8_to_15_claims_and_at_most_8_key_points() -> None:
+    short = make_brief().model_dump(mode="json")
+    short["claims"] = short["claims"][:7]
+    with pytest.raises(ValidationError):
+        GatedBrief.model_validate(short)
+    document = make_brief().model_dump(mode="json")
+    document["key_points"] = [make_key_point(n).model_dump() for n in range(1, 10)]
+    with pytest.raises(ValidationError):
+        GatedBrief.model_validate(document)

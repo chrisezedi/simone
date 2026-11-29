@@ -39,16 +39,19 @@ class FakeLangfuse:
     error: Exception | None = None
     calls: list[tuple[str, str | None, str]] = field(default_factory=list)
     cache_ttls: list[int | None] = field(default_factory=list)
+    versions: list[int | None] = field(default_factory=list)
 
     def get_prompt(
         self,
         name: str,
         *,
+        version: int | None = None,
         label: str | None = None,
         type: Literal["text"] = "text",
         cache_ttl_seconds: int | None = None,
     ) -> TextPromptClient | ChatPromptClient:
         self.calls.append((name, label, type))
+        self.versions.append(version)
         self.cache_ttls.append(cache_ttl_seconds)
         if self.error is not None:
             raise self.error
@@ -111,3 +114,28 @@ def test_fetches_fresh_every_time_so_an_outage_stops_the_run() -> None:
     langfuse = FakeLangfuse(result=text_client(REFLECT_PROMPT, 1, "text"))
     LangfusePromptSource(langfuse).get(REFLECT_PROMPT)
     assert langfuse.cache_ttls == [0]
+
+
+def test_get_version_fetches_exactly_that_version_by_version_not_label() -> None:
+    """ADR 0012: the judge's prompt is locked by version, so moving a label changes nothing."""
+    fake = FakeLangfuse(result=text_client("simone/judge-true", 1, "Judge it."))
+    fetched = LangfusePromptSource(fake).get_version("simone/judge-true", 1)
+    assert fetched == FetchedPrompt(name="simone/judge-true", version=1, text="Judge it.")
+    assert fake.calls == [("simone/judge-true", None, "text")]
+    assert (fake.versions, fake.cache_ttls) == ([1], [0])
+
+
+def test_get_version_refuses_a_different_version_than_asked() -> None:
+    fake = FakeLangfuse(result=text_client("simone/judge-true", 2, "Judge it."))
+    with pytest.raises(PromptUnavailableError) as caught:
+        LangfusePromptSource(fake).get_version("simone/judge-true", 1)
+    assert caught.value.error_detail() == (
+        "prompts: could not fetch simone/judge-true from Langfuse (got version 2, not 1)"
+    )
+
+
+def test_get_version_fetch_errors_become_prompt_unavailable() -> None:
+    source = LangfusePromptSource(FakeLangfuse(error=NotFoundError(body="secret")))
+    with pytest.raises(PromptUnavailableError) as caught:
+        source.get_version("simone/judge-true", 1)
+    assert "NotFoundError 404" in caught.value.error_detail()

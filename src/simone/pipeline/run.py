@@ -1,8 +1,11 @@
 """Pipeline entry points: Plan, Search (pages saved), Extract, Widen quotes, Cross-check,
-Synthesize, Reflect, Validate (M1), Save, one ``fact Cn`` step per fact.
+Synthesize, Reflect, Validate (M1), the judges gate (API briefs), Save, one ``fact Cn`` step per
+fact.
 
-Simone does not check whether quotes are on their pages or back their facts: that is the
-independent M2 eval (owner, 2026-11-26). Each run records its duration and cost.
+Simone's own stages do not check whether quotes back their facts or whether facts are true. On an
+API brief that passed the format check, the judges gate does (M2 and M3 judges,
+``simone.pipeline.gate``); experiment briefs skip it (ADR 0011). Each run records its duration and
+cost.
 """
 
 import logging
@@ -14,9 +17,10 @@ from typing import Literal
 
 from sqlalchemy.exc import InterfaceError, OperationalError
 
-from simone.config import PINS
+from simone.config import JUDGE_TRUE_PROMPT_VERSION, PINS
 from simone.costs import add_cost, metered
 from simone.db.briefs_repo import (
+    Judged,
     Origin,
     Pins,
     SourcePage,
@@ -29,9 +33,11 @@ from simone.db.briefs_repo import (
     set_topic_type,
 )
 from simone.db.connection import SessionFactory
+from simone.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
 from simone.llm.errors import LLMCallError
 from simone.pipeline.cross_check import CrossCheckResult, cross_check
 from simone.pipeline.extract import AllSourcesFailedError, DroppedSource, extract_all
+from simone.pipeline.gate import NOT_ENOUGH, FactResult, GateFactory, GateResult, run_gate
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.plan import plan
 from simone.pipeline.prompt_store import (
@@ -46,7 +52,7 @@ from simone.pipeline.prompt_store import (
 )
 from simone.pipeline.quotes import widen_all
 from simone.pipeline.reflect import ReflectorProblem, reflect
-from simone.pipeline.schemas import Brief, Claim
+from simone.pipeline.schemas import Brief, Claim, GatedBrief
 from simone.pipeline.search_stage import SearchProvider, SearchStageResult, run_search
 from simone.pipeline.synthesize import Revision, SynthesisError, synthesize
 from simone.pipeline.validate import ValidationResult, validate_brief
@@ -110,6 +116,7 @@ class PipelineDeps:
     clock: Callable[[], datetime]
     pins: Pins
     prompts: PromptSource  # Langfuse prompt management; no local fallback
+    gate: GateFactory  # the judges an API brief's gate runs, given the fetched judge prompt
     tracer: Tracer = field(default_factory=NoopTracer)
     # The final save is retried once after a database blip, this long after the failure.
     retry_delay: float = 1.0
@@ -131,6 +138,7 @@ def _finish(
     brief_id: str,
     status: Literal["insufficient", "error"],
     error_detail: str,
+    judged: Judged | None = None,
 ) -> bool:
     def save() -> bool:
         with deps.sessions() as session:
@@ -143,6 +151,7 @@ def _finish(
                 error_detail=error_detail,
                 rulebook_version=None,
                 pins=deps.pins,
+                judged=judged,
             )
 
     return _save_with_one_retry(deps, brief_id, save)
@@ -176,6 +185,64 @@ class _Outcome:
 
     output: JsonValue
     error: str | None = None
+
+
+def _judge_rows(gate: GateResult) -> list[VerdictRow]:
+    """One row per fact per judge that finished, with the fact's outcome and a snapshot of it."""
+    return [
+        VerdictRow(
+            criterion=verdict.criterion,
+            source="judge",
+            claim_id=fact.claim.id,
+            verdict=verdict.verdict,
+            reason=verdict.reason,
+            rulebook_version=RULEBOOK_VERSION,
+            judge_model=verdict.judge_model,
+            judge_provider=verdict.judge_provider,
+            prompt_version=verdict.prompt_version,
+            judge_sources=verdict.sources,
+            outcome=fact.outcome,
+            fact=_fact_snapshot(fact),
+        )
+        for fact in gate.facts
+        for verdict in (fact.m2, fact.m3)
+        if verdict is not None
+    ]
+
+
+def _fact_snapshot(fact: FactResult) -> JsonValue:
+    """The fact as judged, so it stays readable after it has left the brief."""
+    return {
+        "text": fact.claim.text,
+        "quotes": [{"source_id": q.source_id, "text": q.text} for q in fact.claim.quotes],
+        "source_ids": list(fact.claim.source_ids),
+    }
+
+
+def _judged(gate: GateResult) -> Judged:
+    removed = [f.claim.id for f in gate.facts if f.outcome == "removed"]
+    unsure = [f.claim.id for f in gate.facts if f.outcome == "unsure"]
+    return Judged(
+        verdicts=_judge_rows(gate),
+        event={
+            "judged": len(gate.facts),
+            "removed": list(removed),
+            "unsure": list(unsure),
+            "deleted_elements": list(gate.deleted_elements),
+        },
+        judged_with=gate.judged_with,
+    )
+
+
+def _gate_output(gate: GateResult) -> JsonValue:
+    return {
+        "ending": gate.ending,
+        "kept": [f.claim.id for f in gate.facts if f.outcome == "kept"],
+        "unsure": [f.claim.id for f in gate.facts if f.outcome == "unsure"],
+        "removed": [f.claim.id for f in gate.facts if f.outcome == "removed"],
+        "deleted_elements": list(gate.deleted_elements),
+        "error_detail": gate.error_detail,
+    }
 
 
 def _status_output(status: str, error_detail: str) -> _Outcome:
@@ -351,7 +418,12 @@ def _prompt_metadata(prompt: FetchedPrompt) -> dict[str, JsonValue]:
 
 
 def _run_stages(
-    brief_id: str, topic: str, deps: PipelineDeps, tracer: Tracer, run: RunSpan
+    brief_id: str,
+    topic: str,
+    deps: PipelineDeps,
+    tracer: Tracer,
+    run: RunSpan,
+    origin: Origin | None,
 ) -> _Outcome:
     trace_id = run.trace_id
     if trace_id is not None and not _record_trace_id(deps, brief_id, trace_id):
@@ -362,6 +434,13 @@ def _run_stages(
     cross_check_prompt = deps.prompts.get(CROSS_CHECK_PROMPT)
     reflect_prompt = deps.prompts.get(REFLECT_PROMPT)
     revise_prompt = deps.prompts.get(REVISE_PROMPT)
+    # The gate's judge prompt, by the version locked in code (ADR 0012), never by label.
+    # An unreadable origin (None) skips the gate for now; feature 3 makes it an error.
+    judge_prompt = (
+        deps.prompts.get_version(JUDGE_TRUE_PROMPT, JUDGE_TRUE_PROMPT_VERSION)
+        if origin == "api"
+        else None
+    )
     started_at = deps.clock()  # the one clock read: "today" for planning and researched_at
     today = started_at.date()
     with run.stage(
@@ -590,40 +669,68 @@ def _run_stages(
     ) as s:
         result = validate_brief(brief, merged=cross.claims, origin_of=cross.origin_of)
         s.set_output({"m1_passed": result.m1_passed, "problems": result.problems})
-    # passed is M1 only until the evals are trusted and wired in as gates (feature 7 brief).
+    # An API brief that passed the format check goes through the judges gate; an experiment
+    # brief, or one that failed M1, is saved as before (passed = M1 only, facts not judged).
     passed = result.m1_passed
     rows = _verdict_rows(result)
+    end_scores: list[Score] = (
+        []
+        if trace_id is None
+        else [
+            *_check_scores(trace_id, rows),
+            *cross_scores,
+            *_reflection_scores(trace_id, rounds, selected, len(drafts)),
+        ]
+    )
+    final: Brief | GatedBrief = brief
+    judged: Judged | None = None
+    if judge_prompt is not None and passed:
+        with run.stage(
+            "judge-facts",
+            "guardrail",
+            input={"claim_ids": [c.id for c in brief.claims]},
+            metadata=_prompt_metadata(judge_prompt),
+        ) as s:
+            gate = run_gate(
+                brief,
+                topic=topic,
+                pages={src.id: src.text for src in found.sources},
+                judges=deps.gate(judge_prompt),
+            )
+            s.set_output(_gate_output(gate))
+        if gate.ending == "error":
+            detail = gate.error_detail or "fact check could not run"
+            _finish(deps, brief_id, "error", detail)
+            return _Outcome({"status": "error", "error_detail": detail}, error=detail)
+        judged = _judged(gate)
+        if gate.ending == "insufficient" or gate.brief is None:
+            if _finish(deps, brief_id, "insufficient", NOT_ENOUGH, judged):
+                _report_scores(tracer, trace_id, end_scores)
+            return _status_output("insufficient", NOT_ENOUGH)
+        final = gate.brief
 
     def save_complete() -> bool:
         with deps.sessions() as session:
             return complete_brief(
                 session,
                 brief_id,
-                brief=brief,
+                brief=final,
                 passed=passed,
                 verdicts=rows,
                 rulebook_version=RULEBOOK_VERSION,
                 pins=deps.pins,
+                judged=judged,
             )
 
     completed = _save_with_one_retry(deps, brief_id, save_complete)
     if not completed:
         return STOPPED  # the brief is no longer running
-    if trace_id is not None:
-        _report_scores(
-            tracer,
-            trace_id,
-            [
-                *_check_scores(trace_id, rows),
-                *cross_scores,
-                *_reflection_scores(trace_id, rounds, selected, len(drafts)),
-            ],
-        )
-    _record_facts(run, topic, brief)
-    return _Outcome(brief.model_dump(mode="json"))
+    _report_scores(tracer, trace_id, end_scores)
+    _record_facts(run, topic, final)
+    return _Outcome(final.model_dump(mode="json"))
 
 
-def _fact_output(claim: Claim, brief: Brief) -> JsonValue:
+def _fact_output(claim: Claim, brief: Brief | GatedBrief) -> JsonValue:
     sources = {s.id: s for s in brief.sources}
     return {
         "fact": claim.text,
@@ -644,7 +751,7 @@ def _fact_output(claim: Claim, brief: Brief) -> JsonValue:
     }
 
 
-def _record_facts(run: RunSpan, topic: str, brief: Brief) -> None:
+def _record_facts(run: RunSpan, topic: str, brief: Brief | GatedBrief) -> None:
     """One ``fact Cn`` step per fact, for per-fact eval scores and human grades to attach to."""
     for claim in brief.claims:
         with run.stage(
@@ -654,11 +761,16 @@ def _record_facts(run: RunSpan, topic: str, brief: Brief) -> None:
 
 
 def _execute(
-    brief_id: str, topic: str, deps: PipelineDeps, tracer: Tracer, run: RunSpan
+    brief_id: str,
+    topic: str,
+    deps: PipelineDeps,
+    tracer: Tracer,
+    run: RunSpan,
+    origin: Origin | None,
 ) -> _Outcome:
     """Run the stages and record any failure on the brief. Never raises."""
     try:
-        return _run_stages(brief_id, topic, deps, tracer, run)
+        return _run_stages(brief_id, topic, deps, tracer, run, origin)
     except (
         LLMCallError,
         SearchError,
@@ -678,10 +790,11 @@ def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:
     """Run one brief to a final status, as one trace, recording its duration and cost (tracked,
     never graded). Never raises."""
     tracer = GuardedTracer(deps.tracer)
-    with tracer.run(topic=topic, origin=_origin_of(deps, brief_id), brief_id=brief_id) as run:
+    origin = _origin_of(deps, brief_id)  # read once: the trace's tag and whether to gate
+    with tracer.run(topic=topic, origin=origin, brief_id=brief_id) as run:
         started = time.monotonic()
         with metered() as meter:
-            outcome = _execute(brief_id, topic, deps, tracer, run)
+            outcome = _execute(brief_id, topic, deps, tracer, run, origin)
         run.set_metadata(
             {
                 "duration_seconds": round(time.monotonic() - started, 3),

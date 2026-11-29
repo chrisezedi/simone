@@ -9,6 +9,7 @@ import pytest
 import sqlalchemy as sa
 from sqlmodel import Session
 
+from simone.api.app import build_gate_factory
 from simone.config import PINS, load_settings_from_env
 from simone.db.briefs_repo import create_running_brief, get_brief
 from simone.db.connection import session_factory
@@ -32,6 +33,7 @@ def test_full_pipeline_validates_and_saves(session: Session, migrated_engine: sa
         clock=lambda: datetime.now(UTC),
         pins=PINS,
         prompts=LangfusePromptSource(client.langfuse),
+        gate=build_gate_factory(settings, client),
     )
     brief_id = create_running_brief(session, topic=TOPIC, origin="experiment", forced=False)
     run_pipeline(brief_id, TOPIC, deps)
@@ -58,6 +60,6 @@ def test_full_pipeline_validates_and_saves(session: Session, migrated_engine: sa
             f"claims={len(brief.claims)} key_points={len(brief.key_points)} "
             f"sources={len(brief.sources)}"
         )
-        print(f"ANGLE: {brief.angle.text}")
+        print(f"ANGLE: {brief.angle.text if brief.angle is not None else None}")
     assert record.status == "complete"
     assert len(m1) == 1

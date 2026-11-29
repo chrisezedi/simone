@@ -52,6 +52,10 @@ class BriefRow(SQLModel, table=True):
     pins: dict[str, object] | None = Field(
         default=None, sa_column=sa.Column(JSONB(none_as_null=True))
     )
+    # NULL = the facts were not judged; else the judge versions: {"M2": {...}, "M3": {...}}.
+    judged_with: dict[str, object] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True))
+    )
     langfuse_trace_id: str | None = Field(default=None, sa_type=sa.Text)
     heartbeat_at: datetime | None = Field(
         default=None, sa_column=sa.Column(sa.DateTime(timezone=True))
@@ -65,9 +69,19 @@ class VerdictRecordRow(SQLModel, table=True):
 
     __tablename__ = "verdicts"
     __table_args__ = (
-        sa.CheckConstraint("criterion IN ('M1','M2')", name="ck_verdicts_criterion"),
-        sa.CheckConstraint("source IN ('code')", name="ck_verdicts_source"),
-        sa.CheckConstraint("verdict IN ('pass','fail')", name="ck_verdicts_verdict"),
+        sa.CheckConstraint("criterion IN ('M1','M2','M3')", name="ck_verdicts_criterion"),
+        sa.CheckConstraint("source IN ('code','judge')", name="ck_verdicts_source"),
+        sa.CheckConstraint("verdict IN ('pass','fail','unsure')", name="ck_verdicts_verdict"),
+        sa.CheckConstraint(
+            "outcome IS NULL OR outcome IN ('kept','unsure','removed')",
+            name="ck_verdicts_outcome",
+        ),
+        # Outcome may be NULL only on an error brief, for facts judged before the failure.
+        sa.CheckConstraint(
+            "source <> 'judge' OR (claim_id IS NOT NULL AND judge_model IS NOT NULL "
+            "AND fact IS NOT NULL)",
+            name="ck_verdicts_judge_rows_complete",
+        ),
         sa.Index("idx_verdicts_brief", "brief_id", "criterion", "source", "claim_id", "created_at"),
     )
 
@@ -81,16 +95,28 @@ class VerdictRecordRow(SQLModel, table=True):
     criterion: str = Field(sa_type=sa.Text)
     source: str = Field(sa_type=sa.Text)
     claim_id: str | None = Field(default=None, sa_type=sa.Text)  # per-claim criteria; else NULL
-    verdict: str | None = Field(default=None, sa_type=sa.Text)
+    verdict: str | None = Field(default=None, sa_type=sa.Text)  # NULL judge row: refused/cut off
     reason: str | None = Field(default=None, sa_type=sa.Text)
     rulebook_version: int
+    judge_model: str | None = Field(default=None, sa_type=sa.Text)
+    judge_provider: str | None = Field(default=None, sa_type=sa.Text)  # NULL for Jev
+    prompt_version: str | None = Field(default=None, sa_type=sa.Text)  # NULL for Jev
+    judge_sources: list[object] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True))
+    )
+    outcome: str | None = Field(default=None, sa_type=sa.Text)  # the fact's gate outcome
+    fact: dict[str, object] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True))
+    )  # snapshot of the fact as judged
     created_at: datetime = Field(sa_column=_timestamp())
 
 
 class BriefEventRow(SQLModel, table=True):
     __tablename__ = "brief_events"
     __table_args__ = (
-        sa.CheckConstraint("kind IN ('created','status_changed')", name="ck_brief_events_kind"),
+        sa.CheckConstraint(
+            "kind IN ('created','status_changed','judged')", name="ck_brief_events_kind"
+        ),
         sa.Index("idx_events_brief", "brief_id", "created_at"),
     )
 

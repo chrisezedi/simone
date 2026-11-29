@@ -16,11 +16,11 @@ from datetime import datetime
 from typing import Literal
 
 import sqlalchemy as sa
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 from sqlmodel import Session, col, insert, select, update
 
 from simone.db.models import BriefEventRow, BriefRow, SourcePageRow, VerdictRecordRow
-from simone.pipeline.schemas import SCHEMA_VERSION, Brief
+from simone.pipeline.schemas import GATED_SCHEMA_VERSION, SCHEMA_VERSION, Brief, GatedBrief
 
 TopicType = Literal["evergreen", "current"]
 Origin = Literal["api", "experiment"]
@@ -79,13 +79,25 @@ class Pins(BaseModel):
     exa: dict[str, str | int | float | bool] = Field(default_factory=dict)
 
 
+Outcome = Literal["kept", "unsure", "removed"]
+
+
 class VerdictRow(BaseModel):
-    criterion: Literal["M1", "M2"]
-    source: Literal["code"]
+    """One verdict: the M1 format check (code), or one judge's verdict on one fact (M2, M3)."""
+
+    criterion: Literal["M1", "M2", "M3"]
+    source: Literal["code", "judge"]
     claim_id: str | None
-    verdict: Literal["pass", "fail"]
+    verdict: Literal["pass", "fail", "unsure"] | None  # None on a judge row: refused or cut off
     reason: str | None
     rulebook_version: int
+    # Judge rows only (NULL on code rows):
+    judge_model: str | None = None
+    judge_provider: str | None = None  # None for Jev
+    prompt_version: str | None = None  # e.g. "simone/judge-true@1"; None for Jev
+    judge_sources: JsonValue | None = None
+    outcome: Outcome | None = None  # None only on an error brief
+    fact: JsonValue | None = None  # snapshot of the fact as judged
 
 
 class BriefSummary(BaseModel):
@@ -104,8 +116,18 @@ class BriefSummary(BaseModel):
 
 class BriefRecord(BriefSummary):
     pins: Pins | None
-    brief: Brief | None
+    brief: GatedBrief | None  # every v1 document is also a valid v2 one
+    judged_with: dict[str, JsonValue] | None = None  # None: the facts were not judged
     verdicts: list[VerdictRow] = Field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Judged:
+    """What the judges gate adds to a final save, written in the same transaction."""
+
+    verdicts: list[VerdictRow]  # one judge row per fact per judge
+    event: dict[str, JsonValue]  # the ``judged`` event's detail
+    judged_with: dict[str, JsonValue]  # the judge versions, stored on the brief
 
 
 @dataclass(frozen=True)
@@ -184,12 +206,14 @@ def finish_brief(
     error_detail: str | None,
     rulebook_version: int | None,
     pins: Pins,
+    judged: Judged | None = None,
 ) -> bool:
     """Finish a running brief and write its ``status_changed`` event in one transaction.
 
-    Returns ``False`` (writing nothing) when the brief is not running. A database CHECK violation
-    (e.g. ``complete`` without ``passed``/``brief``) raises ``IntegrityError`` and rolls everything
-    back.
+    With ``judged`` (the gate ran), its judge rows, ``judged`` event and ``judged_with`` go in the
+    same transaction. Returns ``False`` (writing nothing) when the brief is not running. A
+    database CHECK violation (e.g. ``complete`` without ``passed``/``brief``) raises
+    ``IntegrityError`` and rolls everything back.
     """
     stmt = (
         update(BriefRow)
@@ -201,6 +225,7 @@ def finish_brief(
             error_detail=error_detail,
             rulebook_version=rulebook_version,
             pins=pins.model_dump(mode="json"),
+            judged_with=judged.judged_with if judged is not None else None,
             heartbeat_at=None,
             updated_at=sa.func.now(),
         )
@@ -210,6 +235,7 @@ def finish_brief(
         updated: str | None = session.execute(stmt).scalar_one_or_none()
         if updated is None:
             return False
+        _insert_judged(session, brief_id, judged)
         session.execute(
             insert(BriefEventRow).values(
                 brief_id=brief_id, kind="status_changed", detail={"from": "running", "to": status}
@@ -232,9 +258,25 @@ def _insert_verdict_rows(session: Session, brief_id: str, verdicts: list[Verdict
                 "verdict": v.verdict,
                 "reason": v.reason,
                 "rulebook_version": v.rulebook_version,
+                "judge_model": v.judge_model,
+                "judge_provider": v.judge_provider,
+                "prompt_version": v.prompt_version,
+                "judge_sources": v.judge_sources,
+                "outcome": v.outcome,
+                "fact": v.fact,
             }
             for v in verdicts
         ],
+    )
+
+
+def _insert_judged(session: Session, brief_id: str, judged: Judged | None) -> None:
+    """The gate's judge rows and its ``judged`` event (nothing when the gate did not run)."""
+    if judged is None:
+        return
+    _insert_verdict_rows(session, brief_id, judged.verdicts)
+    session.execute(
+        insert(BriefEventRow).values(brief_id=brief_id, kind="judged", detail=judged.event)
     )
 
 
@@ -248,17 +290,21 @@ def complete_brief(
     session: Session,
     brief_id: str,
     *,
-    brief: Brief,
+    brief: Brief | GatedBrief,
     passed: bool,
     verdicts: list[VerdictRow],
     rulebook_version: int,
     pins: Pins,
+    judged: Judged | None = None,
 ) -> bool:
     """Complete a running brief: status update, verdict rows and event in one transaction.
 
-    Returns ``False`` (writing nothing) when the brief is not running. Any database failure rolls
+    A ``GatedBrief`` is stored as schema v2 (creation wrote v1). With ``judged`` (the gate ran),
+    its judge rows, ``judged`` event and ``judged_with`` go in the same transaction. Returns
+    ``False`` (writing nothing) when the brief is not running. Any database failure rolls
     everything back and re-raises.
     """
+    schema_version = GATED_SCHEMA_VERSION if isinstance(brief, GatedBrief) else SCHEMA_VERSION
     stmt = (
         update(BriefRow)
         .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
@@ -266,9 +312,11 @@ def complete_brief(
             status="complete",
             passed=passed,
             brief=brief.model_dump(mode="json"),
+            schema_version=schema_version,
             error_detail=None,
             rulebook_version=rulebook_version,
             pins=pins.model_dump(mode="json"),
+            judged_with=judged.judged_with if judged is not None else None,
             heartbeat_at=None,
             updated_at=sa.func.now(),
         )
@@ -279,6 +327,7 @@ def complete_brief(
         if updated is None:
             return False
         _insert_verdict_rows(session, brief_id, verdicts)
+        _insert_judged(session, brief_id, judged)
         session.execute(
             insert(BriefEventRow).values(
                 brief_id=brief_id,

@@ -14,6 +14,7 @@ from sqlmodel import Session
 from simone.api.app import create_app
 from simone.config import Settings, load_settings
 from simone.db.briefs_repo import (
+    Judged,
     Pins,
     VerdictRow,
     complete_brief,
@@ -24,6 +25,7 @@ from simone.db.briefs_repo import (
 )
 from simone.db.connection import session_factory
 from simone.pipeline.run import PipelineRunner, run_stub_pipeline
+from simone.pipeline.schemas import GatedBrief
 from tests.db.test_briefs_repo import make_brief
 
 TOPIC_ERROR = {"error": "topic must be 1\u2013200 characters"}
@@ -423,6 +425,39 @@ class TestGetBrief:
             }
         ]
         assert body["created_at"] and body["updated_at"]
+
+    def test_a_gated_brief_reads_back_with_judge_rows_named_and_their_snapshot_facts(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        document = make_brief().model_dump(mode="json")
+        document.update(summary=None, angle=None, key_points=[])
+        gated = GatedBrief.model_validate(document)
+        removed = {"text": "a removed fact", "quotes": [], "source_ids": ["S1"]}
+        judge = VerdictRow(
+            criterion="M3", source="judge", claim_id="C9", verdict=None,
+            reason="could not be checked: the judge refused it", rulebook_version=2,
+            judge_model="anthropic/claude-sonnet-5.5", judge_provider="anthropic",
+            prompt_version="simone/judge-true@1", judge_sources=[], outcome="removed",
+            fact=removed,
+        )  # fmt: skip
+        factory = session_factory(migrated_engine)
+        with factory() as db:
+            brief_id = create_running_brief(db, topic="gated", origin="api", forced=False)
+            assert complete_brief(
+                db, brief_id, brief=gated, passed=True, verdicts=[], rulebook_version=2,
+                pins=PINS, judged=Judged([judge], {"judged": 1}, {"M3": {"model": "m"}}),
+            )  # fmt: skip
+        body = client.get(f"/briefs/{brief_id}").json()
+        assert body["schema_version"] == 2
+        assert (body["brief"]["summary"], body["brief"]["angle"]) == (None, None)
+        assert body["brief"]["key_points"] == []
+        assert body["verdicts"] == [
+            {
+                "criterion": "M3", "check_name": "Accuracy check", "source": "judge",
+                "claim_id": "C9", "fact": "a removed fact", "verdict": None,
+                "reason": "could not be checked: the judge refused it",
+            }
+        ]  # fmt: skip
 
     def test_running_brief(self, client: TestClient) -> None:
         created = client.post("/briefs", json={"topic": "t"}).json()

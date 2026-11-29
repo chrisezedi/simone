@@ -13,6 +13,7 @@ from sqlmodel import Session
 
 from simone.db.briefs_repo import (
     BriefRecord,
+    Judged,
     Pins,
     SourcePage,
     Status,
@@ -30,7 +31,7 @@ from simone.db.briefs_repo import (
     set_langfuse_trace_id,
     set_topic_type,
 )
-from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
+from simone.pipeline.schemas import Brief, Cited, Claim, GatedBrief, KeyPoint, Quote, Source
 
 PINS = Pins(steps={"plan": StepPin(model="m", provider="p")}, embedding_model=None)
 
@@ -207,7 +208,7 @@ class TestFinishBrief:
         assert record is not None
         assert record.status == "complete"
         assert record.passed is True
-        assert record.brief == brief
+        assert record.brief == GatedBrief.model_validate(brief.model_dump())
         assert record.rulebook_version == 1
         assert record.pins == PINS
         assert record.error_detail is None
@@ -338,7 +339,7 @@ class TestVerdicts:
             session.execute(
                 sa.text(
                     "INSERT INTO verdicts (brief_id, criterion, source, verdict, rulebook_version) "
-                    "VALUES (:id, 'M3', 'code', 'pass', 1)"
+                    "VALUES (:id, 'M4', 'code', 'pass', 1)"
                 ),
                 {"id": brief_id},
             )
@@ -381,7 +382,7 @@ class TestCompleteBrief:
         record = get_brief(session, brief_id)
         assert record is not None
         assert (record.status, record.passed, record.rulebook_version) == ("complete", False, 1)
-        assert record.brief == brief
+        assert record.brief == GatedBrief.model_validate(brief.model_dump())
         assert record.pins == PINS
         assert record.verdicts == verdicts
         assert events(session, brief_id) == ["created", "status_changed"]
@@ -429,6 +430,133 @@ class TestCompleteBrief:
         assert row(session, brief_id)[0] == "running"
         assert verdict_count(session, brief_id) == 0
         assert events(session, brief_id) == ["created"]
+
+
+def judge_row(criterion: Literal["M2", "M3"], claim_id: str, **changes: object) -> VerdictRow:
+    row = VerdictRow(
+        criterion=criterion, source="judge", claim_id=claim_id, verdict="pass", reason="ok",
+        rulebook_version=1, judge_model="anthropic/claude-sonnet-5.5", judge_provider="anthropic",
+        prompt_version="simone/judge-true@1",
+        judge_sources=[{"url": "https://e.com/a", "title": "t", "line": "l"}],
+        outcome="kept", fact={"text": "claim 1", "quotes": [], "source_ids": ["S1"]},
+    )  # fmt: skip
+    return row.model_copy(update=changes)
+
+
+def judged(rows: list[VerdictRow]) -> Judged:
+    return Judged(
+        verdicts=rows,
+        event={"judged": 1, "removed": [], "unsure": [], "deleted_elements": []},
+        judged_with={"M2": {"model": "typesafe/jev-1.14"}, "M3": {"model": "m"}},
+    )
+
+
+def gated_brief() -> GatedBrief:
+    document = make_brief().model_dump(mode="json")
+    document.update(summary=None, key_points=[])
+    return GatedBrief.model_validate(document)
+
+
+def event_details(session: Session, brief_id: str) -> list[tuple[str, object]]:
+    rows = session.execute(
+        sa.text("SELECT kind, detail FROM brief_events WHERE brief_id = :id ORDER BY id"),
+        {"id": brief_id},
+    ).all()
+    return [(str(r[0]), r[1]) for r in rows]
+
+
+class TestJudgedSaves:
+    def test_complete_writes_a_gated_brief_judge_rows_event_and_judged_with_together(
+        self, session: Session
+    ) -> None:
+        brief_id = new_brief(session)
+        rows = [judge_row("M2", "C1", judge_model="typesafe/jev-1.14", judge_provider=None,
+                          prompt_version=None), judge_row("M3", "C1")]  # fmt: skip
+        ok = complete_brief(
+            session, brief_id, brief=gated_brief(), passed=True, verdicts=two_verdicts()[:1],
+            rulebook_version=1, pins=PINS, judged=judged(rows),
+        )  # fmt: skip
+        assert ok is True
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert record.schema_version == 2
+        assert record.brief == gated_brief()
+        assert record.verdicts == [*two_verdicts()[:1], *rows]
+        assert record.judged_with == judged(rows).judged_with
+        assert event_details(session, brief_id) == [
+            ("created", None),
+            ("judged", judged(rows).event),
+            ("status_changed", {"from": "running", "to": "complete"}),
+        ]
+
+    def test_an_ungated_brief_keeps_schema_v1_and_no_judged_with(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        complete_brief(
+            session, brief_id, brief=make_brief(), passed=True, verdicts=[],
+            rulebook_version=1, pins=PINS,
+        )  # fmt: skip
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert (record.schema_version, record.judged_with) == (1, None)
+        stored = session.execute(
+            sa.text("SELECT judged_with IS NULL FROM briefs WHERE id = :id"), {"id": brief_id}
+        ).scalar_one()
+        assert stored is True  # SQL NULL, not JSON null
+
+    def test_insufficient_writes_judge_rows_event_and_judged_with_with_the_status(
+        self, session: Session
+    ) -> None:
+        brief_id = new_brief(session)
+        rows = [judge_row("M3", "C1", verdict=None, outcome="removed", reason="refused")]
+        ok = finish_brief(
+            session, brief_id, status="insufficient", passed=None, brief=None,
+            error_detail="not enough verified facts", rulebook_version=None, pins=PINS,
+            judged=judged(rows),
+        )  # fmt: skip
+        assert ok is True
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert (record.status, record.error_detail) == ("insufficient", "not enough verified facts")
+        assert record.verdicts == rows
+        assert record.judged_with is not None
+        assert [kind for kind, _ in event_details(session, brief_id)] == [
+            "created", "judged", "status_changed",
+        ]  # fmt: skip
+
+    def test_judged_rows_are_not_written_when_the_brief_is_not_running(
+        self, session: Session
+    ) -> None:
+        brief_id = new_brief(session)
+        finish_brief(
+            session, brief_id, status="error", passed=None, brief=None,
+            error_detail="first", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+        ok = complete_brief(
+            session, brief_id, brief=gated_brief(), passed=True, verdicts=[],
+            rulebook_version=1, pins=PINS, judged=judged([judge_row("M3", "C1")]),
+        )  # fmt: skip
+        assert ok is False
+        assert verdict_count(session, brief_id) == 0
+
+    def test_a_judge_row_without_its_fact_snapshot_is_rejected(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        with pytest.raises(IntegrityError):
+            complete_brief(
+                session, brief_id, brief=gated_brief(), passed=True, verdicts=[],
+                rulebook_version=1, pins=PINS, judged=judged([judge_row("M3", "C1", fact=None)]),
+            )  # fmt: skip
+        assert row(session, brief_id)[0] == "running"
+
+    def test_an_unknown_outcome_is_rejected(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        insert_bad = sa.text(
+            "INSERT INTO verdicts (brief_id, criterion, source, claim_id, verdict, "
+            "rulebook_version, judge_model, fact, outcome) VALUES (:id, 'M3', 'judge', 'C1', "
+            "'pass', 1, 'm', '{}', 'maybe')"
+        )
+        with pytest.raises(IntegrityError):
+            session.execute(insert_bad, {"id": brief_id})
+        session.rollback()
 
 
 class TestGetBrief:

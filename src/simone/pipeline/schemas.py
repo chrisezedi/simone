@@ -1,4 +1,10 @@
-"""The brief document (``briefs.brief`` jsonb, schema v1), as validated Pydantic models."""
+"""The brief document (``briefs.brief`` jsonb), as validated Pydantic models.
+
+Schema v1 (``Brief``) is the writer's output and what the format check (M1) reads. Schema v2
+(``GatedBrief``) is what the judges gate stores for an API brief: code may have deleted the
+summary, the angle or key points that cited a removed fact. Every v1 document is also a valid v2
+document, so readers parse both as ``GatedBrief``.
+"""
 
 from datetime import date, datetime
 from typing import Literal
@@ -6,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA_VERSION = 1
+GATED_SCHEMA_VERSION = 2
 
 
 class _Model(BaseModel):
@@ -55,5 +62,19 @@ class Brief(_Model):
     angle: Cited
     claims: list[Claim] = Field(min_length=8, max_length=15)
     key_points: list[KeyPoint] = Field(min_length=5, max_length=8)
+    caveats: list[Cited]
+    sources: list[Source] = Field(min_length=1)
+
+
+class GatedBrief(_Model):
+    """Schema v2: ``Brief`` after the gate removed failed facts and what cited them."""
+
+    topic: str
+    topic_type: Literal["evergreen", "current"]
+    researched_at: datetime
+    summary: Cited | None
+    angle: Cited | None
+    claims: list[Claim] = Field(min_length=8, max_length=15)
+    key_points: list[KeyPoint] = Field(max_length=8)
     caveats: list[Cited]
     sources: list[Source] = Field(min_length=1)

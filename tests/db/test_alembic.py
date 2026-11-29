@@ -18,7 +18,13 @@ CHECKS = {
         "ck_briefs_brief_iff_complete",
         "ck_briefs_running_has_heartbeat",
     },
-    "verdicts": {"ck_verdicts_criterion", "ck_verdicts_source", "ck_verdicts_verdict"},
+    "verdicts": {
+        "ck_verdicts_criterion",
+        "ck_verdicts_source",
+        "ck_verdicts_verdict",
+        "ck_verdicts_outcome",
+        "ck_verdicts_judge_rows_complete",
+    },
     "brief_events": {"ck_brief_events_kind"},
 }
 INDEXES = {"idx_briefs_status", "idx_briefs_updated_at", "idx_verdicts_brief", "idx_events_brief"}
@@ -127,3 +133,45 @@ def test_models_match_migrated_database(blank_engine: sa.Engine, alembic_config:
         diff = compare_metadata(context, SQLModel.metadata)
 
     assert diff == []
+
+
+def test_0004_keeps_old_rows_and_downgrade_drops_judge_rows_first(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0003")
+    with blank_engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO briefs (id, topic, origin, status, schema_version) "
+                "VALUES ('b1', 'Why is the sky blue?', 'api', 'error', 1)"
+            )
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO verdicts (brief_id, criterion, source, verdict, rulebook_version) "
+                "VALUES ('b1', 'M1', 'code', 'pass', 2)"
+            )
+        )
+
+    command.upgrade(alembic_config, "0004")
+    with blank_engine.begin() as connection:
+        old = connection.execute(
+            sa.text("SELECT outcome, fact, judge_model FROM verdicts WHERE criterion = 'M1'")
+        ).one()
+        assert tuple(old) == (None, None, None)
+        connection.execute(
+            sa.text(
+                "INSERT INTO verdicts (brief_id, criterion, source, claim_id, verdict, "
+                "rulebook_version, judge_model, fact, outcome) "
+                "VALUES ('b1', 'M3', 'judge', 'C1', NULL, 2, 'm', '{}', 'removed')"
+            )
+        )
+        connection.execute(
+            sa.text("INSERT INTO brief_events (brief_id, kind) VALUES ('b1', 'judged')")
+        )
+
+    command.downgrade(alembic_config, "0003")
+    assert _criteria(blank_engine) == ["M1"]
+    with blank_engine.connect() as connection:
+        kinds = connection.execute(sa.text("SELECT kind FROM brief_events")).scalars().all()
+    assert kinds == []

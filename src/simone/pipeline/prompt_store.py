@@ -44,7 +44,13 @@ class PromptUnavailableError(Exception):
 
 
 class PromptSource(Protocol):
-    def get(self, name: str) -> FetchedPrompt: ...
+    def get(self, name: str) -> FetchedPrompt:
+        """The ``production`` version of a prompt."""
+        ...
+
+    def get_version(self, name: str, version: int) -> FetchedPrompt:
+        """Exactly this version of a prompt, whatever its labels (the judge's lock, ADR 0012)."""
+        ...
 
 
 class PromptFetcher(Protocol):
@@ -54,6 +60,7 @@ class PromptFetcher(Protocol):
         self,
         name: str,
         *,
+        version: int | None = None,
         label: str | None = None,
         type: Literal["text"] = "text",
         cache_ttl_seconds: int | None = None,
@@ -68,7 +75,8 @@ def _reason(error: Exception) -> str:
 
 
 class LangfusePromptSource:
-    """Fetches the ``production`` version of a text prompt. Building it makes no network call."""
+    """Fetches a text prompt: the ``production`` version, or an exact version. Building it makes
+    no network call."""
 
     def __init__(self, langfuse: PromptFetcher) -> None:
         self._langfuse = langfuse
@@ -79,6 +87,23 @@ class LangfusePromptSource:
             found = self._langfuse.get_prompt(name, label=LABEL, type="text", cache_ttl_seconds=0)
         except Exception as error:
             raise PromptUnavailableError(name, _reason(error)) from error
-        if not isinstance(found, TextPromptClient):
-            raise PromptUnavailableError(name, "not a text prompt")
-        return FetchedPrompt(name=found.name, version=found.version, text=found.prompt)
+        return _text_prompt(name, found)
+
+    def get_version(self, name: str, version: int) -> FetchedPrompt:
+        try:
+            # By version only: a label would pick whatever version it points to now.
+            found = self._langfuse.get_prompt(
+                name, version=version, type="text", cache_ttl_seconds=0
+            )
+        except Exception as error:
+            raise PromptUnavailableError(name, _reason(error)) from error
+        fetched = _text_prompt(name, found)
+        if fetched.version != version:
+            raise PromptUnavailableError(name, f"got version {fetched.version}, not {version}")
+        return fetched
+
+
+def _text_prompt(name: str, found: TextPromptClient | ChatPromptClient) -> FetchedPrompt:
+    if not isinstance(found, TextPromptClient):
+        raise PromptUnavailableError(name, "not a text prompt")
+    return FetchedPrompt(name=found.name, version=found.version, text=found.prompt)

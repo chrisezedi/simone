@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from simone.config import (
+    JUDGE_PINS,
+    JUDGE_TRUE_PROMPT_VERSION,
     PINS,
     ConfigError,
     load_settings,
@@ -127,8 +129,18 @@ def test_pins() -> None:
     assert PINS.steps["plan"].model == "openai/gpt-6-luna"
     assert PINS.steps["extract"].model == "openai/gpt-6-luna"
     assert PINS.steps["synthesize"].model == "openai/gpt-6.2-sol"
-    writer_steps = {name: pin for name, pin in PINS.steps.items() if name != "reflect"}
+    writer_steps = {
+        name: pin for name, pin in PINS.steps.items() if name not in {"reflect", "judge_true"}
+    }
     assert all(pin.provider == "openai" for pin in writer_steps.values())
+
+
+def test_the_gate_judge_is_pinned_with_the_pipeline_and_its_prompt_version_is_locked() -> None:
+    """ADR 0012: the gate's factual judge is the calibrated pair, locked in code."""
+    assert PINS.steps["judge_true"] == JUDGE_PINS.steps["judge_true"]
+    assert PINS.steps["judge_true"].model == "anthropic/claude-sonnet-5.5"
+    assert PINS.steps["judge_true"].provider == "anthropic"
+    assert JUDGE_TRUE_PROMPT_VERSION == 1
 
 
 def test_reviewer_is_a_different_model_family_from_the_writer() -> None:

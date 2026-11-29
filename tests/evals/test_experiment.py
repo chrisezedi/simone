@@ -23,6 +23,7 @@ from simone.evals.experiment import (
     experiment_deps,
     run_experiment,
 )
+from simone.pipeline.schemas import GatedBrief
 from tests.pipeline.test_schemas import make_brief
 
 # Set by the fake experiment runner around each task call, as Langfuse's item span would be.
@@ -128,7 +129,9 @@ def record(brief_id: str, topic: str, status: Status, error_detail: str | None) 
         created_at=now,
         updated_at=now,
         pins=None,
-        brief=make_brief() if status == "complete" else None,
+        brief=GatedBrief.model_validate(make_brief().model_dump())
+        if status == "complete"
+        else None,
     )
 
 

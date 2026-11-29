@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from simone.pipeline.cross_check import MergedClaim
 from simone.pipeline.quotes import normalise
-from simone.pipeline.schemas import Brief, Claim
+from simone.pipeline.schemas import Brief, Claim, GatedBrief
 
 MIN_CLAIMS, MAX_CLAIMS = 8, 15
 MIN_KEY_POINTS, MAX_KEY_POINTS = 5, 8
@@ -40,15 +40,25 @@ def _unique_ids(brief: Brief) -> list[str]:
     return problems
 
 
-def _references(brief: Brief) -> list[str]:
+def cited_elements(brief: Brief | GatedBrief) -> list[tuple[str, list[str]]]:
+    """Every element that cites claims, by name ("summary", "angle", key point id, "caveat n"),
+    with the claim ids it cites. A gated brief's missing summary or angle is left out."""
+    cited: list[tuple[str, list[str]]] = []
+    if brief.summary is not None:
+        cited.append(("summary", brief.summary.claim_ids))
+    if brief.angle is not None:
+        cited.append(("angle", brief.angle.claim_ids))
+    cited += [(k.id, k.claim_ids) for k in brief.key_points]
+    cited += [(f"caveat {n}", c.claim_ids) for n, c in enumerate(brief.caveats, start=1)]
+    return cited
+
+
+def reference_problems(brief: Brief | GatedBrief) -> list[str]:
+    """Every citation points to an existing claim and every claim's sources exist (part of M1;
+    the judges gate reruns it on the brief it reduced)."""
     claim_ids = {c.id for c in brief.claims}
     source_ids = {s.id for s in brief.sources}
-    cited: list[tuple[str, list[str]]] = [
-        ("summary", brief.summary.claim_ids),
-        ("angle", brief.angle.claim_ids),
-        *[(k.id, k.claim_ids) for k in brief.key_points],
-        *[(f"caveat {n}", c.claim_ids) for n, c in enumerate(brief.caveats, start=1)],
-    ]
+    cited = cited_elements(brief)
     problems = [
         f"{where} cites {claim_id}, which does not exist"
         for where, ids in cited
@@ -152,7 +162,7 @@ def validate_brief(
     cross_checked = {c.id: c for c in merged}
     problems = [
         *_unique_ids(brief),
-        *_references(brief),
+        *reference_problems(brief),
         *_uncited_sources(brief),
         *_count_problems(brief),
     ]

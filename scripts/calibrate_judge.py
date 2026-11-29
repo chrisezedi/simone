@@ -9,6 +9,8 @@ the owner's grades.
         first-baseline-judge-run-grounded)
     ... --briefs 1 15     only the facts of these briefs (a quick trial)
     ... --model anthropic/claude-opus-5.5     try another model for the factual-accuracy judge
+    ... --prompt-version 2     calibrate a candidate simone/judge-true version (default: the
+        version locked in code, JUDGE_TRUE_PROMPT_VERSION, which is what the gate runs)
     ... --repeat 3     judge repetitions: run it 3 times (<name>-run1, -run2, -run3), then report
         how often each fact's verdict changed between runs (the flip rate)
 
@@ -39,6 +41,7 @@ from simone.config import (
     JUDGE_MAX_FLIP_RATE,
     JUDGE_MIN_AGREEMENT,
     JUDGE_PINS,
+    JUDGE_TRUE_PROMPT_VERSION,
     ConfigError,
     load_settings_from_env,
 )
@@ -61,7 +64,12 @@ from simone.evals.judges.calibration import FOLDERS, Judge, dataset_name
 from simone.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
 from simone.llm.client import LLMClient
 from simone.pipeline.jev import JevClient, support_wording_id
-from simone.pipeline.prompt_store import LangfusePromptSource, PromptUnavailableError
+from simone.pipeline.prompt_store import (
+    FetchedPrompt,
+    LangfusePromptSource,
+    PromptSource,
+    PromptUnavailableError,
+)
 from simone.search.exa_search import ExaSearch
 
 JUDGE_BY_FOLDER: dict[str, Judge] = {folder: judge for judge, folder in FOLDERS.items()}
@@ -126,7 +134,17 @@ def _task(run: Callable[[object], JudgeOutput]) -> TaskFunction:
     return task
 
 
-def _build_task(judge: Judge, lf: Langfuse, model: str | None) -> tuple[TaskFunction, str]:
+def fetch_judge_prompt(source: PromptSource, version: int) -> FetchedPrompt:
+    """Exactly this ``simone/judge-true`` version (ADR 0012), never the ``production`` label."""
+    try:
+        return source.get_version(JUDGE_TRUE_PROMPT, version)
+    except PromptUnavailableError as error:
+        raise SetupError(error.error_detail()) from None
+
+
+def _build_task(
+    judge: Judge, lf: Langfuse, model: str | None, prompt_version: int
+) -> tuple[TaskFunction, str]:
     settings = load_settings_from_env()
     if judge == "grounded":
         return _task(grounded_task(jev=JevClient(settings.openrouter_api_key))), str(
@@ -136,10 +154,7 @@ def _build_task(judge: Judge, lf: Langfuse, model: str | None) -> tuple[TaskFunc
     if model is not None:
         pin = pins.steps["judge_true"].model_copy(update={"model": model})
         pins = pins.model_copy(update={"steps": {"judge_true": pin}})
-    try:
-        prompt = LangfusePromptSource(lf).get(JUDGE_TRUE_PROMPT)
-    except PromptUnavailableError as error:
-        raise SetupError(error.error_detail()) from None
+    prompt = fetch_judge_prompt(LangfusePromptSource(lf), prompt_version)
     llm = LLMClient(settings, pins, tracing_enabled=False)
     run = factual_accuracy_task(
         search=ExaSearch(settings.exa_api_key, pins), llm=llm, prompt=prompt
@@ -167,7 +182,13 @@ def _fact_text(item: object) -> str:
 
 
 def run_one(
-    judge: Judge, *, split: str, run_name: str, briefs: list[int] | None, model: str | None
+    judge: Judge,
+    *,
+    split: str,
+    run_name: str,
+    briefs: list[int] | None,
+    model: str | None,
+    prompt_version: int = JUDGE_TRUE_PROMPT_VERSION,
 ) -> RunOutcome | None:
     """Run one judge over its calibration dataset as the experiment ``run_name``; ``None`` when
     something is missing before any fact can be judged."""
@@ -180,7 +201,7 @@ def run_one(
             raise SetupError(
                 f"no dataset {name}: build it with scripts.build_judge_datasets"
             ) from None
-        task, described = _build_task(judge, lf, model)
+        task, described = _build_task(judge, lf, model, prompt_version)
     except (ConfigError, SetupError) as error:
         print(f"error: {error}", file=sys.stderr)
         return None
@@ -315,17 +336,32 @@ def run_judge(
     briefs: list[int] | None,
     model: str | None,
     repeat: int,
+    prompt_version: int = JUDGE_TRUE_PROMPT_VERSION,
 ) -> int:
     """Run a judge once as ``name``, or ``repeat`` times as ``name-run1`` … and compare them."""
     if repeat == 1:
-        once = run_one(judge, split=split, run_name=name, briefs=briefs, model=model)
+        once = run_one(
+            judge,
+            split=split,
+            run_name=name,
+            briefs=briefs,
+            model=model,
+            prompt_version=prompt_version,
+        )
         if once is None:
             return 2
         return max(once.code, 0 if judge_trusted([once], None) else 3)
     outcomes: list[RunOutcome] = []
     for i in range(1, repeat + 1):
         print(f"\n--- run {i} of {repeat} ---")
-        outcome = run_one(judge, split=split, run_name=f"{name}-run{i}", briefs=briefs, model=model)
+        outcome = run_one(
+            judge,
+            split=split,
+            run_name=f"{name}-run{i}",
+            briefs=briefs,
+            model=model,
+            prompt_version=prompt_version,
+        )
         if outcome is None:
             return 2
         outcomes.append(outcome)
@@ -334,7 +370,7 @@ def run_judge(
     return max(*(o.code for o in outcomes), 0 if trusted else 3)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Calibrate a judge against the owner's grades.")
     parser.add_argument("judge", choices=[*sorted(JUDGE_BY_FOLDER), "all"])
     parser.add_argument("--split", required=True, choices=["dev", "validation"])
@@ -346,6 +382,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--briefs", type=int, nargs="*", help="only these briefs (a trial)")
     parser.add_argument("--model", help="override the factual-accuracy judge's model")
     parser.add_argument(
+        "--prompt-version",
+        type=int,
+        default=JUDGE_TRUE_PROMPT_VERSION,
+        help=(
+            "the simone/judge-true version to calibrate (default: the locked version, "
+            f"{JUDGE_TRUE_PROMPT_VERSION}, which the gate runs)"
+        ),
+    )
+    parser.add_argument(
         "--repeat",
         type=int,
         default=1,
@@ -354,6 +399,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.repeat <= MAX_REPEAT:
         parser.error(f"--repeat must be between 1 and {MAX_REPEAT}")
+    if args.prompt_version < 1:
+        parser.error("--prompt-version must be 1 or more")
+    return args
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
     if args.judge != "all":
         return run_judge(
             JUDGE_BY_FOLDER[args.judge],
@@ -362,6 +414,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             briefs=args.briefs,
             model=args.model,
             repeat=args.repeat,
+            prompt_version=args.prompt_version,
         )
     codes = []
     for folder, judge in JUDGE_BY_FOLDER.items():
@@ -374,6 +427,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 briefs=args.briefs,
                 model=args.model,
                 repeat=args.repeat,
+                prompt_version=args.prompt_version,
             )
         )
     return max(codes)
