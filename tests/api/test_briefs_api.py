@@ -5,23 +5,28 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from typing import Literal
 
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from pydantic import JsonValue
 from sqlmodel import Session
 
 from simone.api.app import create_app
 from simone.config import Settings, load_settings
 from simone.db.briefs_repo import (
     Judged,
+    Outcome,
     Pins,
+    SourcePage,
     VerdictRow,
     complete_brief,
     create_running_brief,
     finish_brief,
     get_brief,
     insert_verdicts,
+    save_source_pages,
 )
 from simone.db.connection import session_factory
 from simone.pipeline.run import PipelineRunner, run_stub_pipeline
@@ -40,10 +45,13 @@ DETAIL_FIELDS = {
     "rulebook_version",
     "created_at",
     "updated_at",
+    "facts_judged",
+    "judged_with",
     "brief",
     "verdicts",
+    "removed_facts",
 }
-SUMMARY_FIELDS = DETAIL_FIELDS - {"brief", "verdicts"}
+SUMMARY_FIELDS = DETAIL_FIELDS - {"brief", "verdicts", "removed_facts"}
 PINS = Pins(steps={}, embedding_model=None)
 
 
@@ -471,6 +479,199 @@ class TestGetBrief:
         response = client.get("/briefs/b_does_not_exist")
         assert response.status_code == 404
         assert response.json() == {"error": "not found"}
+
+
+JUDGED_WITH: dict[str, JsonValue] = {
+    "M2": {"model": "typesafe/jev-1.14", "wording": "w1"},
+    "M3": {
+        "model": "anthropic/claude-sonnet-5.5",
+        "provider": "anthropic",
+        "reasoning_effort": "low",
+        "prompt_version": "simone/judge-true@1",
+    },
+}
+JUDGED_WITH_OUT = {
+    "M2": "typesafe/jev-1.14",
+    "M3": "anthropic/claude-sonnet-5.5 \u00b7 simone/judge-true v1",
+}
+
+
+def judge_row(
+    criterion: Literal["M2", "M3"],
+    claim_id: str,
+    verdict: Literal["pass", "fail", "unsure"] | None,
+    outcome: Outcome | None,
+    *,
+    reason: str = "ok",
+    sources: JsonValue = None,
+) -> VerdictRow:
+    m3 = criterion == "M3"
+    if sources is None:
+        sources = (
+            [{"url": f"https://ev.com/{claim_id}", "title": "Ev", "line": "a line"}]
+            if m3
+            else [{"source_id": "S1", "status": "backs", "noul": 0.9}]
+        )
+    return VerdictRow(
+        criterion=criterion, source="judge", claim_id=claim_id, verdict=verdict,
+        reason=reason, rulebook_version=2,
+        judge_model="anthropic/claude-sonnet-5.5" if m3 else "typesafe/jev-1.14",
+        judge_provider="anthropic" if m3 else None,
+        prompt_version="simone/judge-true@1" if m3 else None,
+        judge_sources=sources, outcome=outcome,
+        fact={
+            "text": f"judged {claim_id}",
+            "quotes": [{"source_id": "S1", "text": f"quote of {claim_id}"}],
+            "source_ids": ["S1"],
+        },
+    )  # fmt: skip
+
+
+def gate_rows() -> list[VerdictRow]:
+    """C1-C7 kept, C8 unsure on M3, C9 removed by M3, C10 removed: no quote could be looked up."""
+    rows: list[VerdictRow] = []
+    for n in range(1, 8):
+        rows += [judge_row("M2", f"C{n}", "pass", "kept"), judge_row("M3", f"C{n}", "pass", "kept")]
+    rows += [
+        judge_row("M2", "C8", "pass", "unsure"),
+        judge_row("M3", "C8", "unsure", "unsure", reason="Only one source mentions it."),
+        judge_row("M2", "C9", "pass", "removed"),
+        judge_row("M3", "C9", "fail", "removed", reason="Sources say it may help sleep."),
+        judge_row(
+            "M2", "C10", "unsure", "removed", reason="S2: page text unavailable",
+            sources=[{"source_id": "S2", "status": "no_page", "noul": None}],
+        ),
+        judge_row("M3", "C10", "pass", "removed"),
+    ]  # fmt: skip
+    return rows
+
+
+REMOVED_FACTS = [
+    {
+        "id": "C9",
+        "fact": "judged C9",
+        "quotes": [{"source_id": "S1", "text": "quote of C9"}],
+        "removed_by": "Accuracy check",
+        "reason": "Sources say it may help sleep.",
+        "sources": ["https://ev.com/C9"],
+    },
+    {
+        "id": "C10",
+        "fact": "judged C10",
+        "quotes": [{"source_id": "S1", "text": "quote of C10"}],
+        "removed_by": "Quote supports fact",
+        "reason": "S2: page text unavailable",
+        "sources": ["https://e.com/a"],
+    },
+]
+
+
+def seed_gated(engine: sa.Engine, *, insufficient: bool = False) -> str:
+    judged = Judged(gate_rows(), {"judged": 10, "removed": ["C9", "C10"]}, JUDGED_WITH)
+    factory = session_factory(engine)
+    with factory() as db:
+        brief_id = create_running_brief(db, topic="gated", origin="api", forced=False)
+        save_source_pages(db, brief_id, [SourcePage("S1", "https://e.com/a", "page text")])
+        if insufficient:
+            assert finish_brief(
+                db, brief_id, status="insufficient", passed=None, brief=None,
+                error_detail="not enough verified facts", rulebook_version=None, pins=PINS,
+                judged=judged,
+            )  # fmt: skip
+        else:
+            gated = GatedBrief.model_validate(make_brief().model_dump(mode="json"))
+            assert complete_brief(
+                db, brief_id, brief=gated, passed=True, verdicts=[], rulebook_version=2,
+                pins=PINS, judged=judged,
+            )  # fmt: skip
+    return brief_id
+
+
+class TestJudgedBriefs:
+    def test_a_passed_gated_brief_shows_its_checks_and_what_was_removed(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        body = client.get(f"/briefs/{seed_gated(migrated_engine)}").json()
+        assert set(body) == DETAIL_FIELDS
+        assert (body["facts_judged"], body["judged_with"]) == (True, JUDGED_WITH_OUT)
+        checked = {c["id"]: (c["checked"], c["unsure_reason"]) for c in body["brief"]["claims"]}
+        assert checked == {
+            **{f"C{n}": ("pass", None) for n in range(1, 8)},
+            "C8": ("unsure", "Only one source mentions it."),
+        }
+        assert body["removed_facts"] == REMOVED_FACTS
+        m3_c9 = next(v for v in body["verdicts"] if (v["claim_id"], v["criterion"]) == ("C9", "M3"))
+        assert (m3_c9["check_name"], m3_c9["fact"]) == ("Accuracy check", "judged C9")
+
+    def test_an_insufficient_brief_still_lists_its_removed_facts(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        body = client.get(f"/briefs/{seed_gated(migrated_engine, insufficient=True)}").json()
+        assert (body["status"], body["brief"]) == ("insufficient", None)
+        assert (body["facts_judged"], body["judged_with"]) == (True, JUDGED_WITH_OUT)
+        assert body["removed_facts"] == REMOVED_FACTS
+
+    def test_a_fact_failed_by_both_judges_names_both_checks(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        rows = [
+            judge_row("M2", "C9", "fail", "removed", reason="S1: doesn't back (0.10)"),
+            judge_row(
+                "M3", "C9", None, "removed", reason="could not be checked: refused", sources=[]
+            ),
+        ]
+        factory = session_factory(migrated_engine)
+        with factory() as db:
+            brief_id = create_running_brief(db, topic="both", origin="api", forced=False)
+            save_source_pages(db, brief_id, [SourcePage("S1", "https://e.com/a", "page text")])
+            assert finish_brief(
+                db, brief_id, status="insufficient", passed=None, brief=None,
+                error_detail="not enough verified facts", rulebook_version=None, pins=PINS,
+                judged=Judged(rows, {"judged": 1}, JUDGED_WITH),
+            )  # fmt: skip
+        [removed] = client.get(f"/briefs/{brief_id}").json()["removed_facts"]
+        assert removed["removed_by"] == "Quote supports fact, Accuracy check"
+        assert removed["reason"] == "S1: doesn't back (0.10)\ncould not be checked: refused"
+        assert removed["sources"] == ["https://e.com/a"]
+
+    def test_an_experiment_brief_is_not_judged(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        factory = session_factory(migrated_engine)
+        with factory() as db:
+            brief_id = create_running_brief(db, topic="exp", origin="experiment", forced=False)
+            assert complete_brief(
+                db, brief_id, brief=make_brief(), passed=True, verdicts=[], rulebook_version=2,
+                pins=PINS,
+            )  # fmt: skip
+        body = client.get(f"/briefs/{brief_id}").json()
+        assert (body["facts_judged"], body["judged_with"], body["removed_facts"]) == (
+            False, None, [],
+        )  # fmt: skip
+        assert {(c["checked"], c["unsure_reason"]) for c in body["brief"]["claims"]} == {
+            ("not judged", None)
+        }
+
+    def test_an_old_v1_brief_with_code_m2_rows_is_not_judged(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        body = client.get(f"/briefs/{seed_validated_brief(migrated_engine)}").json()
+        assert (body["schema_version"], body["facts_judged"], body["removed_facts"]) == (
+            1, False, [],
+        )  # fmt: skip
+        assert {c["checked"] for c in body["brief"]["claims"]} == {"not judged"}
+        assert "unsure_reason" in body["brief"]["claims"][0]
+
+    def test_list_items_say_whether_facts_were_judged(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        gated = seed_gated(migrated_engine)
+        plain = seed_complete_brief(migrated_engine)
+        items = {i["id"]: i for i in client.get("/briefs").json()["items"]}
+        assert (items[gated]["facts_judged"], items[gated]["judged_with"]) == (
+            True, JUDGED_WITH_OUT,
+        )  # fmt: skip
+        assert (items[plain]["facts_judged"], items[plain]["judged_with"]) == (False, None)
 
 
 class TestListBriefs:

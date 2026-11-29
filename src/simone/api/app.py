@@ -29,7 +29,6 @@ from simone.api.models import (
     CreateBriefRequest,
     CreateBriefResponse,
     ErrorOut,
-    VerdictOut,
 )
 from simone.config import (
     JUDGE_PINS,
@@ -45,6 +44,7 @@ from simone.db.briefs_repo import (
     create_running_brief,
     finish_brief,
     get_brief,
+    get_source_urls,
     list_briefs,
 )
 from simone.db.connection import SessionFactory, make_engine, session_factory
@@ -211,13 +211,10 @@ def create_app(
     def get_one(brief_id: str) -> BriefOut:
         with session_factory() as session:
             record = get_brief(session, brief_id)
+            source_urls = get_source_urls(session, brief_id) if record is not None else {}
         if record is None:
             raise HTTPException(status_code=404, detail="not found")
-        return BriefOut(
-            **BriefSummaryOut.model_validate(record, from_attributes=True).model_dump(),
-            brief=record.brief,
-            verdicts=[VerdictOut.from_row(v, record.brief) for v in record.verdicts],
-        )
+        return BriefOut.from_record(record, source_urls)
 
     @app.get("/briefs", response_model=BriefListOut)
     def list_all(
@@ -232,9 +229,7 @@ def create_app(
                 session, status=status, passed=passed, origin=origin, limit=limit, cursor=cursor
             )
         return BriefListOut(
-            items=[
-                BriefSummaryOut.model_validate(item, from_attributes=True) for item in page.items
-            ],
+            items=[BriefSummaryOut.from_summary(item) for item in page.items],
             next_cursor=page.next_cursor,
         )
 

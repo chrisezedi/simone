@@ -3,10 +3,10 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
-from simone.db.briefs_repo import Status, TopicType, VerdictRow
-from simone.pipeline.schemas import GatedBrief
+from simone.db.briefs_repo import BriefRecord, BriefSummary, Status, TopicType, VerdictRow
+from simone.pipeline.schemas import Cited, Claim, GatedBrief, KeyPoint, Quote, Source
 from simone.rulebook import check_name
 
 TOPIC_MIN = 1
@@ -69,6 +69,28 @@ def _fact_text(brief: GatedBrief | None, claim_id: str | None) -> str | None:
     return next((claim.text for claim in brief.claims if claim.id == claim_id), None)
 
 
+def _display_versions(judged_with: dict[str, JsonValue] | None) -> dict[str, str] | None:
+    """The judge versions in plain words, e.g. ``{"M2": "typesafe/jev-1.14", "M3":
+    "anthropic/claude-sonnet-5.5 \u00b7 simone/judge-true v1"}``."""
+    if judged_with is None:
+        return None
+    shown: dict[str, str] = {}
+    for criterion, version in judged_with.items():
+        if not isinstance(version, dict):
+            continue
+        parts: list[str] = []
+        model = version.get("model")
+        if isinstance(model, str):
+            parts.append(model)
+        prompt = version.get("prompt_version")  # stored as "simone/judge-true@1"
+        if isinstance(prompt, str):
+            name, _, number = prompt.rpartition("@")
+            parts.append(f"{name} v{number}" if name else prompt)
+        if parts:
+            shown[criterion] = " \u00b7 ".join(parts)
+    return shown
+
+
 class BriefSummaryOut(BaseModel):
     id: str
     topic: str
@@ -80,11 +102,204 @@ class BriefSummaryOut(BaseModel):
     rulebook_version: int | None
     created_at: datetime
     updated_at: datetime
+    facts_judged: bool  # every fact went through the judges gate (API briefs since the gate)
+    judged_with: dict[str, str] | None  # the judge versions, per check; None when not judged
+
+    @classmethod
+    def from_summary(cls, summary: BriefSummary) -> "BriefSummaryOut":
+        return cls(
+            id=summary.id,
+            topic=summary.topic,
+            topic_type=summary.topic_type,
+            status=summary.status,
+            passed=summary.passed,
+            error_detail=summary.error_detail,
+            schema_version=summary.schema_version,
+            rulebook_version=summary.rulebook_version,
+            created_at=summary.created_at,
+            updated_at=summary.updated_at,
+            facts_judged=summary.judged_with is not None,
+            judged_with=_display_versions(summary.judged_with),
+        )
+
+
+Checked = Literal["pass", "unsure", "not judged"]
+
+
+class ClaimOut(Claim):
+    """A fact as the customer sees it: the stored claim plus the gate's mark (not stored in the
+    brief document; read from the verdict rows)."""
+
+    checked: Checked
+    unsure_reason: str | None  # the judges' reason when ``checked`` is "unsure"
+
+
+class BriefDocOut(BaseModel):
+    """``GatedBrief`` with each claim carrying its ``checked`` mark."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    topic: str
+    topic_type: Literal["evergreen", "current"]
+    researched_at: datetime
+    summary: Cited | None
+    angle: Cited | None
+    claims: list[ClaimOut]
+    key_points: list[KeyPoint]
+    caveats: list[Cited]
+    sources: list[Source]
+
+
+class RemovedFactOut(BaseModel):
+    id: str
+    fact: str | None
+    quotes: list[Quote]
+    removed_by: str  # plain check names, e.g. "Accuracy check"
+    reason: str | None  # the removing judge's reason
+    sources: list[str]  # URLs
+
+
+class _Snapshot(BaseModel):
+    """A judge row's snapshot of the fact as judged."""
+
+    text: str
+    quotes: list[Quote] = Field(default_factory=list)
+    source_ids: list[str] = Field(default_factory=list)
+
+
+def _snapshot(row: VerdictRow) -> _Snapshot | None:
+    if row.fact is None:
+        return None
+    try:
+        return _Snapshot.model_validate(row.fact)
+    except ValidationError:
+        return None
+
+
+def _judge_rows_by_fact(rows: list[VerdictRow]) -> dict[str, list[VerdictRow]]:
+    """Judge rows grouped by fact id, in the order they were saved. Code rows are ignored."""
+    grouped: dict[str, list[VerdictRow]] = {}
+    for row in rows:
+        if row.source == "judge" and row.claim_id is not None:
+            grouped.setdefault(row.claim_id, []).append(row)
+    return grouped
+
+
+def _quote_statuses(sources: JsonValue | None) -> list[str]:
+    if not isinstance(sources, list):
+        return []
+    statuses: list[str] = []
+    for item in sources:
+        if isinstance(item, dict):
+            status = item.get("status")
+            if isinstance(status, str):
+                statuses.append(status)
+    return statuses
+
+
+def _removes(row: VerdictRow) -> bool:
+    """Whether this judge's verdict is what removed its fact (the gate's outcome rules)."""
+    if row.criterion == "M3":
+        return row.verdict in ("fail", None)  # failed, or refused / cut off
+    statuses = _quote_statuses(row.judge_sources)
+    no_quote_checkable = bool(statuses) and all(s == "no_page" for s in statuses)
+    return row.verdict == "fail" or no_quote_checkable
+
+
+def _judge_urls(sources: JsonValue | None) -> list[str]:
+    if not isinstance(sources, list):
+        return []
+    urls: list[str] = []
+    for item in sources:
+        if isinstance(item, dict):
+            url = item.get("url")
+            if isinstance(url, str):
+                urls.append(url)
+    return urls
+
+
+def _removed_fact(
+    claim_id: str, rows: list[VerdictRow], source_urls: dict[str, str]
+) -> RemovedFactOut:
+    snapshot = next((s for s in map(_snapshot, rows) if s is not None), None)
+    removing = [r for r in rows if _removes(r)] or rows
+    urls: list[str] = []
+    for row in removing:
+        if row.criterion == "M3":
+            urls += _judge_urls(row.judge_sources)  # what the accuracy check read
+        elif snapshot is not None:  # the pages the fact's quotes came from
+            urls += [source_urls[sid] for sid in snapshot.source_ids if sid in source_urls]
+    reasons = [r.reason for r in removing if r.reason]
+    return RemovedFactOut(
+        id=claim_id,
+        fact=snapshot.text if snapshot is not None else None,
+        quotes=snapshot.quotes if snapshot is not None else [],
+        removed_by=", ".join(dict.fromkeys(check_name(r.criterion, r.source) for r in removing)),
+        reason="\n".join(reasons) or None,
+        sources=list(dict.fromkeys(urls)),
+    )
+
+
+def removed_facts(record: BriefRecord, source_urls: dict[str, str]) -> list[RemovedFactOut]:
+    """Facts the gate removed, read from the verdict snapshots (so also on insufficient briefs).
+
+    ``source_urls`` maps the run's source ids to URLs; the brief's own sources fill any gaps."""
+    urls = {s.id: s.url for s in record.brief.sources} if record.brief is not None else {}
+    urls.update(source_urls)
+    return [
+        _removed_fact(claim_id, rows, urls)
+        for claim_id, rows in _judge_rows_by_fact(record.verdicts).items()
+        if any(r.outcome == "removed" for r in rows)
+    ]
+
+
+def _checked(rows: list[VerdictRow]) -> tuple[Checked, str | None]:
+    outcomes = {r.outcome for r in rows}
+    if outcomes == {"kept"}:
+        return "pass", None
+    if outcomes == {"unsure"}:
+        reasons = [r.reason for r in rows if r.verdict == "unsure" and r.reason]
+        return "unsure", "\n".join(reasons) or None
+    return "not judged", None  # no judge rows: an experiment or pre-gate brief
+
+
+def brief_doc(brief: GatedBrief, verdicts: list[VerdictRow]) -> BriefDocOut:
+    by_fact = _judge_rows_by_fact(verdicts)
+    claims: list[ClaimOut] = []
+    for claim in brief.claims:
+        checked, reason = _checked(by_fact.get(claim.id, []))
+        claims.append(
+            ClaimOut.model_validate(
+                {**claim.model_dump(), "checked": checked, "unsure_reason": reason}
+            )
+        )
+    return BriefDocOut(
+        topic=brief.topic,
+        topic_type=brief.topic_type,
+        researched_at=brief.researched_at,
+        summary=brief.summary,
+        angle=brief.angle,
+        claims=claims,
+        key_points=brief.key_points,
+        caveats=brief.caveats,
+        sources=brief.sources,
+    )
 
 
 class BriefOut(BriefSummaryOut):
-    brief: GatedBrief | None  # schema v2; every v1 document is a valid v2 one
+    brief: BriefDocOut | None  # schema v2 plus the checked marks; v1 documents read as v2
     verdicts: list[VerdictOut]
+    removed_facts: list[RemovedFactOut]  # empty when the facts were not judged
+
+    @classmethod
+    def from_record(cls, record: BriefRecord, source_urls: dict[str, str]) -> "BriefOut":
+        summary = BriefSummaryOut.from_summary(record)
+        return cls(
+            **summary.model_dump(),
+            brief=brief_doc(record.brief, record.verdicts) if record.brief is not None else None,
+            verdicts=[VerdictOut.from_row(v, record.brief) for v in record.verdicts],
+            removed_facts=removed_facts(record, source_urls),
+        )
 
 
 class BriefListOut(BaseModel):

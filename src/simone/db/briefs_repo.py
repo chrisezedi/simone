@@ -112,12 +112,12 @@ class BriefSummary(BaseModel):
     rulebook_version: int | None
     created_at: datetime
     updated_at: datetime
+    judged_with: dict[str, JsonValue] | None = None  # None: the facts were not judged
 
 
 class BriefRecord(BriefSummary):
     pins: Pins | None
     brief: GatedBrief | None  # every v1 document is also a valid v2 one
-    judged_with: dict[str, JsonValue] | None = None  # None: the facts were not judged
     verdicts: list[VerdictRow] = Field(default_factory=list)
 
 
@@ -394,6 +394,16 @@ def get_source_pages(session: Session, brief_id: str) -> dict[str, SourcePage]:
     return {r.source_id: SourcePage(r.source_id, r.url, r.text) for r in rows}
 
 
+def get_source_urls(session: Session, brief_id: str) -> dict[str, str]:
+    """The URL of each source of a run, by source id, without its page text."""
+    rows = session.execute(
+        sa.select(col(SourcePageRow.source_id), col(SourcePageRow.url)).where(
+            col(SourcePageRow.brief_id) == brief_id
+        )
+    ).all()
+    return {str(r[0]): str(r[1]) for r in rows}
+
+
 def get_source_pages_for_trace(session: Session, trace_id: str) -> dict[str, SourcePage]:
     """The saved page text of the run with this Langfuse trace id (empty when none was saved)."""
     brief_id = session.exec(
@@ -425,6 +435,7 @@ def list_briefs(
         col(BriefRow.rulebook_version),
         col(BriefRow.created_at),
         col(BriefRow.updated_at),
+        col(BriefRow.judged_with),
     ).where(col(BriefRow.origin) == origin)
     if status is not None:
         stmt = stmt.where(col(BriefRow.status) == status)
