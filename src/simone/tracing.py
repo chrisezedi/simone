@@ -1,9 +1,10 @@
 """Langfuse run tracing behind a small seam.
 
 The pipeline talks to a ``Tracer``: it opens one ``run`` (the trace), nests a ``stage`` inside it
-for each pipeline step, and sends scores once the brief is saved. ``LangfuseTracer`` is the real
-implementation and reuses the Langfuse client that ``LLMClient`` created (so the OpenAI wrapper's
-generations nest under the stage that is open). ``NoopTracer`` is the default for tests.
+for each pipeline step, and sends scores once the brief is saved (on the trace, or on one step).
+``LangfuseTracer`` is the real implementation and reuses the Langfuse client that ``LLMClient``
+created (so the OpenAI wrapper's generations nest under the stage that is open). ``NoopTracer`` is
+the default for tests.
 ``GuardedTracer`` wraps any tracer so that a tracing failure is logged and never reaches the run.
 
 Every observation gets an explicit input and output. Page text never goes in: use ``excerpt``.
@@ -52,7 +53,22 @@ class Score:
     score_id: str  # deterministic, so a repeated send updates the score instead of duplicating
 
 
+@dataclass(frozen=True)
+class StepScore:
+    """A categorical grade on one step (observation) of a trace, e.g. a judge's verdict on a
+    ``fact Cn`` step. No score config is attached: the pipeline never creates configs."""
+
+    name: str
+    value: str  # a category label, e.g. "pass" / "unsure" / "fail"
+    comment: str | None
+    metadata: Mapping[str, JsonValue]
+    score_id: str  # deterministic, so a repeated send updates the score instead of duplicating
+    step_id: str
+
+
 class Span(Protocol):
+    @property
+    def step_id(self) -> str | None: ...  # the observation id; None when nothing is recorded
     def set_output(self, output: JsonValue) -> None: ...
     def set_metadata(self, metadata: Mapping[str, JsonValue]) -> None: ...
     def mark_error(self, message: str) -> None: ...
@@ -77,9 +93,14 @@ class Tracer(Protocol):
         self, *, topic: str, origin: Origin | None, brief_id: str
     ) -> AbstractContextManager[RunSpan]: ...
     def send_scores(self, trace_id: str, scores: Sequence[Score]) -> None: ...
+    def send_step_scores(self, trace_id: str, scores: Sequence[StepScore]) -> None: ...
 
 
 class NoopSpan:
+    @property
+    def step_id(self) -> str | None:
+        return None
+
     def set_output(self, output: JsonValue) -> None:
         pass
 
@@ -120,6 +141,9 @@ class NoopTracer:
     def send_scores(self, trace_id: str, scores: Sequence[Score]) -> None:
         pass
 
+    def send_step_scores(self, trace_id: str, scores: Sequence[StepScore]) -> None:
+        pass
+
 
 # --- the failure guard ---------------------------------------------------------------------
 
@@ -141,6 +165,14 @@ def _close(manager: AbstractContextManager[object], what: str) -> None:
 class _GuardedSpan:
     def __init__(self, inner: Span) -> None:
         self._inner = inner
+
+    @property
+    def step_id(self) -> str | None:
+        try:
+            return self._inner.step_id
+        except Exception:
+            logger.warning("tracing: step_id failed", exc_info=True)
+            return None
 
     def set_output(self, output: JsonValue) -> None:
         _safe("set_output", lambda: self._inner.set_output(output))
@@ -230,6 +262,9 @@ class GuardedTracer:
     def send_scores(self, trace_id: str, scores: Sequence[Score]) -> None:
         _safe("send_scores", lambda: self._inner.send_scores(trace_id, scores))
 
+    def send_step_scores(self, trace_id: str, scores: Sequence[StepScore]) -> None:
+        _safe("send_step_scores", lambda: self._inner.send_step_scores(trace_id, scores))
+
 
 # --- Langfuse ------------------------------------------------------------------------------
 
@@ -239,6 +274,10 @@ type _Observation = LangfuseChain | LangfuseRetriever | LangfuseGuardrail | Lang
 class _LangfuseSpan:
     def __init__(self, observation: _Observation) -> None:
         self._observation = observation
+
+    @property
+    def step_id(self) -> str | None:
+        return self._observation.id
 
     def set_output(self, output: JsonValue) -> None:
         self._observation.update(output=output)
@@ -353,6 +392,19 @@ class LangfuseTracer:
                 value=score.value,
                 trace_id=trace_id,
                 data_type=score.data_type,
+                comment=score.comment,
+                metadata=dict(score.metadata),
+                score_id=score.score_id,
+            )
+
+    def send_step_scores(self, trace_id: str, scores: Sequence[StepScore]) -> None:
+        for score in scores:
+            self._langfuse.create_score(
+                name=score.name,
+                value=score.value,
+                trace_id=trace_id,
+                observation_id=score.step_id,
+                data_type="CATEGORICAL",
                 comment=score.comment,
                 metadata=dict(score.metadata),
                 score_id=score.score_id,

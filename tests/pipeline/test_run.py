@@ -38,9 +38,9 @@ from simone.pipeline.schemas import Brief, GatedBrief
 from simone.pipeline.synthesize import SynthOutput
 from simone.rulebook import RULEBOOK_VERSION, check_name
 from simone.search.exa_search import SearchError, SearchHit, SearchResponse
-from simone.tracing import JsonValue, RunSpan, Score, Tracer, excerpt
+from simone.tracing import JsonValue, RunSpan, Score, StepScore, Tracer, excerpt
 from tests.fake_judges import FakeGate, FakeJudgeLLM, FakeJudgeSearch
-from tests.fake_tracer import RecordingTracer
+from tests.fake_tracer import Node, RecordingTracer
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
 TOPIC = "why we procrastinate"
@@ -1090,6 +1090,178 @@ class TestJudgesGate:
         }  # fmt: skip
 
 
+def gated_trace(
+    factory: SessionFactory,
+    gate: FakeGate,
+    tracer: RecordingTracer,
+    *,
+    origin: Origin = "api",
+    summary_claim_ids: list[str] | None = None,
+) -> str:
+    brief_id = new_brief(factory, origin)
+    llm = FakeLLM(fact_texts=TEN_FACTS, synth_ids=TEN_IDS, summary_claim_ids=summary_claim_ids)
+    search = FakeSearch([hit("https://a.com/1", 1)])
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, tracer, gate=gate))
+    return brief_id
+
+
+def fact_nodes(tracer: RecordingTracer) -> dict[str, Node]:
+    assert tracer.root is not None
+    return {
+        c.name.removeprefix("fact "): c for c in tracer.root.children if c.name.startswith("fact ")
+    }
+
+
+def step_scores_by(tracer: RecordingTracer) -> dict[tuple[str, str], StepScore]:
+    """(step id, score name) -> score, over the one step-score send."""
+    [(_, scores)] = tracer.step_scores
+    return {(s.step_id, s.name): s for s in scores}
+
+
+class TestGateInLangfuse:
+    def test_every_judged_fact_gets_a_step_and_removed_ones_are_marked(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer()
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={"fact number 9": "fail"}))
+        gated_trace(factory, gate, tracer, summary_claim_ids=["C9"])
+        steps = fact_nodes(tracer)
+        assert list(steps) == TEN_IDS  # the removed C9 too, in brief order
+        c9 = steps["C9"].output
+        assert isinstance(c9, dict)
+        assert c9["fact"] == "fact number 9"
+        assert (c9["outcome"], c9["removed"]) == ("removed", True)
+        assert c9["removal_reason"] == "the accuracy check failed it"
+        # Quotes name their source from the brief as judged, before anything was removed.
+        assert c9["quotes"] == [
+            {"source": "S1: a.com, T https://a.com/1", "url": "https://a.com/1", "quote": QUOTE}
+        ]
+        c1 = steps["C1"].output
+        assert isinstance(c1, dict)
+        assert (c1["outcome"], c1["removed"]) == ("kept", False)
+        assert "removal_reason" not in c1
+        assert all(step.kind == "span" and step.closed for step in steps.values())
+
+    def test_the_gates_verdicts_are_scores_on_the_fact_steps_after_the_commit(
+        self, factory: SessionFactory
+    ) -> None:
+        seen: list[str] = []
+        brief_id = ""
+
+        def snapshot() -> None:
+            seen.append(load(factory, brief_id).status)
+
+        tracer = RecordingTracer(trace_id="c" * 32, on_step_scores=snapshot)
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={"fact number 9": "fail"}))
+        brief_id = new_brief(factory)
+        llm = FakeLLM(fact_texts=TEN_FACTS, synth_ids=TEN_IDS)
+        search = FakeSearch([hit("https://a.com/1", 1)])
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, tracer, gate=gate))
+        assert seen == ["complete"]
+        [(trace_id, scores)] = tracer.step_scores
+        assert trace_id == "c" * 32
+        assert len(scores) == 2 * 10
+        steps = fact_nodes(tracer)
+        by = step_scores_by(tracer)
+        c9_step = steps["C9"].step_id
+        assert c9_step is not None
+        true = by[(c9_step, "judge-true")]
+        assert (true.value, true.comment) == ("fail", "reason for fact number 9")
+        assert true.score_id == f"{'c' * 32}-C9-judge-true"
+        assert true.metadata == {
+            "source": "gate",
+            "outcome": "removed",
+            "judge_model": "anthropic/claude-sonnet-5.5",
+            "prompt_version": "simone/judge-true@1",
+        }
+        grounded = by[(c9_step, "judge-matches-quote")]
+        assert grounded.value == "pass"
+        assert grounded.score_id == f"{'c' * 32}-C9-judge-matches-quote"
+        assert grounded.metadata == {
+            "source": "gate",
+            "outcome": "removed",
+            "judge_model": "typesafe/jev-1.14",
+            "prompt_version": None,
+        }
+        events = tracer.events
+        assert events.index(("step_scores", "c" * 32)) > events.index(("close", "fact C10"))
+        # The run's own scores are still one send on the trace.
+        assert len(tracer.sent) == 1
+
+    def test_a_refused_factual_check_has_no_score_but_its_step_shows_it_removed(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer()
+        refused = LLMCallError("judge_true", "refusal", "no")
+        gate = FakeGate(llm=FakeJudgeLLM(errors={"fact number 3": refused}))
+        gated_trace(factory, gate, tracer)
+        steps = fact_nodes(tracer)
+        c3 = steps["C3"].output
+        assert isinstance(c3, dict)
+        assert c3["removed"] is True
+        c3_step = steps["C3"].step_id
+        names = [name for (step, name) in step_scores_by(tracer) if step == c3_step]
+        assert names == ["judge-matches-quote"]
+
+    def test_an_insufficient_brief_still_shows_every_judged_fact_with_its_scores(
+        self, factory: SessionFactory
+    ) -> None:
+        seen: list[str] = []
+        brief_id = ""
+        tracer = RecordingTracer(on_step_scores=lambda: seen.append(load(factory, brief_id).status))
+        failing = {"fact number 1": "fail", "fact number 2": "fail", "fact number 3": "fail"}
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts=failing))
+        brief_id = new_brief(factory)
+        llm = FakeLLM(fact_texts=TEN_FACTS, synth_ids=TEN_IDS)
+        search = FakeSearch([hit("https://a.com/1", 1)])
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, tracer, gate=gate))
+        assert seen == ["insufficient"]
+        steps = fact_nodes(tracer)
+        assert list(steps) == TEN_IDS
+        c1 = steps["C1"].output
+        assert isinstance(c1, dict)
+        assert c1["removed"] is True
+        [(_, scores)] = tracer.step_scores
+        assert len(scores) == 2 * 10
+
+    def test_a_gate_error_records_no_fact_steps_or_step_scores(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer()
+        gate = FakeGate(search=FakeJudgeSearch(error_for="fact number 2"))
+        gated_trace(factory, gate, tracer)
+        assert fact_nodes(tracer) == {}
+        assert tracer.step_scores == []
+
+    def test_an_experiment_brief_keeps_its_plain_fact_steps_and_sends_no_step_scores(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer()
+        gated_trace(factory, FakeGate(), tracer, origin="experiment")
+        steps = fact_nodes(tracer)
+        assert list(steps) == TEN_IDS
+        c1 = steps["C1"].output
+        assert isinstance(c1, dict)
+        assert set(c1) == {"fact", "support", "disputed", "hook_potential", "quotes"}
+        assert tracer.step_scores == []
+
+    def test_no_step_scores_without_a_trace_id(self, factory: SessionFactory) -> None:
+        tracer = RecordingTracer(trace_id=None)
+        gated_trace(factory, FakeGate(), tracer)
+        assert tracer.step_scores == []
+
+    def test_a_failing_step_score_send_does_not_change_the_brief(
+        self, factory: SessionFactory
+    ) -> None:
+        class StepScoresFail(RecordingTracer):
+            def send_step_scores(self, trace_id: str, scores: Sequence[StepScore]) -> None:
+                raise RuntimeError("scores down")
+
+        brief_id = gated_trace(factory, FakeGate(), StepScoresFail())
+        record = load(factory, brief_id)
+        assert (record.status, record.passed) == ("complete", True)
+
+
 # --- tracing -------------------------------------------------------------------------------
 
 LONG_BODY = f"Intro. {QUOTE}. Outro. " + "filler words that pad the page out. " * 200
@@ -1485,6 +1657,9 @@ class ExplodingTracer:
         raise RuntimeError("langfuse is down")
 
     def send_scores(self, trace_id: str, scores: Sequence[Score]) -> None:
+        raise RuntimeError("langfuse is down")
+
+    def send_step_scores(self, trace_id: str, scores: Sequence[StepScore]) -> None:
         raise RuntimeError("langfuse is down")
 
 

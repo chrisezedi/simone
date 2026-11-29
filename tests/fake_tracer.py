@@ -5,7 +5,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 
 from simone.db.briefs_repo import Origin, TopicType
-from simone.tracing import JsonValue, Score, StageKind
+from simone.tracing import JsonValue, Score, StageKind, StepScore
 
 
 @dataclass
@@ -17,6 +17,7 @@ class Node:
     metadata: dict[str, JsonValue] = field(default_factory=dict)
     error: str | None = None
     closed: bool = False
+    step_id: str | None = None
     children: list["Node"] = field(default_factory=list)
 
     def child(self, name: str) -> "Node":
@@ -33,6 +34,10 @@ class RecordingSpan:
     def __init__(self, node: Node, tracer: "RecordingTracer") -> None:
         self.node = node
         self._tracer = tracer
+
+    @property
+    def step_id(self) -> str | None:
+        return self.node.step_id
 
     def set_output(self, output: JsonValue) -> None:
         self.node.output = output
@@ -71,7 +76,10 @@ class RecordingRunSpan(RecordingSpan):
     def _stage(
         self, name: str, kind: StageKind, input: JsonValue, metadata: Mapping[str, JsonValue] | None
     ) -> Iterator[RecordingSpan]:
-        node = Node(name, kind, input, metadata=dict(metadata or {}))
+        self._tracer.opened += 1
+        node = Node(
+            name, kind, input, metadata=dict(metadata or {}), step_id=f"obs-{self._tracer.opened}"
+        )
         self.node.children.append(node)
         self._tracer.events.append(("open", name))
         try:
@@ -91,6 +99,9 @@ class RecordingTracer:
     tags: list[str] = field(default_factory=list)
     events: list[tuple[str, str]] = field(default_factory=list)
     sent: list[tuple[str, list[Score]]] = field(default_factory=list)
+    step_scores: list[tuple[str, list[StepScore]]] = field(default_factory=list)
+    on_step_scores: Callable[[], None] | None = None
+    opened: int = 0  # stages opened, for their step ids
     on_scores: Callable[[], None] | None = None
     run_args: dict[str, str | None] = field(default_factory=dict)
 
@@ -114,3 +125,9 @@ class RecordingTracer:
         if self.on_scores is not None:
             self.on_scores()
         self.sent.append((trace_id, list(scores)))
+
+    def send_step_scores(self, trace_id: str, scores: Sequence[StepScore]) -> None:
+        self.events.append(("step_scores", trace_id))
+        if self.on_step_scores is not None:
+            self.on_step_scores()
+        self.step_scores.append((trace_id, list(scores)))

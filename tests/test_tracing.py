@@ -24,10 +24,12 @@ from simone.tracing import (
     Score,
     Span,
     StageKind,
+    StepScore,
     excerpt,
 )
 
 SCORE = Score("n", 1.0, "NUMERIC", None, {}, "id")
+STEP_SCORE = StepScore("judge-true", "pass", "why", {}, "id-C1", "step-1")
 
 
 class TestExcerpt:
@@ -62,6 +64,10 @@ class TestNoopTracer:
 
 class ExplodingSpan:
     """Every call fails, as a broken Langfuse integration might."""
+
+    @property
+    def step_id(self) -> str | None:
+        raise RuntimeError("step_id")
 
     def set_output(self, output: JsonValue) -> None:
         raise RuntimeError("set_output")
@@ -122,6 +128,9 @@ class BrokenTracer:
     def send_scores(self, trace_id: str, scores: Sequence[Score]) -> None:
         raise RuntimeError("send_scores")
 
+    def send_step_scores(self, trace_id: str, scores: Sequence[StepScore]) -> None:
+        raise RuntimeError("send_step_scores")
+
 
 class TestGuardedTracer:
     @pytest.mark.parametrize(
@@ -134,6 +143,7 @@ class TestGuardedTracer:
         with caplog.at_level(logging.WARNING):
             with tracer.run(topic="t", origin="api", brief_id="b") as run:
                 assert run.trace_id is None
+                assert run.step_id is None
                 run.set_topic_type("current")
                 run.set_output({})
                 run.set_metadata({})
@@ -142,7 +152,9 @@ class TestGuardedTracer:
                     stage.set_output(1)
                     stage.set_metadata({})
                     stage.mark_error("x")
+                    assert stage.step_id is None
             tracer.send_scores("trace", [SCORE])
+            tracer.send_step_scores("trace", [STEP_SCORE])
         assert "tracing" in caplog.text
 
     def test_body_exceptions_still_propagate(self) -> None:
@@ -266,6 +278,39 @@ class TestLangfuseTracer:
                 "comment": "S1: 2 of 8", "metadata": {"source_id": "S1"}, "score_id": "a-s1",
                 "trace_id": "a" * 32,
             },
+        ]  # fmt: skip
+
+    def test_a_stage_reports_its_observation_id_as_its_step_id(
+        self, spans_and_tracer: SpanFixture
+    ) -> None:
+        exporter, tracer, _ = spans_and_tracer
+        with (
+            tracer.run(topic="t", origin="api", brief_id="b") as run,
+            run.stage("fact C1", "span", input={"claim_id": "C1"}) as stage,
+        ):
+            step_id = stage.step_id
+        span = by_name(exporter)["fact C1"]
+        assert step_id == format(span.context.span_id, "016x")
+
+    def test_step_scores_are_categorical_scores_on_their_step(
+        self, spans_and_tracer: SpanFixture
+    ) -> None:
+        _, tracer, created = spans_and_tracer
+        tracer.send_step_scores(
+            "a" * 32,
+            [
+                StepScore(
+                    "judge-true", "fail", "No source says so.", {"source": "gate"}, "a-C3", "s3"
+                )
+            ],
+        )
+        assert created == [
+            {
+                "name": "judge-true", "value": "fail", "trace_id": "a" * 32,
+                "observation_id": "s3", "data_type": "CATEGORICAL",
+                "comment": "No source says so.", "metadata": {"source": "gate"},
+                "score_id": "a-C3",
+            }
         ]  # fmt: skip
 
     def test_disabled_langfuse_gives_no_trace_id(self) -> None:

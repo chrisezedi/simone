@@ -1,6 +1,7 @@
 """Pipeline entry points: Plan, Search (pages saved), Extract, Widen quotes, Cross-check,
 Synthesize, Reflect, Validate (M1), the judges gate (API briefs), Save, one ``fact Cn`` step per
-fact.
+fact (on a gated brief: per judged fact, removed ones included, with the gate's verdicts as
+scores on the step).
 
 Simone's own stages do not check whether quotes back their facts or whether facts are true. On an
 API brief that passed the format check, the judges gate does (M2 and M3 judges,
@@ -64,6 +65,7 @@ from simone.tracing import (
     NoopTracer,
     RunSpan,
     Score,
+    StepScore,
     Tracer,
     excerpt,
 )
@@ -80,6 +82,10 @@ REFLECTOR_PROBLEMS_SCORE = "Reflector problems"
 MAX_REVISIONS = 2
 REFLECTOR_CRITERIA = ("M2", "M3", "M4", "M5")
 REJECTING_CRITERIA = frozenset({"M2", "M3"})  # claim-level problems that remove the claim
+# The gate's verdicts on each fact step, under the eval scores' names (categorical
+# pass / unsure / fail), so the grades page shows them next to the owner's grades.
+GROUNDED_SCORE = "judge-matches-quote"  # M2
+FACTUAL_SCORE = "judge-true"  # M3
 
 # (brief_id, topic) -> None. Implementations never raise.
 PipelineRunner = Callable[[str, str], None]
@@ -699,6 +705,7 @@ def _run_stages(
     )
     final: Brief | GatedBrief = brief
     judged: Judged | None = None
+    gated: GateResult | None = None
     if judge_prompt is not None and passed:
         with run.stage(
             "judge-facts",
@@ -726,8 +733,10 @@ def _run_stages(
         if gate.ending == "insufficient" or gate.brief is None:
             if _finish(deps, brief_id, "insufficient", NOT_ENOUGH, judged):
                 _report_scores(tracer, trace_id, end_scores)
+                _record_judged_facts(run, tracer, trace_id, topic, brief, gate)
             return _status_output("insufficient", NOT_ENOUGH)
         final = gate.brief
+        gated = gate
 
     def save_complete() -> bool:
         with deps.sessions() as session:
@@ -746,11 +755,14 @@ def _run_stages(
     if not completed:
         return STOPPED  # the brief is no longer running
     _report_scores(tracer, trace_id, end_scores)
-    _record_facts(run, topic, final)
+    if gated is None:
+        _record_facts(run, topic, final)
+    else:
+        _record_judged_facts(run, tracer, trace_id, topic, brief, gated)
     return _Outcome(final.model_dump(mode="json"))
 
 
-def _fact_output(claim: Claim, brief: Brief | GatedBrief) -> JsonValue:
+def _fact_output(claim: Claim, brief: Brief | GatedBrief) -> dict[str, JsonValue]:
     sources = {s.id: s for s in brief.sources}
     return {
         "fact": claim.text,
@@ -778,6 +790,71 @@ def _record_facts(run: RunSpan, topic: str, brief: Brief | GatedBrief) -> None:
             f"{FACT_STEP_PREFIX}{claim.id}", "span", input={"topic": topic, "claim_id": claim.id}
         ) as s:
             s.set_output(_fact_output(claim, brief))
+
+
+def _judged_fact_output(fact: FactResult, judged: Brief) -> JsonValue:
+    """A judged fact's step output: as an unjudged one, plus what the gate decided."""
+    output: dict[str, JsonValue] = {
+        **_fact_output(fact.claim, judged),
+        "outcome": fact.outcome,
+        "removed": fact.outcome == "removed",
+    }
+    if fact.outcome == "removed":
+        output["removal_reason"] = fact.removal_reason
+    return output
+
+
+def _gate_step_scores(trace_id: str, fact: FactResult, step_id: str) -> list[StepScore]:
+    """The gate's verdicts on one fact as the eval scores (refused or cut off: no score)."""
+    return [
+        StepScore(
+            name,
+            verdict.verdict,
+            verdict.reason,
+            {
+                "source": "gate",
+                "outcome": fact.outcome,
+                "judge_model": verdict.judge_model,
+                "prompt_version": verdict.prompt_version,
+            },
+            f"{trace_id}-{fact.claim.id}-{name}",
+            step_id,
+        )
+        for name, verdict in ((GROUNDED_SCORE, fact.m2), (FACTUAL_SCORE, fact.m3))
+        if verdict is not None and verdict.verdict is not None
+    ]
+
+
+def _record_judged_facts(
+    run: RunSpan,
+    tracer: Tracer,
+    trace_id: str | None,
+    topic: str,
+    judged: Brief,
+    gate: GateResult,
+) -> None:
+    """One ``fact Cn`` step per judged fact, removed ones included, then the gate's verdicts as
+    scores on those steps. Best effort, after the commit: nothing here touches the brief.
+
+    ``judged`` is the brief as the gate received it, so a removed fact's quotes still name their
+    source after the gated brief dropped it.
+    """
+    scores: list[StepScore] = []
+    for fact in gate.facts:
+        claim_id = fact.claim.id
+        with run.stage(
+            f"{FACT_STEP_PREFIX}{claim_id}", "span", input={"topic": topic, "claim_id": claim_id}
+        ) as s:
+            s.set_output(_judged_fact_output(fact, judged))
+            step_id = s.step_id
+        if trace_id is not None and step_id is not None:
+            scores.extend(_gate_step_scores(trace_id, fact, step_id))
+    if trace_id is None or not scores:
+        return
+    try:
+        tracer.send_step_scores(trace_id, scores)
+    except Exception:
+        logger.warning("could not send fact scores for trace %s", trace_id, exc_info=True)
 
 
 def _execute(
