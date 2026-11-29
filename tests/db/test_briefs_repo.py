@@ -27,6 +27,7 @@ from simone.db.briefs_repo import (
     get_brief,
     get_source_pages,
     insert_verdicts,
+    interrupt_running_api_briefs,
     list_briefs,
     list_ungated_passed_briefs,
     new_brief_id,
@@ -272,6 +273,39 @@ class TestSetCurrentStep:
                 {"id": brief_id},
             )
         session.rollback()
+
+
+class TestInterruptRunningApiBriefs:
+    def test_marks_only_running_api_briefs_with_an_event_each(self, session: Session) -> None:
+        first = new_brief(session, "a")
+        second = new_brief(session, "b")
+        set_current_step(session, second, "judging_facts")
+        experiment = new_brief(session, "c", origin="experiment")
+        done = new_brief(session, "d")
+        finish_brief(
+            session, done, status="insufficient", passed=None, brief=None,
+            error_detail="no usable sources", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+
+        assert interrupt_running_api_briefs(session, pins=PINS) == [first, second]
+
+        for brief_id in (first, second):
+            record = get_brief(session, brief_id)
+            assert record is not None
+            assert (record.status, record.passed, record.error_detail) == (
+                "error", None, "interrupted",
+            )  # fmt: skip
+            assert record.current_step is None
+            assert record.pins == PINS
+            assert row(session, brief_id)[2] is False  # heartbeat cleared
+            assert events(session, brief_id) == ["created", "status_changed"]
+        assert row(session, experiment)[0] == "running"
+        finished = get_brief(session, done)
+        assert finished is not None
+        assert (finished.status, finished.error_detail) == ("insufficient", "no usable sources")
+
+    def test_nothing_running_changes_nothing(self, session: Session) -> None:
+        assert interrupt_running_api_briefs(session, pins=PINS) == []
 
 
 class TestFinishBrief:

@@ -304,6 +304,69 @@ class TestBackgroundRun:
             assert client.post("/briefs", json={"topic": "t"}).status_code == 202
 
 
+class TestStartupCleanup:
+    """A starting server runs nothing yet, so every api brief still running is dead."""
+
+    def seed_running(self, engine: sa.Engine) -> tuple[str, str]:
+        with session_factory(engine)() as db:
+            api = create_running_brief(db, topic="dead", origin="api", forced=False)
+            experiment = create_running_brief(db, topic="exp", origin="experiment", forced=False)
+            db.execute(
+                sa.text("UPDATE briefs SET current_step = 'extracting_claims' WHERE id = :id"),
+                {"id": api},
+            )
+            db.commit()
+        return api, experiment
+
+    def test_marks_api_running_briefs_interrupted_and_leaves_experiment_runs_alone(
+        self, session: object, migrated_engine: sa.Engine
+    ) -> None:
+        api, experiment = self.seed_running(migrated_engine)
+        with client_for(migrated_engine) as client:
+            body = client.get(f"/briefs/{api}").json()
+            exp = client.get(f"/briefs/{experiment}").json()
+        assert (body["status"], body["passed"], body["error_detail"]) == (
+            "error", None, "interrupted",
+        )  # fmt: skip
+        assert exp["status"] == "running"
+        with session_factory(migrated_engine)() as db:
+            row = db.execute(
+                sa.text("SELECT heartbeat_at, current_step FROM briefs WHERE id = :id"),
+                {"id": api},
+            ).one()
+            kinds = db.execute(
+                sa.text("SELECT kind, detail FROM brief_events WHERE brief_id = :id ORDER BY id"),
+                {"id": api},
+            ).all()
+        assert tuple(row) == (None, None)
+        assert [tuple(k) for k in kinds] == [
+            ("created", None),
+            ("status_changed", {"from": "running", "to": "error"}),
+        ]
+
+    def test_runs_before_the_server_accepts_work(
+        self, session: object, migrated_engine: sa.Engine
+    ) -> None:
+        api, _ = self.seed_running(migrated_engine)
+        with client_for(migrated_engine) as client:
+            new = client.post("/briefs", json={"topic": "fresh"}).json()["id"]
+            statuses = {i["id"]: i["status"] for i in client.get("/briefs").json()["items"]}
+        assert statuses == {api: "error", new: "running"}
+
+    def test_a_database_that_cannot_be_reached_does_not_stop_the_server_starting(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def broken_factory() -> Session:
+            raise RuntimeError("down")
+
+        app = create_app(
+            settings=make_settings(), session_factory=broken_factory, runner=noop_runner
+        )
+        with TestClient(app, raise_server_exceptions=False):
+            pass
+        assert "could not mark interrupted runs at startup" in caplog.text
+
+
 def test_unexpected_exception_is_a_generic_500_json(migrated_engine: sa.Engine) -> None:
     def broken_factory() -> Session:
         raise RuntimeError("secret connection string")

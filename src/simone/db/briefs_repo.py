@@ -260,6 +260,50 @@ def finish_brief(
     return True
 
 
+INTERRUPTED = "interrupted"
+
+
+def interrupt_running_api_briefs(session: Session, *, pins: Pins) -> list[str]:
+    """Mark every ``api`` brief still ``running`` as ``error: interrupted``, each with its
+    ``status_changed`` event, in one transaction. Returns their ids, oldest first.
+
+    For API startup only: API runs live inside the server process, so a starting server is
+    running none of them. Experiment briefs are left alone (their scripts may be running).
+    """
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.origin) == "api", col(BriefRow.status) == "running")
+        .values(
+            status="error",
+            passed=None,
+            brief=None,
+            error_detail=INTERRUPTED,
+            rulebook_version=None,
+            pins=pins.model_dump(mode="json"),
+            judged_with=None,
+            heartbeat_at=None,
+            current_step=None,
+            updated_at=sa.func.now(),
+        )
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        interrupted = sorted(str(r[0]) for r in session.execute(stmt).all())
+        if interrupted:
+            session.execute(
+                insert(BriefEventRow),
+                [
+                    {
+                        "brief_id": brief_id,
+                        "kind": "status_changed",
+                        "detail": {"from": "running", "to": "error"},
+                    }
+                    for brief_id in interrupted
+                ],
+            )
+    return interrupted
+
+
 def _insert_verdict_rows(session: Session, brief_id: str, verdicts: list[VerdictRow]) -> None:
     if not verdicts:
         return

@@ -39,12 +39,14 @@ from simone.config import (
     load_settings_from_env,
 )
 from simone.db.briefs_repo import (
+    INTERRUPTED,
     Origin,
     Status,
     create_running_brief,
     finish_brief,
     get_brief,
     get_source_urls,
+    interrupt_running_api_briefs,
     list_briefs,
 )
 from simone.db.connection import SessionFactory, make_engine, session_factory
@@ -149,12 +151,26 @@ def _mark_interrupted(session_factory: SessionFactory, brief_id: str) -> None:
                 status="error",
                 passed=None,
                 brief=None,
-                error_detail="interrupted",
+                error_detail=INTERRUPTED,
                 rulebook_version=None,
                 pins=PINS,
             )
     except Exception:
         logger.exception("could not mark brief %s interrupted", brief_id)
+
+
+def _interrupt_dead_runs(session_factory: SessionFactory) -> None:
+    """At startup: every ``api`` brief still ``running`` died with an earlier server (a crash or
+    hard kill), because runs live inside the server process. Experiment briefs are untouched.
+    Best effort: a database that cannot be reached is logged, and the server still starts."""
+    try:
+        with session_factory() as session:
+            interrupted = interrupt_running_api_briefs(session, pins=PINS)
+    except Exception:
+        logger.exception("could not mark interrupted runs at startup")
+        return
+    if interrupted:
+        logger.warning("marked %d runs interrupted at startup", len(interrupted))
 
 
 def create_app(
@@ -169,6 +185,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         del app
+        _interrupt_dead_runs(session_factory)  # before any run of this server can start
         pool.executor = ThreadPoolExecutor(
             max_workers=settings.max_concurrent_runs, thread_name_prefix="simone-run"
         )
