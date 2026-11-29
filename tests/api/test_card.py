@@ -1,0 +1,163 @@
+"""The board card: state rules, plain-words reasons and the current step (no database)."""
+
+from datetime import UTC, datetime
+
+import pytest
+from pydantic import JsonValue
+
+from simone.api.card import CardOut, CardStep, card_for, card_reason
+from simone.db.briefs_repo import INTERRUPTED, BriefSummary, Status
+from simone.pipeline.gate import INVALID_BRIEF, NOT_ENOUGH
+from simone.pipeline.run import GATE_ERROR, ORIGIN_UNREADABLE
+from simone.pipeline.steps import BOARD_STEPS, BoardStep
+
+JUDGED: dict[str, JsonValue] = {"M2": {"model": "typesafe/jev-1.14"}}
+WHEN = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+RETIRED = "Retired: made before fact-checking existed"
+
+
+def summary(
+    status: Status,
+    *,
+    passed: bool | None = None,
+    error_detail: str | None = None,
+    judged: bool = False,
+    current_step: str | None = None,
+    fact_count: int | None = None,
+) -> BriefSummary:
+    return BriefSummary(
+        id="b_1",
+        topic="t",
+        origin="api",
+        topic_type=None,
+        status=status,
+        passed=passed,
+        error_detail=error_detail,
+        schema_version=2,
+        rulebook_version=None,
+        created_at=WHEN,
+        updated_at=WHEN,
+        judged_with=JUDGED if judged else None,
+        current_step=current_step,
+        fact_count=fact_count,
+    )
+
+
+@pytest.mark.parametrize(
+    ("brief", "state", "column"),
+    [
+        (summary("running"), "running", "researching"),
+        (summary("complete", passed=True), "ready", "brief_ready"),
+        (summary("complete", passed=True, judged=True), "ready", "brief_ready"),
+        (summary("complete", passed=False), "failed_checks", "researching"),
+        (summary("insufficient", error_detail=NOT_ENOUGH, judged=True), "failed_checks",
+         "researching"),
+        (summary("insufficient", error_detail="no usable sources"), "couldnt_finish",
+         "researching"),
+        (summary("error", error_detail="exa: http 500"), "couldnt_finish", "researching"),
+        (summary("error", error_detail=f"{GATE_ERROR}: jev down", judged=True), "couldnt_finish",
+         "researching"),
+    ],
+)  # fmt: skip
+def test_state_and_column_follow_the_rules(brief: BriefSummary, state: str, column: str) -> None:
+    card = card_for(brief)
+    assert (card.state, card.column) == (state, column)
+
+
+@pytest.mark.parametrize(
+    ("error_detail", "reason"),
+    [
+        ("no usable sources", "Not enough usable sources found"),
+        ("3 claims extracted (needs 8)", "Not enough facts found"),
+        ("3 claims extracted (needs 8); 2 sources failed: openrouter: http 503",
+         "Not enough facts found"),
+        ("7 claims after cross-check (needs 8)", "Not enough facts found"),
+        ("0 claims after cross-check (needs 8); 1 sources failed: exa: timeout",
+         "Not enough facts found"),
+        (NOT_ENOUGH, "Too many facts failed fact-checking"),
+        (GATE_ERROR, "Fact-checking was unavailable"),
+        (f"{GATE_ERROR}: jev: http 503", "Fact-checking was unavailable"),
+        (ORIGIN_UNREADABLE, "Something went wrong"),
+        (INVALID_BRIEF, "Something went wrong"),
+        (INTERRUPTED, "Interrupted"),
+        ("openrouter: credits: no money", "Something went wrong"),
+        ("exa: http 500", "Something went wrong"),
+        ("internal: KeyError", "Something went wrong"),
+        (RETIRED, RETIRED),
+        ("pipeline not implemented", "Something went wrong"),
+        ("a secret traceback", "Something went wrong"),
+        (None, "Something went wrong"),
+    ],
+)  # fmt: skip
+def test_reasons_are_plain_words(error_detail: str | None, reason: str) -> None:
+    assert card_reason(error_detail) == reason
+
+
+def test_the_strings_matched_are_the_ones_the_pipeline_writes() -> None:
+    assert (NOT_ENOUGH, GATE_ERROR, INTERRUPTED) == (
+        "not enough verified facts", "fact check could not run", "interrupted",
+    )  # fmt: skip
+    assert (ORIGIN_UNREADABLE, INVALID_BRIEF) == (
+        "could not read where the brief came from", "gate produced an invalid brief",
+    )  # fmt: skip
+
+
+def test_a_brief_that_failed_the_format_check_says_so() -> None:
+    card = card_for(summary("complete", passed=False, fact_count=8))
+    assert card == CardOut(
+        column="researching",
+        state="failed_checks",
+        step=None,
+        reason="Failed the format check",
+        fact_count=8,
+    )
+
+
+def test_a_retired_brief_shows_its_reason_as_it_is() -> None:
+    card = card_for(summary("complete", passed=False, error_detail=RETIRED, fact_count=8))
+    assert (card.state, card.reason) == ("failed_checks", RETIRED)
+
+
+def test_judged_insufficient_and_judged_error_have_their_own_reasons() -> None:
+    insufficient = card_for(summary("insufficient", error_detail=NOT_ENOUGH, judged=True))
+    error = card_for(summary("error", error_detail=f"{GATE_ERROR}: x", judged=True))
+    assert insufficient.reason == "Too many facts failed fact-checking"
+    assert error.reason == "Fact-checking was unavailable"
+
+
+def test_running_and_ready_cards_have_no_reason() -> None:
+    assert card_for(summary("running")).reason is None
+    assert card_for(summary("complete", passed=True)).reason is None
+
+
+@pytest.mark.parametrize("step", BOARD_STEPS, ids=lambda s: s.key)
+def test_a_running_card_shows_its_step(step: BoardStep) -> None:
+    card = card_for(summary("running", current_step=step.key))
+    assert card.step == CardStep(number=step.number, total=8, label=step.label)
+
+
+def test_the_board_steps_are_the_eight_in_the_table() -> None:
+    assert [(s.number, s.label, s.stages) for s in BOARD_STEPS] == [
+        (1, "Planning", ("plan-topic",)),
+        (2, "Searching sources", ("search-sources",)),
+        (3, "Extracting claims", ("extract-claims", "widen-quotes")),
+        (4, "Cross-checking", ("cross-check-claims",)),
+        (5, "Writing brief", ("synthesize-brief",)),
+        (6, "Reviewing draft", ("reflect-draft", "revise-draft")),
+        (7, "Checking format", ("validate-brief",)),
+        (8, "Judging facts", ("judge-facts",)),
+    ]
+
+
+def test_a_running_card_before_the_first_step_or_with_an_unknown_step_has_none() -> None:
+    assert card_for(summary("running")).step is None
+    assert card_for(summary("running", current_step="no-such-step")).step is None
+
+
+def test_a_finished_card_never_shows_a_step() -> None:
+    assert card_for(summary("error", current_step="planning")).step is None
+
+
+def test_fact_count_is_passed_through() -> None:
+    assert card_for(summary("complete", passed=True, fact_count=9)).fact_count == 9
+    assert card_for(summary("running")).fact_count is None

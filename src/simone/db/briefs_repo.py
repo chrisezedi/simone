@@ -114,6 +114,7 @@ class BriefSummary(BaseModel):
     updated_at: datetime
     judged_with: dict[str, JsonValue] | None = None  # None: the facts were not judged
     current_step: str | None = None  # the board step key while running; else None
+    fact_count: int | None = None  # facts in the stored brief; None when there is none
 
 
 class BriefRecord(BriefSummary):
@@ -410,6 +411,7 @@ def get_brief(session: Session, brief_id: str) -> BriefRecord | None:
     if row is None:
         return None
     record = BriefRecord.model_validate(row, from_attributes=True)
+    record.fact_count = len(record.brief.claims) if record.brief is not None else None
     verdict_rows = session.exec(
         select(VerdictRecordRow)
         .where(col(VerdictRecordRow.brief_id) == brief_id)
@@ -483,7 +485,13 @@ def list_briefs(
     cursor: str | None = None,
 ) -> Page[BriefSummary]:
     """List briefs newest first. ``cursor`` is the ``next_cursor`` of the previous page."""
-    # Summary columns only: the brief document and pins stay in the database.
+    # Summary columns only: the brief document and pins stay in the database (its facts are
+    # counted there).
+    claims = col(BriefRow.brief).op("->")("claims")
+    fact_count = sa.case(
+        (sa.func.jsonb_typeof(claims) == "array", sa.func.jsonb_array_length(claims)),
+        else_=None,
+    ).label("fact_count")
     stmt = sa.select(
         col(BriefRow.id),
         col(BriefRow.topic),
@@ -498,6 +506,7 @@ def list_briefs(
         col(BriefRow.updated_at),
         col(BriefRow.judged_with),
         col(BriefRow.current_step),
+        fact_count,
     ).where(col(BriefRow.origin) == origin)
     if status is not None:
         stmt = stmt.where(col(BriefRow.status) == status)

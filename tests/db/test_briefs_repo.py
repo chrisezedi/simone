@@ -764,6 +764,37 @@ class TestListBriefs:
         assert page3.next_cursor is None
 
 
+class TestFactCount:
+    def test_list_and_record_count_the_stored_facts(self, session: Session) -> None:
+        done = new_brief(session, "done")
+        complete_brief(
+            session, done, brief=make_brief(), passed=True, verdicts=[], rulebook_version=2,
+            pins=PINS,
+        )  # fmt: skip
+        running = new_brief(session, "running")
+
+        counts = {item.id: item.fact_count for item in list_briefs(session).items}
+        assert counts == {done: 8, running: None}
+        record = get_brief(session, done)
+        assert record is not None
+        assert record.fact_count == 8
+
+    def test_a_document_without_a_claims_list_counts_as_none(self, session: Session) -> None:
+        done = new_brief(session)
+        complete_brief(
+            session, done, brief=make_brief(), passed=True, verdicts=[], rulebook_version=2,
+            pins=PINS,
+        )  # fmt: skip
+        session.execute(
+            sa.text("""UPDATE briefs SET brief = '{"claims": "x"}' WHERE id = :id"""),
+            {"id": done},
+        )
+        session.commit()
+
+        [item] = list_briefs(session).items
+        assert item.fact_count is None
+
+
 class TestSourcePages:
     def test_saved_pages_read_back_by_source_id(self, session: Session) -> None:
         brief_id = new_brief(session)

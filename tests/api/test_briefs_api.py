@@ -27,6 +27,7 @@ from simone.db.briefs_repo import (
     get_brief,
     insert_verdicts,
     save_source_pages,
+    set_current_step,
 )
 from simone.db.connection import session_factory
 from simone.pipeline.run import PipelineRunner, run_stub_pipeline
@@ -47,6 +48,7 @@ DETAIL_FIELDS = {
     "updated_at",
     "facts_judged",
     "judged_with",
+    "card",
     "brief",
     "verdicts",
     "removed_facts",
@@ -328,6 +330,10 @@ class TestStartupCleanup:
         assert (body["status"], body["passed"], body["error_detail"]) == (
             "error", None, "interrupted",
         )  # fmt: skip
+        assert body["card"] == {
+            "column": "researching", "state": "couldnt_finish", "step": None,
+            "reason": "Interrupted", "fact_count": None,
+        }  # fmt: skip
         assert exp["status"] == "running"
         with session_factory(migrated_engine)() as db:
             row = db.execute(
@@ -794,6 +800,88 @@ class TestListBriefs:
             response = client.get("/briefs", params=params)
             assert response.status_code == 400
             assert set(response.json()) == {"error"}
+
+
+class TestCards:
+    def list_card(self, client: TestClient, brief_id: str) -> JsonValue:
+        items: list[dict[str, JsonValue]] = client.get("/briefs").json()["items"]
+        return next(item["card"] for item in items if item["id"] == brief_id)
+
+    def test_a_running_brief_shows_its_step_in_list_and_detail(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        brief_id = client.post("/briefs", json={"topic": "t"}).json()["id"]
+        with session_factory(migrated_engine)() as db:
+            assert set_current_step(db, brief_id, "extracting_claims")
+        expected = {
+            "column": "researching", "state": "running",
+            "step": {"number": 3, "total": 8, "label": "Extracting claims"},
+            "reason": None, "fact_count": None,
+        }  # fmt: skip
+        assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
+        assert self.list_card(client, brief_id) == expected
+
+    def test_a_ready_brief_counts_its_facts_the_same_in_list_and_detail(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        brief_id = seed_gated(migrated_engine)
+        expected = {
+            "column": "brief_ready", "state": "ready", "step": None, "reason": None,
+            "fact_count": 8,
+        }  # fmt: skip
+        assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
+        assert self.list_card(client, brief_id) == expected
+
+    def test_a_judged_insufficient_brief_failed_its_checks(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        brief_id = seed_gated(migrated_engine, insufficient=True)
+        expected = {
+            "column": "researching", "state": "failed_checks", "step": None,
+            "reason": "Too many facts failed fact-checking", "fact_count": None,
+        }  # fmt: skip
+        assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
+        assert self.list_card(client, brief_id) == expected
+
+    def test_a_brief_that_failed_the_format_check(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        brief_id = seed_validated_brief(migrated_engine)
+        card = client.get(f"/briefs/{brief_id}").json()["card"]
+        assert (card["state"], card["reason"], card["fact_count"]) == (
+            "failed_checks", "Failed the format check", 8,
+        )  # fmt: skip
+        assert self.list_card(client, brief_id) == card
+
+    def test_an_error_brief_never_shows_its_raw_detail(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        with session_factory(migrated_engine)() as db:
+            brief_id = create_running_brief(db, topic="t", origin="api", forced=False)
+            finish_brief(
+                db, brief_id, status="error", passed=None, brief=None,
+                error_detail="internal: KeyError", rulebook_version=None, pins=PINS,
+            )  # fmt: skip
+        card = self.list_card(client, brief_id)
+        assert card == {
+            "column": "researching", "state": "couldnt_finish", "step": None,
+            "reason": "Something went wrong", "fact_count": None,
+        }  # fmt: skip
+
+    def test_the_list_counts_facts_in_the_database_without_reading_the_document(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        brief_id = seed_gated(migrated_engine)
+        with session_factory(migrated_engine)() as db:
+            # Not a valid brief document: only a database count can read it.
+            db.execute(
+                sa.text("""UPDATE briefs SET brief = '{"claims": [1, 2, 3]}' WHERE id = :id"""),
+                {"id": brief_id},
+            )
+            db.commit()
+        card = self.list_card(client, brief_id)
+        assert isinstance(card, dict)
+        assert card["fact_count"] == 3
 
 
 def test_unknown_route_uses_error_shape(client: TestClient) -> None:

@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
+from simone.api.card import CardOut, card_for
 from simone.db.briefs_repo import BriefRecord, BriefSummary, Status, TopicType, VerdictRow
 from simone.pipeline.schemas import Cited, Claim, GatedBrief, KeyPoint, Quote, Source
 from simone.rulebook import check_name
@@ -104,6 +105,7 @@ class BriefSummaryOut(BaseModel):
     updated_at: datetime
     facts_judged: bool  # the judges gate ran (judged_with is set); an error brief may be partial
     judged_with: dict[str, str] | None  # the judge versions, per check; None when not judged
+    card: CardOut  # what the board shows, decided here (simone.api.card)
 
     @classmethod
     def from_summary(cls, summary: BriefSummary) -> "BriefSummaryOut":
@@ -120,6 +122,7 @@ class BriefSummaryOut(BaseModel):
             updated_at=summary.updated_at,
             facts_judged=summary.judged_with is not None,
             judged_with=_display_versions(summary.judged_with),
+            card=card_for(summary),
         )
 
 
