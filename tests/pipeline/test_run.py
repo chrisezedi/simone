@@ -39,7 +39,7 @@ from simone.pipeline.synthesize import SynthOutput
 from simone.rulebook import RULEBOOK_VERSION, check_name
 from simone.search.exa_search import SearchError, SearchHit, SearchResponse
 from simone.tracing import JsonValue, RunSpan, Score, Tracer, excerpt
-from tests.fake_judges import FakeGate, FakeJudgeLLM
+from tests.fake_judges import FakeGate, FakeJudgeLLM, FakeJudgeSearch
 from tests.fake_tracer import RecordingTracer
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
@@ -585,6 +585,57 @@ def test_stops_quietly_when_brief_is_no_longer_running(factory: SessionFactory) 
     assert search.asked == []
 
 
+def failing_first_session(factory: SessionFactory) -> SessionFactory:
+    """A session factory whose first session (the run's origin read) cannot connect."""
+    calls = 0
+
+    def sessions() -> Session:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise blip()
+        return factory()
+
+    return sessions
+
+
+def test_an_unreadable_origin_ends_the_brief_as_error_before_any_paid_call(
+    factory: SessionFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    brief_id = new_brief(factory)
+    llm = FakeLLM()
+    search = FakeSearch([hit("https://a.com/1", 1)])
+    gate = FakeGate()
+    tracer = RecordingTracer()
+    deps = replace(
+        deps_for(factory, llm, search, tracer, gate=gate), sessions=failing_first_session(factory)
+    )
+    with caplog.at_level(logging.ERROR):
+        run_pipeline(brief_id, TOPIC, deps)
+    record = load(factory, brief_id)
+    assert (record.status, record.error_detail) == (
+        "error",
+        "could not read where the brief came from",
+    )
+    assert (llm.systems, search.asked, gate.llm.asked, gate.jev.asked) == ([], [], [], [])
+    assert f"could not read where brief {brief_id} came from" in caplog.text
+    assert tracer.root is not None
+    assert tracer.root.error == "could not read where the brief came from"
+
+
+def test_a_brief_that_does_not_exist_stops_quietly_not_as_an_unreadable_origin(
+    factory: SessionFactory, caplog: pytest.LogCaptureFixture
+) -> None:
+    tracer = RecordingTracer()
+    llm = FakeLLM()
+    with caplog.at_level(logging.ERROR):
+        run_pipeline("b_missing", TOPIC, deps_for(factory, llm, two_sources(), tracer))
+    assert tracer.root is not None
+    assert tracer.root.output == {"status": "stopped", "error_detail": "no longer running"}
+    assert llm.users == []
+    assert "could not read where" not in caplog.text
+
+
 def test_make_runner_binds_deps(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
     runner = make_runner(deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])))
@@ -977,6 +1028,49 @@ class TestJudgesGate:
             "fact check could not run: openrouter:judge_true: http (502)",
         )
         assert record.brief is None
+
+    def test_a_judge_failure_saves_the_rows_reached_so_far_with_the_error(
+        self, factory: SessionFactory
+    ) -> None:
+        error = LLMCallError("judge_true", "http", "boom", 502)
+        gate = FakeGate(llm=FakeJudgeLLM(errors={"fact number 4": error}))
+        brief_id, record, _ = gated_run(factory, gate)
+        assert record.status == "error"
+        # The failing fact: its grounded check finished, its factual check never did.
+        assert [(v.criterion, v.verdict, v.outcome) for v in judge_rows(record, "C4")] == [
+            ("M2", "pass", None)
+        ]
+        # Facts judged in parallel before the failure keep both rows and their outcome (which
+        # ones depends on timing); facts whose checks never started have none.
+        for claim_id in TEN_IDS:
+            if claim_id != "C4":
+                rows = judge_rows(record, claim_id)
+                assert [v.criterion for v in rows] in ([], ["M2", "M3"])
+                assert all(v.outcome is not None for v in rows)
+        assert record.judged_with is not None  # rows and judge versions, as on insufficient
+        events = event_details(factory, brief_id)
+        assert [kind for kind, _ in events] == ["created", "judged", "status_changed"]
+        assert events[2][1] == {"from": "running", "to": "error"}
+
+    def test_a_judge_failure_is_logged_and_marked_on_the_gate_stage(
+        self, factory: SessionFactory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        tracer = RecordingTracer()
+        brief_id = new_brief(factory)
+        llm = FakeLLM(fact_texts=TEN_FACTS, synth_ids=TEN_IDS)
+        gate = FakeGate(search=FakeJudgeSearch(error_for="fact number 2"))
+        deps = deps_for(factory, llm, FakeSearch([hit("https://a.com/1", 1)]), tracer, gate=gate)
+        with caplog.at_level(logging.ERROR):
+            run_pipeline(brief_id, TOPIC, deps)
+        detail = "fact check could not run: exa: http (500)"
+        assert load(factory, brief_id).error_detail == detail
+        errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert [r.getMessage() for r in errors] == [
+            f"judges gate failed for run {brief_id}: {detail}"
+        ]
+        assert tracer.root is not None
+        assert tracer.root.child("judge-facts").error == detail
+        assert tracer.root.error == detail
 
     def test_judging_is_counted_in_the_run_cost(self, factory: SessionFactory) -> None:
         tracer = RecordingTracer()

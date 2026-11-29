@@ -102,7 +102,7 @@ class BriefSummaryOut(BaseModel):
     rulebook_version: int | None
     created_at: datetime
     updated_at: datetime
-    facts_judged: bool  # every fact went through the judges gate (API briefs since the gate)
+    facts_judged: bool  # the judges gate ran (judged_with is set); an error brief may be partial
     judged_with: dict[str, str] | None  # the judge versions, per check; None when not judged
 
     @classmethod

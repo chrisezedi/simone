@@ -250,16 +250,32 @@ def _status_output(status: str, error_detail: str) -> _Outcome:
 
 
 STOPPED = _status_output("stopped", "no longer running")
+GATE_ERROR = "fact check could not run"
 
 
-def _origin_of(deps: PipelineDeps, brief_id: str) -> Origin | None:
+ORIGIN_UNREADABLE = "could not read where the brief came from"
+
+
+@dataclass(frozen=True)
+class _OriginRead:
+    """The brief's origin as read at the start of the run."""
+
+    origin: Origin | None  # None: no such brief (a later guarded write stops the run)
+    unreadable: bool = False  # the read failed: the run ends as error before any paid call
+
+
+def _origin_of(deps: PipelineDeps, brief_id: str) -> _OriginRead:
     try:
         with deps.sessions() as session:
             record = get_brief(session, brief_id)
-    except Exception:
-        logger.warning("could not read the origin of run %s for its trace", brief_id, exc_info=True)
-        return None
-    return record.origin if record is not None else None
+    except Exception as error:
+        logger.error(
+            "could not read where brief %s came from (database: %s)",
+            brief_id,
+            type(error).__name__,
+        )
+        return _OriginRead(None, unreadable=True)
+    return _OriginRead(record.origin if record is not None else None)
 
 
 def _record_trace_id(deps: PipelineDeps, brief_id: str, trace_id: str) -> bool:
@@ -435,7 +451,6 @@ def _run_stages(
     reflect_prompt = deps.prompts.get(REFLECT_PROMPT)
     revise_prompt = deps.prompts.get(REVISE_PROMPT)
     # The gate's judge prompt, by the version locked in code (ADR 0012), never by label.
-    # An unreadable origin (None) skips the gate for now; feature 3 makes it an error.
     judge_prompt = (
         deps.prompts.get_version(JUDGE_TRUE_PROMPT, JUDGE_TRUE_PROMPT_VERSION)
         if origin == "api"
@@ -698,11 +713,16 @@ def _run_stages(
                 judges=deps.gate(judge_prompt),
             )
             s.set_output(_gate_output(gate))
-        if gate.ending == "error":
-            detail = gate.error_detail or "fact check could not run"
-            _finish(deps, brief_id, "error", detail)
-            return _Outcome({"status": "error", "error_detail": detail}, error=detail)
+            if gate.ending == "error":
+                s.mark_error(gate.error_detail or GATE_ERROR)
         judged = _judged(gate)
+        if gate.ending == "error":
+            # No gate-level retry: the services already retried. The rows reached so far are
+            # saved with the error, in the same transaction.
+            detail = gate.error_detail or GATE_ERROR
+            logger.error("judges gate failed for run %s: %s", brief_id, detail)
+            _finish(deps, brief_id, "error", detail, judged)
+            return _Outcome({"status": "error", "error_detail": detail}, error=detail)
         if gate.ending == "insufficient" or gate.brief is None:
             if _finish(deps, brief_id, "insufficient", NOT_ENOUGH, judged):
                 _report_scores(tracer, trace_id, end_scores)
@@ -766,11 +786,17 @@ def _execute(
     deps: PipelineDeps,
     tracer: Tracer,
     run: RunSpan,
-    origin: Origin | None,
+    origin: _OriginRead,
 ) -> _Outcome:
     """Run the stages and record any failure on the brief. Never raises."""
+    if origin.unreadable:
+        # Whether to gate is unknown, so nothing is spent (spec: "Which briefs are gated").
+        _finish_safely(deps, brief_id, ORIGIN_UNREADABLE)
+        return _Outcome(
+            {"status": "error", "error_detail": ORIGIN_UNREADABLE}, error=ORIGIN_UNREADABLE
+        )
     try:
-        return _run_stages(brief_id, topic, deps, tracer, run, origin)
+        return _run_stages(brief_id, topic, deps, tracer, run, origin.origin)
     except (
         LLMCallError,
         SearchError,
@@ -791,7 +817,7 @@ def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:
     never graded). Never raises."""
     tracer = GuardedTracer(deps.tracer)
     origin = _origin_of(deps, brief_id)  # read once: the trace's tag and whether to gate
-    with tracer.run(topic=topic, origin=origin, brief_id=brief_id) as run:
+    with tracer.run(topic=topic, origin=origin.origin, brief_id=brief_id) as run:
         started = time.monotonic()
         with metered() as meter:
             outcome = _execute(brief_id, topic, deps, tracer, run, origin)
