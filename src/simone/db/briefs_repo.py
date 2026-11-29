@@ -113,6 +113,7 @@ class BriefSummary(BaseModel):
     created_at: datetime
     updated_at: datetime
     judged_with: dict[str, JsonValue] | None = None  # None: the facts were not judged
+    current_step: str | None = None  # the board step key while running; else None
 
 
 class BriefRecord(BriefSummary):
@@ -196,6 +197,20 @@ def set_langfuse_trace_id(session: Session, brief_id: str, trace_id: str) -> boo
     return updated is not None
 
 
+def set_current_step(session: Session, brief_id: str, step: str) -> bool:
+    """Record the board step the run has started (``simone.pipeline.steps``); ``False`` when the
+    brief is not running."""
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
+        .values(current_step=step, updated_at=sa.func.now())
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        updated: str | None = session.execute(stmt).scalar_one_or_none()
+    return updated is not None
+
+
 def finish_brief(
     session: Session,
     brief_id: str,
@@ -227,6 +242,7 @@ def finish_brief(
             pins=pins.model_dump(mode="json"),
             judged_with=judged.judged_with if judged is not None else None,
             heartbeat_at=None,
+            current_step=None,
             updated_at=sa.func.now(),
         )
         .returning(col(BriefRow.id))
@@ -318,6 +334,7 @@ def complete_brief(
             pins=pins.model_dump(mode="json"),
             judged_with=judged.judged_with if judged is not None else None,
             heartbeat_at=None,
+            current_step=None,
             updated_at=sa.func.now(),
         )
         .returning(col(BriefRow.id))
@@ -436,6 +453,7 @@ def list_briefs(
         col(BriefRow.created_at),
         col(BriefRow.updated_at),
         col(BriefRow.judged_with),
+        col(BriefRow.current_step),
     ).where(col(BriefRow.origin) == origin)
     if status is not None:
         stmt = stmt.where(col(BriefRow.status) == status)

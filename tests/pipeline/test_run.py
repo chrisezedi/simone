@@ -2,8 +2,8 @@
 
 import json
 import logging
-from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal, Protocol
@@ -35,12 +35,13 @@ from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
 from simone.pipeline.reflect import ReflectOutput
 from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
 from simone.pipeline.schemas import Brief, GatedBrief
+from simone.pipeline.steps import BOARD_STEPS, step_for_stage
 from simone.pipeline.synthesize import SynthOutput
 from simone.rulebook import RULEBOOK_VERSION, check_name
 from simone.search.exa_search import SearchError, SearchHit, SearchResponse
-from simone.tracing import JsonValue, RunSpan, Score, StepScore, Tracer, excerpt
+from simone.tracing import JsonValue, RunSpan, Score, StageKind, StepScore, Tracer, excerpt
 from tests.fake_judges import FakeGate, FakeJudgeLLM, FakeJudgeSearch
-from tests.fake_tracer import Node, RecordingTracer
+from tests.fake_tracer import Node, RecordingRunSpan, RecordingSpan, RecordingTracer
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
 TOPIC = "why we procrastinate"
@@ -2056,3 +2057,155 @@ def test_widened_quotes_reach_the_saved_brief_and_pass_validation(
     widen = root.child("widen-quotes")
     assert isinstance(widen.output, dict)
     assert widen.output["widened"] == [f"C{n}" for n in range(1, 17)]
+
+
+# --- the board step saved on the brief --------------------------------------------------------
+
+
+def stored_step(factory: SessionFactory, brief_id: str) -> str | None:
+    with factory() as db:
+        value: str | None = db.execute(
+            sa.text("SELECT current_step FROM briefs WHERE id = :id"), {"id": brief_id}
+        ).scalar_one()
+    return value
+
+
+class ProbeRunSpan(RecordingRunSpan):
+    """Reads the brief's saved step, from its own session, as each stage opens."""
+
+    def __init__(self, node: Node, tracer: "StepProbe", trace_id: str | None) -> None:
+        super().__init__(node, tracer, trace_id)
+        self._probe = tracer
+
+    def stage(
+        self,
+        name: str,
+        kind: StageKind,
+        *,
+        input: JsonValue,
+        metadata: Mapping[str, JsonValue] | None = None,
+    ) -> AbstractContextManager[RecordingSpan]:
+        self._probe.seen.append((name, stored_step(self._probe.factory, self._probe.brief_id)))
+        return super().stage(name, kind, input=input, metadata=metadata)
+
+
+class StepProbe(RecordingTracer):
+    def __init__(self, factory: SessionFactory) -> None:
+        super().__init__()
+        self.factory = factory
+        self.brief_id = ""
+        self.seen: list[tuple[str, str | None]] = []
+
+    @contextmanager
+    def run(self, *, topic: str, origin: Origin | None, brief_id: str) -> Iterator[ProbeRunSpan]:
+        del origin
+        self.brief_id = brief_id
+        self.root = Node("simone-research-brief", "chain", {"topic": topic})
+        yield ProbeRunSpan(self.root, self, self.trace_id)
+
+    def steps(self) -> list[str | None]:
+        """The saved step at each board stage's opening, repeats collapsed."""
+        shown = [step for name, step in self.seen if not name.startswith("fact ")]
+        return [s for i, s in enumerate(shown) if i == 0 or shown[i - 1] != s]
+
+
+ALL_KEYS = [step.key for step in BOARD_STEPS]
+
+
+def probed_run(
+    factory: SessionFactory,
+    llm: FakeLLM,
+    search: FakeSearch,
+    *,
+    origin: Origin = "api",
+    gate: FakeGate | None = None,
+) -> tuple[str, StepProbe]:
+    brief_id = new_brief(factory, origin)
+    probe = StepProbe(factory)
+    run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, probe, gate=gate))
+    return brief_id, probe
+
+
+def test_each_stage_opens_with_its_board_step_already_saved(factory: SessionFactory) -> None:
+    brief_id, probe = probed_run(factory, FakeLLM(), two_sources())
+    assert load(factory, brief_id).status == "complete"
+    for name, step in probe.seen:
+        board = step_for_stage(name)
+        if board is not None:
+            assert step == board.key, name
+
+
+def test_a_judged_run_goes_through_the_eight_steps_in_order_and_clears_the_step(
+    factory: SessionFactory,
+) -> None:
+    brief_id, probe = probed_run(factory, FakeLLM(), two_sources())
+    record = load(factory, brief_id)
+    assert (record.status, record.passed, record.judged_with is not None) == (
+        "complete", True, True,
+    )  # fmt: skip
+    assert probe.steps() == ALL_KEYS
+    assert stored_step(factory, brief_id) is None
+
+
+def test_the_review_loop_stays_on_one_step(factory: SessionFactory) -> None:
+    brief_id, probe = probed_run(
+        factory, reflecting([["M4"] * 3, ["M4"], ["M4"] * 2]), two_sources()
+    )
+    names = [name for name, _ in probe.seen]
+    assert names.count("reflect-draft") == 3
+    assert "revise-draft" in names
+    assert probe.steps() == ALL_KEYS
+    assert stored_step(factory, brief_id) is None
+
+
+def test_a_brief_failing_the_format_check_stops_at_step_seven(factory: SessionFactory) -> None:
+    brief_id, probe = probed_run(factory, FakeLLM(summary_claim_ids=["C99"]), two_sources())
+    assert (load(factory, brief_id).status, load(factory, brief_id).passed) == ("complete", False)
+    assert probe.steps() == ALL_KEYS[:7]
+    assert stored_step(factory, brief_id) is None
+
+
+def test_an_experiment_run_saves_its_steps_too(factory: SessionFactory) -> None:
+    brief_id, probe = probed_run(factory, FakeLLM(), two_sources(), origin="experiment")
+    assert load(factory, brief_id).status == "complete"
+    assert probe.steps() == ALL_KEYS[:7]
+    assert stored_step(factory, brief_id) is None
+
+
+def test_an_insufficient_run_clears_the_step(factory: SessionFactory) -> None:
+    brief_id, probe = probed_run(factory, FakeLLM(), FakeSearch([]))
+    assert load(factory, brief_id).status == "insufficient"
+    assert probe.steps() == ALL_KEYS[:2]
+    assert stored_step(factory, brief_id) is None
+
+
+def test_an_error_run_clears_the_step(factory: SessionFactory) -> None:
+    llm = FakeLLM(cross_error=LLMCallError("cross_check", "http", "boom", 500))
+    brief_id, probe = probed_run(factory, llm, two_sources())
+    assert load(factory, brief_id).status == "error"
+    assert probe.steps() == ALL_KEYS[:4]
+    assert stored_step(factory, brief_id) is None
+
+
+def test_every_stage_the_run_opens_is_a_board_step(factory: SessionFactory) -> None:
+    tracer = RecordingTracer()
+    llm = reflecting([["M4"] * 3, ["M4"], ["M4"] * 2])
+    traced_run(factory, llm, two_sources(), tracer)
+    assert tracer.root is not None
+    names = {n.name for n in tracer.root.walk() if n is not tracer.root}
+    assert "judge-facts" in names
+    unmapped = {n for n in names if not n.startswith("fact ") and step_for_stage(n) is None}
+    assert unmapped == set()
+
+
+def test_a_step_that_cannot_be_saved_never_stops_the_run(
+    factory: SessionFactory, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*args: object, **kwargs: object) -> bool:
+        raise OperationalError("UPDATE", {}, Exception("down"))
+
+    monkeypatch.setattr("simone.pipeline.run.set_current_step", broken)
+    brief_id, _ = probed_run(factory, FakeLLM(), two_sources())
+    record = load(factory, brief_id)
+    assert (record.status, record.passed) == ("complete", True)
+    assert "could not save step planning" in caplog.text

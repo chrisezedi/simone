@@ -31,6 +31,7 @@ from simone.db.briefs_repo import (
     list_ungated_passed_briefs,
     new_brief_id,
     save_source_pages,
+    set_current_step,
     set_langfuse_trace_id,
     set_topic_type,
     unpass_ungated_briefs,
@@ -194,6 +195,83 @@ class TestSetLangfuseTraceId:
 
     def test_unknown_id_returns_false(self, session: Session) -> None:
         assert set_langfuse_trace_id(session, "b_missing", "a" * 32) is False
+
+
+def stored_step(session: Session, brief_id: str) -> str | None:
+    value: str | None = session.execute(
+        sa.text("SELECT current_step FROM briefs WHERE id = :id"), {"id": brief_id}
+    ).scalar_one()
+    return value
+
+
+class TestSetCurrentStep:
+    def test_sets_on_running_brief_and_shows_on_the_record_and_list(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        before = updated_at(session, brief_id)
+
+        assert set_current_step(session, brief_id, "planning") is True
+        assert set_current_step(session, brief_id, "searching_sources") is True
+
+        assert stored_step(session, brief_id) == "searching_sources"
+        assert updated_at(session, brief_id) > before
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert record.current_step == "searching_sources"
+        [item] = list_briefs(session).items
+        assert item.current_step == "searching_sources"
+
+    def test_guarded_on_non_running(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        finish_brief(
+            session, brief_id, status="error", passed=None, brief=None,
+            error_detail="boom", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+
+        assert set_current_step(session, brief_id, "planning") is False
+
+        assert stored_step(session, brief_id) is None
+
+    def test_unknown_id_returns_false(self, session: Session) -> None:
+        assert set_current_step(session, "b_missing", "planning") is False
+
+    @pytest.mark.parametrize("status", ["insufficient", "error"])
+    def test_finish_clears_it(
+        self, session: Session, status: Literal["insufficient", "error"]
+    ) -> None:
+        brief_id = new_brief(session)
+        set_current_step(session, brief_id, "judging_facts")
+
+        finish_brief(
+            session, brief_id, status=status, passed=None, brief=None,
+            error_detail="boom", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+
+        assert stored_step(session, brief_id) is None
+
+    def test_complete_clears_it(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        set_current_step(session, brief_id, "checking_format")
+
+        complete_brief(
+            session, brief_id, brief=make_brief(), passed=False, verdicts=[],
+            rulebook_version=2, pins=PINS,
+        )  # fmt: skip
+
+        assert stored_step(session, brief_id) is None
+
+    def test_database_refuses_a_step_on_a_finished_brief(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        finish_brief(
+            session, brief_id, status="error", passed=None, brief=None,
+            error_detail="boom", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+
+        with pytest.raises(IntegrityError):
+            session.execute(
+                sa.text("UPDATE briefs SET current_step = 'planning' WHERE id = :id"),
+                {"id": brief_id},
+            )
+        session.rollback()
 
 
 class TestFinishBrief:

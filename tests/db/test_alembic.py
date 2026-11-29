@@ -17,6 +17,7 @@ CHECKS = {
         "ck_briefs_passed_iff_complete",
         "ck_briefs_brief_iff_complete",
         "ck_briefs_running_has_heartbeat",
+        "ck_briefs_step_only_while_running",
     },
     "verdicts": {
         "ck_verdicts_criterion",
@@ -175,3 +176,36 @@ def test_0004_keeps_old_rows_and_downgrade_drops_judge_rows_first(
     with blank_engine.connect() as connection:
         kinds = connection.execute(sa.text("SELECT kind FROM brief_events")).scalars().all()
     assert kinds == []
+
+
+def _briefs_columns(engine: sa.Engine) -> set[str]:
+    return {str(c["name"]) for c in sa.inspect(engine).get_columns("briefs")}
+
+
+def test_0005_adds_current_step_keeping_old_rows_and_downgrade_removes_it(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0004")
+    with blank_engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO briefs (id, topic, origin, status, schema_version, heartbeat_at) "
+                "VALUES ('b1', 'Why is the sky blue?', 'api', 'running', 1, now()), "
+                "('b2', 'Why is grass green?', 'api', 'error', 1, NULL)"
+            )
+        )
+
+    command.upgrade(alembic_config, "0005")
+    assert "current_step" in _briefs_columns(blank_engine)
+    assert "ck_briefs_step_only_while_running" in check_names(blank_engine, "briefs")
+    with blank_engine.begin() as connection:
+        steps = connection.execute(sa.text("SELECT current_step FROM briefs")).scalars().all()
+        assert steps == [None, None]
+        connection.execute(sa.text("UPDATE briefs SET current_step = 'planning' WHERE id = 'b1'"))
+
+    command.downgrade(alembic_config, "0004")
+    assert "current_step" not in _briefs_columns(blank_engine)
+    assert "ck_briefs_step_only_while_running" not in check_names(blank_engine, "briefs")
+    with blank_engine.connect() as connection:
+        ids = connection.execute(sa.text("SELECT id FROM briefs ORDER BY id")).scalars().all()
+    assert ids == ["b1", "b2"]

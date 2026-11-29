@@ -11,7 +11,8 @@ cost.
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
@@ -25,11 +26,13 @@ from simone.db.briefs_repo import (
     Origin,
     Pins,
     SourcePage,
+    TopicType,
     VerdictRow,
     complete_brief,
     finish_brief,
     get_brief,
     save_source_pages,
+    set_current_step,
     set_langfuse_trace_id,
     set_topic_type,
 )
@@ -55,6 +58,7 @@ from simone.pipeline.quotes import widen_all
 from simone.pipeline.reflect import ReflectorProblem, reflect
 from simone.pipeline.schemas import Brief, Claim, GatedBrief
 from simone.pipeline.search_stage import SearchProvider, SearchStageResult, run_search
+from simone.pipeline.steps import step_for_stage
 from simone.pipeline.synthesize import Revision, SynthesisError, synthesize
 from simone.pipeline.validate import ValidationResult, validate_brief
 from simone.rulebook import RULEBOOK_VERSION, check_name
@@ -65,6 +69,8 @@ from simone.tracing import (
     NoopTracer,
     RunSpan,
     Score,
+    Span,
+    StageKind,
     StepScore,
     Tracer,
     excerpt,
@@ -292,6 +298,61 @@ def _record_trace_id(deps: PipelineDeps, brief_id: str, trace_id: str) -> bool:
     except Exception:
         logger.warning("could not store the trace id of run %s", brief_id, exc_info=True)
         return True
+
+
+class _StepRecorder:
+    """The run's span, saving the board step on the brief as each step's first stage opens.
+
+    Only a change of board step is written (``extract-claims`` opens once per source, and the
+    review loop repeats), and a failed write never stops the run: the step is for display.
+    """
+
+    def __init__(self, run: RunSpan, deps: PipelineDeps, brief_id: str) -> None:
+        self._run = run
+        self._deps = deps
+        self._brief_id = brief_id
+        self._current: str | None = None
+
+    @property
+    def step_id(self) -> str | None:
+        return self._run.step_id
+
+    @property
+    def trace_id(self) -> str | None:
+        return self._run.trace_id
+
+    def set_output(self, output: JsonValue) -> None:
+        self._run.set_output(output)
+
+    def set_metadata(self, metadata: Mapping[str, JsonValue]) -> None:
+        self._run.set_metadata(metadata)
+
+    def mark_error(self, message: str) -> None:
+        self._run.mark_error(message)
+
+    def set_topic_type(self, topic_type: TopicType) -> None:
+        self._run.set_topic_type(topic_type)
+
+    def stage(
+        self,
+        name: str,
+        kind: StageKind,
+        *,
+        input: JsonValue,
+        metadata: Mapping[str, JsonValue] | None = None,
+    ) -> AbstractContextManager[Span]:
+        step = step_for_stage(name)
+        if step is not None and step.key != self._current:
+            self._current = step.key
+            self._save(step.key)
+        return self._run.stage(name, kind, input=input, metadata=metadata)
+
+    def _save(self, key: str) -> None:
+        try:
+            with self._deps.sessions() as session:
+                set_current_step(session, self._brief_id, key)
+        except Exception:
+            logger.warning("could not save step %s of run %s", key, self._brief_id, exc_info=True)
 
 
 def _check_scores(trace_id: str, rows: list[VerdictRow]) -> list[Score]:
@@ -894,7 +955,8 @@ def run_pipeline(brief_id: str, topic: str, deps: PipelineDeps) -> None:
     never graded). Never raises."""
     tracer = GuardedTracer(deps.tracer)
     origin = _origin_of(deps, brief_id)  # read once: the trace's tag and whether to gate
-    with tracer.run(topic=topic, origin=origin.origin, brief_id=brief_id) as run:
+    with tracer.run(topic=topic, origin=origin.origin, brief_id=brief_id) as traced:
+        run = _StepRecorder(traced, deps, brief_id)
         started = time.monotonic()
         with metered() as meter:
             outcome = _execute(brief_id, topic, deps, tracer, run, origin)
