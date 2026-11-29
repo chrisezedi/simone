@@ -12,12 +12,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
 from simone.db.briefs_repo import (
+    PASSED_BEFORE_GATE,
     BriefRecord,
     Judged,
     Pins,
     SourcePage,
     Status,
     StepPin,
+    UngatedBrief,
     VerdictRow,
     complete_brief,
     create_running_brief,
@@ -26,10 +28,12 @@ from simone.db.briefs_repo import (
     get_source_pages,
     insert_verdicts,
     list_briefs,
+    list_ungated_passed_briefs,
     new_brief_id,
     save_source_pages,
     set_langfuse_trace_id,
     set_topic_type,
+    unpass_ungated_briefs,
 )
 from simone.pipeline.schemas import Brief, Cited, Claim, GatedBrief, KeyPoint, Quote, Source
 
@@ -666,3 +670,86 @@ class TestSourcePages:
 
     def test_no_pages_saved_reads_as_empty(self, session: Session) -> None:
         assert get_source_pages(session, new_brief(session)) == {}
+
+
+def completed(
+    session: Session,
+    topic: str = "topic",
+    *,
+    origin: str = "api",
+    passed: bool = True,
+    gated: bool = False,
+) -> str:
+    """A complete brief: ungated (no ``judged_with``), unless ``gated``."""
+    brief_id = new_brief(session, topic, origin)
+    complete_brief(
+        session, brief_id, brief=gated_brief() if gated else make_brief(), passed=passed,
+        verdicts=[], rulebook_version=1, pins=PINS,
+        judged=judged([judge_row("M3", "C1")]) if gated else None,
+    )  # fmt: skip
+    return brief_id
+
+
+class TestUngatedBriefs:
+    def test_lists_only_api_briefs_that_passed_without_being_judged_oldest_first(
+        self, session: Session
+    ) -> None:
+        first = completed(session, "El nino")
+        second = completed(session, "La nina")
+        completed(session, "experiment", origin="experiment")
+        completed(session, "failed", passed=False)
+        completed(session, "gated", gated=True)
+        new_brief(session, "still running")
+        assert list_ungated_passed_briefs(session) == [
+            UngatedBrief(first, "El nino"),
+            UngatedBrief(second, "La nina"),
+        ]
+
+    def test_unpassing_sets_passed_false_with_a_status_changed_event(
+        self, session: Session
+    ) -> None:
+        brief_id = completed(session, "El nino")
+        before = updated_at(session, brief_id)
+        changed = unpass_ungated_briefs(session, [brief_id], reason=PASSED_BEFORE_GATE)
+        assert changed == [UngatedBrief(brief_id, "El nino")]
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert (record.status, record.passed, record.judged_with) == ("complete", False, None)
+        assert record.brief is not None  # still readable
+        assert record.brief.model_dump() == make_brief().model_dump()
+        assert updated_at(session, brief_id) > before
+        assert event_details(session, brief_id)[-1] == (
+            "status_changed",
+            {
+                "from": "complete",
+                "to": "complete",
+                "passed": "true→false",
+                "reason": "passed before the gate existed",
+            },
+        )
+
+    def test_unpassing_is_guarded_to_briefs_still_ungated_and_passed(
+        self, session: Session
+    ) -> None:
+        experiment = completed(session, origin="experiment")
+        failed = completed(session, passed=False)
+        gated = completed(session, gated=True)
+        running = new_brief(session)
+        ids = [experiment, failed, gated, running, "b_unknown"]
+        assert unpass_ungated_briefs(session, ids, reason=PASSED_BEFORE_GATE) == []
+        for brief_id in (experiment, gated):
+            assert row(session, brief_id)[:2] == ("complete", True)
+        assert row(session, running)[:2] == ("running", None)
+        assert [kind for kind, _ in event_details(session, failed)] == [
+            "created",
+            "status_changed",
+        ]
+
+    def test_unpassing_twice_changes_nothing_the_second_time(self, session: Session) -> None:
+        brief_id = completed(session)
+        unpass_ungated_briefs(session, [brief_id], reason=PASSED_BEFORE_GATE)
+        assert unpass_ungated_briefs(session, [brief_id], reason=PASSED_BEFORE_GATE) == []
+        assert len(event_details(session, brief_id)) == 3
+
+    def test_unpassing_nothing_is_fine(self, session: Session) -> None:
+        assert unpass_ungated_briefs(session, [], reason=PASSED_BEFORE_GATE) == []

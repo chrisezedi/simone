@@ -9,7 +9,7 @@ import os
 import secrets
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -447,3 +447,74 @@ def list_briefs(
     items = [BriefSummary.model_validate(r._mapping) for r in rows[:limit]]
     next_cursor = items[-1].id if len(rows) > limit and items else None
     return Page(items=items, next_cursor=next_cursor)
+
+
+# --- API briefs that passed before the judges gate existed ---------------------------------
+
+PASSED_BEFORE_GATE = "passed before the gate existed"
+
+
+@dataclass(frozen=True)
+class UngatedBrief:
+    id: str
+    topic: str
+
+
+def _ungated_passed() -> list[sa.ColumnElement[bool]]:
+    """An API brief that is complete and passed, but whose facts were never judged."""
+    return [
+        col(BriefRow.origin) == "api",
+        col(BriefRow.status) == "complete",
+        col(BriefRow.passed).is_(True),
+        col(BriefRow.judged_with).is_(None),
+    ]
+
+
+def list_ungated_passed_briefs(session: Session) -> list[UngatedBrief]:
+    """API briefs that passed before the gate existed (complete, passed, not judged), oldest
+    first."""
+    rows = session.execute(
+        sa.select(col(BriefRow.id), col(BriefRow.topic))
+        .where(*_ungated_passed())
+        .order_by(col(BriefRow.id))
+    ).all()
+    return [UngatedBrief(str(r[0]), str(r[1])) for r in rows]
+
+
+def unpass_ungated_briefs(
+    session: Session, brief_ids: Sequence[str], *, reason: str
+) -> list[UngatedBrief]:
+    """Set ``passed = false`` on those of ``brief_ids`` that are still ungated passed API
+    briefs, each with a ``status_changed`` event, in one transaction. Returns the briefs changed
+    (oldest first); any other id is left alone."""
+    if not brief_ids:
+        return []
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id).in_(list(brief_ids)), *_ungated_passed())
+        .values(passed=False, updated_at=sa.func.now())
+        .returning(col(BriefRow.id), col(BriefRow.topic))
+    )
+    with _unit_of_work(session):
+        changed = sorted(
+            (UngatedBrief(str(r[0]), str(r[1])) for r in session.execute(stmt).all()),
+            key=lambda b: b.id,
+        )
+        if changed:
+            session.execute(
+                insert(BriefEventRow),
+                [
+                    {
+                        "brief_id": b.id,
+                        "kind": "status_changed",
+                        "detail": {
+                            "from": "complete",
+                            "to": "complete",
+                            "passed": "true→false",
+                            "reason": reason,
+                        },
+                    }
+                    for b in changed
+                ],
+            )
+    return changed
