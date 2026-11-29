@@ -1142,6 +1142,25 @@ class TestGateInLangfuse:
         assert "removal_reason" not in c1
         assert all(step.kind == "span" and step.closed for step in steps.values())
 
+    def test_a_removed_facts_step_names_a_source_the_gated_brief_dropped(
+        self, factory: SessionFactory
+    ) -> None:
+        # Each source gives ten facts: C1-C10 from S1, C11-C20 from S2. C20 alone cites S2.
+        tracer = RecordingTracer()
+        brief_id = new_brief(factory)
+        llm = FakeLLM(fact_texts=TEN_FACTS, synth_ids=[*TEN_IDS[:9], "C20"])
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={"fact number 10": "fail"}))
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources(), tracer, gate=gate))
+        record = load(factory, brief_id)
+        assert record.brief is not None
+        assert [s.id for s in record.brief.sources] == ["S1"]  # S2 was cited only by C20
+        c20 = fact_nodes(tracer)["C20"].output
+        assert isinstance(c20, dict)
+        assert c20["removed"] is True
+        assert c20["quotes"] == [
+            {"source": "S2: b.com, T https://b.com/1", "url": "https://b.com/1", "quote": QUOTE}
+        ]
+
     def test_the_gates_verdicts_are_scores_on_the_fact_steps_after_the_commit(
         self, factory: SessionFactory
     ) -> None:
