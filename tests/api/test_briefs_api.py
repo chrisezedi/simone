@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Literal
 
 import pytest
@@ -882,6 +883,54 @@ class TestCards:
         card = self.list_card(client, brief_id)
         assert isinstance(card, dict)
         assert card["fact_count"] == 3
+
+
+class TestCors:
+    BOARD = "http://localhost:5173"
+
+    def test_a_preflight_from_the_board_is_allowed(self, client: TestClient) -> None:
+        response = client.options(
+            "/briefs",
+            headers={
+                "Origin": self.BOARD,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == self.BOARD
+        assert "POST" in response.headers["access-control-allow-methods"]
+
+    def test_the_board_can_read_the_list(self, client: TestClient) -> None:
+        response = client.get("/briefs", headers={"Origin": self.BOARD})
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == self.BOARD
+
+    def test_another_origin_is_not_allowed(self, client: TestClient) -> None:
+        response = client.get("/briefs", headers={"Origin": "https://evil.example.com"})
+        assert "access-control-allow-origin" not in response.headers
+        preflight = client.options(
+            "/briefs",
+            headers={
+                "Origin": "https://evil.example.com",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert preflight.status_code == 400
+        assert "access-control-allow-origin" not in preflight.headers
+
+    def test_the_allowed_origins_come_from_settings(
+        self, session: object, migrated_engine: sa.Engine
+    ) -> None:
+        settings = replace(make_settings(), cors_origins=("https://board.example.com",))
+        app = create_app(
+            settings=settings, session_factory=session_factory(migrated_engine), runner=noop_runner
+        )
+        with TestClient(app) as client:
+            allowed = client.get("/briefs", headers={"Origin": "https://board.example.com"})
+            local = client.get("/briefs", headers={"Origin": self.BOARD})
+        assert allowed.headers["access-control-allow-origin"] == "https://board.example.com"
+        assert "access-control-allow-origin" not in local.headers
 
 
 def test_unknown_route_uses_error_shape(client: TestClient) -> None:

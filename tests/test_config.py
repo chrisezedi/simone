@@ -125,6 +125,39 @@ def test_strips_surrounding_quotes() -> None:
     assert settings.openrouter_api_key == "or-secret-123"
 
 
+def test_cors_origins_default_to_the_boards_local_address() -> None:
+    assert load_settings(REQUIRED).cors_origins == ("http://localhost:5173",)
+    assert load_settings({**REQUIRED, "SIMONE_CORS_ORIGINS": " "}).cors_origins == (
+        "http://localhost:5173",
+    )
+
+
+def test_cors_origins_are_a_comma_separated_list() -> None:
+    env = {**REQUIRED, "SIMONE_CORS_ORIGINS": " https://board.example.com/ , http://127.0.0.1:5173"}
+    assert load_settings(env).cors_origins == (
+        "https://board.example.com",
+        "http://127.0.0.1:5173",
+    )
+
+
+@pytest.mark.parametrize("value", ["*", "board.example.com", "http://ok.test, ftp://x", ","])
+def test_invalid_cors_origins_are_named(value: str) -> None:
+    with pytest.raises(ConfigError, match="SIMONE_CORS_ORIGINS"):
+        load_settings({**REQUIRED, "SIMONE_CORS_ORIGINS": value})
+
+
+def test_cors_origins_come_from_the_env_file(
+    clean_environ: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = tmp_path / ".env"
+    lines = [f"{k}={v}" for k, v in REQUIRED.items()] + [
+        "SIMONE_CORS_ORIGINS=https://board.example.com"
+    ]
+    env_file.write_text("\n".join(lines))
+    settings = load_settings_from_env(env_file=env_file)
+    assert settings.cors_origins == ("https://board.example.com",)
+
+
 def test_pins() -> None:
     assert PINS.steps["plan"].model == "openai/gpt-6-luna"
     assert PINS.steps["extract"].model == "openai/gpt-6-luna"

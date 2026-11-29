@@ -24,6 +24,8 @@ REQUIRED_VARIABLES = (
 
 DEFAULT_MAX_CONCURRENT_RUNS = 2
 DEFAULT_PORT = 8000
+# The board (Vite's default dev address). Hosting it elsewhere is a settings change.
+DEFAULT_CORS_ORIGINS = ("http://localhost:5173",)
 
 # The factual-accuracy (M3) judge: an Anthropic model (owner), a different family from the
 # writer (OpenAI) and the reviewer (Gemini). Sonnet vs Opus is settled by agreement with the
@@ -98,6 +100,8 @@ class Settings:
     port: int
     # Passed to Langfuse explicitly, so it is read from .env like everything else.
     langfuse_tracing_environment: str | None = None
+    # Browser origins allowed to call the API (CORS); comma-separated in SIMONE_CORS_ORIGINS.
+    cors_origins: tuple[str, ...] = DEFAULT_CORS_ORIGINS
 
 
 def _clean(raw: str) -> str:
@@ -133,6 +137,16 @@ def _int(environ: Mapping[str, str], name: str, default: int, *, minimum: int, m
     return number
 
 
+def _origins(environ: Mapping[str, str], name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = _optional(environ, name)
+    if raw is None:
+        return default
+    origins = tuple(_clean(part).rstrip("/") for part in raw.split(",") if _clean(part))
+    if not origins or not all(o.startswith(("http://", "https://")) for o in origins):
+        raise ConfigError(f"{name} must be a comma-separated list of http(s) origins")
+    return origins
+
+
 def load_settings(environ: Mapping[str, str]) -> Settings:
     """Read settings from ``environ``; raise ``ConfigError`` naming the first bad variable."""
     return Settings(
@@ -152,6 +166,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         ),
         port=_int(environ, "SIMONE_PORT", DEFAULT_PORT, minimum=1, maximum=65_535),
         langfuse_tracing_environment=_optional(environ, "LANGFUSE_TRACING_ENVIRONMENT"),
+        cors_origins=_origins(environ, "SIMONE_CORS_ORIGINS", DEFAULT_CORS_ORIGINS),
     )
 
 
@@ -168,6 +183,7 @@ EnvName = Literal[
     "SIMONE_MAX_CONCURRENT_RUNS",
     "SIMONE_PORT",
     "LANGFUSE_TRACING_ENVIRONMENT",
+    "SIMONE_CORS_ORIGINS",
 ]
 
 
@@ -191,6 +207,7 @@ class _RawEnvironment(BaseSettings):
     simone_max_concurrent_runs: str | None = None
     simone_port: str | None = None
     langfuse_tracing_environment: str | None = None
+    simone_cors_origins: str | None = None
 
     def as_environ(self) -> dict[str, str]:
         values = self.model_dump().items()

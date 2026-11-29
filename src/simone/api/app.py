@@ -17,6 +17,7 @@ from typing import Annotated
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from langfuse import Langfuse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -200,6 +201,14 @@ def create_app(
                 on_shutdown()  # after the runs finish, so their Langfuse data is sent
 
     app = FastAPI(title="Simone", lifespan=lifespan)
+    # The board runs on another address; browsers need the API to allow it. Only the configured
+    # origins, and only what the board uses (a JSON POST is preflighted for Content-Type).
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
     app.add_exception_handler(RequestValidationError, _on_validation_error)
     app.add_exception_handler(StarletteHTTPException, _on_http_error)
     app.add_exception_handler(Exception, _on_unexpected_error)
