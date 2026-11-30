@@ -93,7 +93,14 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        // While a topic is being sent, the box stays open so its answer can't be hidden.
+        if (!next && lock.current) return
+        onOpenChange(next)
+      }}
+    >
       <DialogContent className="motion-reduce:animate-none!">
         <form onSubmit={send} className="grid gap-4">
           <DialogHeader>

@@ -1,7 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { onlineManager } from "@tanstack/react-query"
 import { http, HttpResponse } from "msw"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 
 import type { BriefSummaryOut } from "@/api/generated"
 import { listDownHandler, listHandler } from "@/mocks/handlers"
@@ -72,6 +73,44 @@ function sendButton(box: HTMLElement) {
 }
 
 describe("Add topic", () => {
+  afterEach(() => {
+    onlineManager.setOnline(true)
+  })
+
+  it("still sends when the browser says it is offline (the API is local)", async () => {
+    const api = serveApi()
+    renderWithQuery(<BoardPage />)
+    await screen.findByText("Octopus brains")
+    onlineManager.setOnline(false)
+    const { user, box, input } = await openBox()
+
+    await user.type(input, "Volcano lightning")
+    await user.click(sendButton(box))
+    await waitFor(() => expect(api.posts).toHaveLength(1))
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Add a topic" })).toBeNull()
+    )
+  })
+
+  it("stays open while sending, so Esc can't hide the answer", async () => {
+    const api = serveApi()
+    api.held.hold = true
+    renderWithQuery(<BoardPage />)
+    await screen.findByText("Octopus brains")
+    const { user, box, input } = await openBox()
+
+    await user.type(input, "Volcano lightning")
+    await user.click(sendButton(box))
+    await waitFor(() => expect(api.posts).toHaveLength(1))
+    await user.keyboard("{Escape}")
+    expect(screen.getByRole("dialog", { name: "Add a topic" })).toBeTruthy()
+
+    api.release()
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Add a topic" })).toBeNull()
+    )
+  })
+
   it("greys out Add while the box is empty or holds only spaces", async () => {
     serveApi()
     renderWithQuery(<BoardPage />)
