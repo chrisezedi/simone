@@ -24,8 +24,9 @@ REQUIRED_VARIABLES = (
 
 DEFAULT_MAX_CONCURRENT_RUNS = 2
 DEFAULT_PORT = 8000
-# The board (Vite's default dev address). Hosting it elsewhere is a settings change.
-DEFAULT_CORS_ORIGINS = ("http://localhost:5173",)
+# The board at Vite's default dev address, by name or by IP (CORS matches origins exactly).
+# Hosting it elsewhere is a settings change.
+DEFAULT_CORS_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
 
 # The factual-accuracy (M3) judge: an Anthropic model (owner), a different family from the
 # writer (OpenAI) and the reviewer (Gemini). Sonnet vs Opus is settled by agreement with the

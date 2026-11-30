@@ -125,11 +125,12 @@ def test_strips_surrounding_quotes() -> None:
     assert settings.openrouter_api_key == "or-secret-123"
 
 
-def test_cors_origins_default_to_the_boards_local_address() -> None:
-    assert load_settings(REQUIRED).cors_origins == ("http://localhost:5173",)
-    assert load_settings({**REQUIRED, "SIMONE_CORS_ORIGINS": " "}).cors_origins == (
-        "http://localhost:5173",
-    )
+BOARD_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
+
+def test_cors_origins_default_to_the_boards_local_addresses() -> None:
+    assert load_settings(REQUIRED).cors_origins == BOARD_ORIGINS
+    assert load_settings({**REQUIRED, "SIMONE_CORS_ORIGINS": " "}).cors_origins == BOARD_ORIGINS
 
 
 def test_cors_origins_are_a_comma_separated_list() -> None:

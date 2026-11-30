@@ -931,6 +931,12 @@ class TestCors:
         assert response.status_code == 200
         assert response.headers["access-control-allow-origin"] == self.BOARD
 
+    def test_the_board_opened_at_127_0_0_1_is_allowed_by_default(self, client: TestClient) -> None:
+        board = "http://127.0.0.1:5173"
+        response = client.get("/briefs", headers={"Origin": board})
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == board
+
     def test_another_origin_is_not_allowed(self, client: TestClient) -> None:
         response = client.get("/briefs", headers={"Origin": "https://evil.example.com"})
         assert "access-control-allow-origin" not in response.headers
