@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw"
+import { delay, http, HttpResponse } from "msw"
 import { describe, expect, it } from "vitest"
 
 import { listAllBriefsGet } from "@/api/generated"
@@ -41,5 +41,21 @@ describe("the generated client under the test setup", () => {
     server.use(http.get("*/briefs", () => HttpResponse.error()))
 
     await expect(listAllBriefsGet({ throwOnError: true })).rejects.toBeTruthy()
+  })
+
+  it("gives up on a request that never answers once the timeout passes", async () => {
+    server.use(
+      http.get("*/briefs", async () => {
+        await delay("infinite")
+        return HttpResponse.json({ items: [], next_cursor: null })
+      })
+    )
+
+    await expect(
+      listAllBriefsGet({
+        signal: withTimeout(new AbortController().signal, 50),
+        throwOnError: true,
+      })
+    ).rejects.toMatchObject({ name: "TimeoutError" })
   })
 })

@@ -5,6 +5,9 @@ export const REQUEST_TIMEOUT_MS = 5000
  * The query's own signal (cancelled when TanStack Query drops the request) combined with the
  * request timeout. The one place the timeout lives.
  */
-export function withTimeout(signal: AbortSignal): AbortSignal {
-  return AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+export function withTimeout(
+  signal: AbortSignal,
+  ms: number = REQUEST_TIMEOUT_MS
+): AbortSignal {
+  return AbortSignal.any([signal, AbortSignal.timeout(ms)])
 }
