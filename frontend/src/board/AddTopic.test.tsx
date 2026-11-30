@@ -15,6 +15,7 @@ import {
 import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
 
+import { BOARD_POLL_MS } from "./boardQuery"
 import { BoardPage } from "./BoardPage"
 
 const existing = [
@@ -119,6 +120,53 @@ describe("Add topic", () => {
     expect(within(researching).getAllByText("Waiting to start")).toHaveLength(2)
     expect(api.posts).toHaveLength(1)
   })
+
+  it(
+    "closes after a 202 even when the refresh that follows fails, and unlocks for the next topic",
+    async () => {
+      const api = serveApi()
+      server.use(
+        http.post("*/briefs", () => {
+          // Accepted, then the API goes away before the board refreshes.
+          server.use(listDownHandler())
+          return HttpResponse.json(
+            { id: "b_20", status: "running" },
+            { status: 202 }
+          )
+        })
+      )
+      renderWithQuery(<BoardPage />)
+      await screen.findByText("Octopus brains")
+      const { user, box, input } = await openBox()
+
+      await user.type(input, "Volcano lightning")
+      await user.click(sendButton(box))
+      await waitFor(
+        () =>
+          expect(
+            screen.queryByRole("dialog", { name: "Add a topic" })
+          ).toBeNull(),
+        { timeout: 4000 }
+      )
+      expect(api.posts).toHaveLength(0) // the switched handler took the POST
+
+      // Opening the box again finds it reset, not stuck on "Adding…".
+      server.use(listHandler(() => briefList(existing)))
+      await waitFor(
+        () =>
+          expect(
+            screen.getAllByRole("button", { name: "Add topic" })[0]
+          ).toHaveProperty("disabled", false),
+        { timeout: BOARD_POLL_MS + 2000 }
+      )
+      const again = await openBox()
+      expect(again.input).toHaveProperty("value", "")
+      await again.user.type(again.input, "Tides")
+      expect(sendButton(again.box).textContent).toBe("Add")
+      expect(sendButton(again.box)).toHaveProperty("disabled", false)
+    },
+    BOARD_POLL_MS + 8000
+  )
 
   it("sends once when Enter is pressed twice", async () => {
     const api = serveApi()

@@ -63,7 +63,9 @@ function serveSwitchable() {
   return api
 }
 
-describe("the connection-lost bar", () => {
+// Stepping the fake clock 1 ms at a time is CPU work: a busy machine needs more than the default
+// 5 s of real time for the 13 fake seconds of the hung case.
+describe("the connection-lost bar", { timeout: 30_000 }, () => {
   beforeEach(() => {
     // Only the timers: MSW and React schedule their own work through other queues.
     vi.useFakeTimers({

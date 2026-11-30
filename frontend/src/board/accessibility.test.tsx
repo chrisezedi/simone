@@ -165,6 +165,7 @@ describe("reduced motion", () => {
     if (headerButton === undefined) throw new Error("no Add topic button")
     await user.click(headerButton)
     const box = await screen.findByRole("dialog", { name: "Add a topic" })
-    expect(box.getAttribute("class")).toMatch(/motion-reduce:animate-none/)
+    // Important (!), or the box's data-open:animate-in would still win.
+    expect(box.getAttribute("class")).toMatch(/motion-reduce:animate-none!/)
   })
 })

@@ -94,7 +94,7 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="motion-reduce:animate-none">
+      <DialogContent className="motion-reduce:animate-none!">
         <form onSubmit={send} className="grid gap-4">
           <DialogHeader>
             <DialogTitle>Add a topic</DialogTitle>
