@@ -29,6 +29,11 @@ EMPTY_VALUE = "none"
 
 ONE_TENTH = Decimal("0.1")
 
+# The form only accepts frame durations above 0, but a very short one (under 0.05 s) would
+# round to "0s", and HyperFrames would read a frame that never shows. So a frame is never
+# written shorter than this.
+SHORTEST_FRAME_SECONDS = ONE_TENTH
+
 # The default decimal context keeps 28 digits, which is too few to round a huge float to a
 # tenth or add huge ones up. 400 digits covers the largest float (about 1.8e308) with room.
 # It is passed explicitly (to quantize, and as ``.add`` instead of ``+``), because ``+`` and a
@@ -40,8 +45,10 @@ def format_seconds(seconds: float) -> str:
     """Write a number of seconds rounded to 0.1 s, e.g. 3 → "3", 2.5 → "2.5", 2.95 → "3".
 
     Halves round up (0.25 → "0.3"), the way a person rounds, not to the nearest even digit.
-    A time under 0.05 s is written as "0". Never uses an exponent, and never writes a trailing
-    ".0". Negative and not-finite numbers are refused: no time in a script can be either.
+    A time under 0.05 s is written as "0" (fine for a start time; a frame's own duration
+    goes through ``round_frame_duration`` instead, which never writes 0). Never uses an
+    exponent, and never writes a trailing ".0". Negative and not-finite numbers are refused:
+    no time in a script can be either.
     """
     return decimal_seconds_to_text(round_to_tenths_of_a_second(seconds))
 
@@ -92,13 +99,19 @@ def build_top_block(script: ScriptForm) -> str:
     )
 
 
+def round_frame_duration(frame: ScriptFrame) -> Decimal:
+    """The frame's duration as written: rounded to a tenth, and never shorter than 0.1 s."""
+    rounded_seconds = round_to_tenths_of_a_second(frame.duration_seconds)
+    return max(rounded_seconds, SHORTEST_FRAME_SECONDS)
+
+
 def format_total_duration(frames: list[ScriptFrame]) -> str:
     # The total adds up the frame durations as they are written (already rounded), not the
     # raw form values, so the numbers in the markdown always add up exactly. Adding Decimals
     # also avoids float sums like 0.1 + 0.2 = 0.30000000000000004.
     total_rounded_seconds = Decimal(0)
     for frame in frames:
-        frame_rounded_seconds = round_to_tenths_of_a_second(frame.duration_seconds)
+        frame_rounded_seconds = round_frame_duration(frame)
         total_rounded_seconds = WIDE_ENOUGH_FOR_ANY_FLOAT.add(
             total_rounded_seconds, frame_rounded_seconds
         )
@@ -108,7 +121,7 @@ def format_total_duration(frames: list[ScriptFrame]) -> str:
 def build_frame_section(frame_number: int, frame: ScriptFrame) -> str:
     return (
         f"## Frame {frame_number} {EM_DASH} {one_line_or_none(frame.title)}\n"
-        f"- duration: {format_seconds(frame.duration_seconds)}s\n"
+        f"- duration: {decimal_seconds_to_text(round_frame_duration(frame))}s\n"
         f"- scene: {one_line_or_none(frame.scene)}\n"
         f"- voiceover: {quote_or_none(frame.voiceover)}\n"
         f"- on_screen_text: {one_line_or_none(frame.on_screen_text)}\n"

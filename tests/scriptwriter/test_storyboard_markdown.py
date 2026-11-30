@@ -238,7 +238,7 @@ def test_a_frame_with_several_facts_lists_them_separated_by_commas() -> None:
         ([3.0, 2.5], "5.5"),
         ([0.1, 0.2], "0.3"),
         ([2.95, 2.95], "6"),
-        ([0.04, 0.04, 0.04], "0"),
+        ([0.04, 0.04, 0.04], "0.3"),
         ([0.15, 0.15], "0.4"),
         ([1e30, 0.3], "1" + "0" * 30 + ".3"),
     ],
@@ -253,7 +253,7 @@ def test_the_total_duration_is_the_sum_of_the_frame_durations_as_written(
     assert read_top_block_value(markdown, "duration") == f"{expected_total}s"
 
 
-@pytest.mark.parametrize("duration_seconds", [3.0, 2.5, 2.95, 0.04, 0.1 + 0.2, 1e20, 7.25])
+@pytest.mark.parametrize("duration_seconds", [3.0, 2.5, 2.95, 0.1 + 0.2, 1e20, 7.25])
 def test_hyperframes_reads_each_frame_duration_as_the_formatted_form_value(
     duration_seconds: float,
 ) -> None:
@@ -267,6 +267,22 @@ def test_hyperframes_reads_each_frame_duration_as_the_formatted_form_value(
     assert first_number_match is not None
     assert first_number_match.group(1) == format_seconds(duration_seconds)
     assert "e" not in duration_field.lower().removesuffix("s")
+
+
+@pytest.mark.parametrize("duration_seconds", [0.04, 0.01, 1e-9])
+def test_a_frame_too_short_to_round_to_a_tenth_is_written_as_the_shortest_frame_not_zero(
+    duration_seconds: float,
+) -> None:
+    script = make_script([make_frame(duration_seconds=duration_seconds)])
+
+    markdown = build_storyboard_markdown(script)
+
+    assert read_frame_fields(markdown)[0]["duration"] == "0.1s"
+    assert read_top_block_value(markdown, "duration") == "0.1s"
+
+
+def test_format_seconds_still_writes_zero_for_a_start_time_of_zero() -> None:
+    assert format_seconds(0.0) == "0"
 
 
 # --- one line per value ------------------------------------------------------------------
