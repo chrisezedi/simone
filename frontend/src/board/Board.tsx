@@ -1,3 +1,4 @@
+import { WifiOff } from "lucide-react"
 import { useMemo, useState, type ReactNode } from "react"
 
 import type { BriefSummaryOut } from "@/api/generated"
@@ -5,7 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 
 import { BoardCard } from "./BoardCard"
 import { BoardColumn } from "./BoardColumn"
-import { useBoardQuery } from "./boardQuery"
+import { isConnectionLost, useBoardQuery } from "./boardQuery"
 import {
   columnFor,
   isCardState,
@@ -13,7 +14,7 @@ import {
   type ResearchingFilter,
 } from "./cardDisplay"
 import { ResearchingFilterBar } from "./ResearchingFilterBar"
-import { useNow } from "./time"
+import { clockTime, useNow } from "./time"
 
 type BoardProps = {
   /** Shown at the top of the board, next to the title (part 2: the Add topic button). */
@@ -74,6 +75,9 @@ export function Board({
         )
       ) : (
         <>
+          {isConnectionLost(board) && (
+            <ConnectionLostBar updatedAt={board.dataUpdatedAt} />
+          )}
           <div className="flex flex-col gap-4 md:flex-row md:items-start">
             <BoardColumn
               id="researching"
@@ -125,6 +129,21 @@ export function Board({
           )}
         </>
       )}
+    </div>
+  )
+}
+
+/** The API stopped answering after the board loaded: the cards stay, frozen at their last update. */
+function ConnectionLostBar({ updatedAt }: { updatedAt: number }) {
+  return (
+    <div
+      role="status"
+      className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
+    >
+      <WifiOff aria-hidden="true" className="size-4 shrink-0" />
+      <p>
+        Connection lost, showing results from {clockTime(updatedAt)}. Retrying…
+      </p>
     </div>
   )
 }

@@ -24,3 +24,11 @@ export function useNow(intervalMs = 15_000): number {
   }, [intervalMs])
   return now
 }
+
+const pad = (value: number) => String(value).padStart(2, "0")
+
+/** "14:32", in the viewer's own time zone. */
+export function clockTime(at: number | Date): string {
+  const date = new Date(at)
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
