@@ -897,3 +897,110 @@ class TestUngatedBriefs:
 
     def test_unpassing_nothing_is_fine(self, session: Session) -> None:
         assert unpass_ungated_briefs(session, [], reason=PASSED_BEFORE_GATE) == []
+
+
+def finished_at(session: Session, brief_id: str) -> datetime | None:
+    value: datetime | None = session.execute(
+        sa.text("SELECT finished_at FROM briefs WHERE id = :id"), {"id": brief_id}
+    ).scalar_one()
+    return value
+
+
+def first_running_event_at(session: Session, brief_id: str) -> datetime:
+    value: datetime = session.execute(
+        sa.text(
+            "SELECT min(created_at) FROM brief_events WHERE brief_id = :id "
+            "AND kind = 'status_changed' AND detail->>'from' = 'running'"
+        ),
+        {"id": brief_id},
+    ).scalar_one()
+    return value
+
+
+class TestFinishedAt:
+    def test_a_running_brief_has_none(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        set_current_step(session, brief_id, "planning")
+
+        assert finished_at(session, brief_id) is None
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert record.finished_at is None
+        [item] = list_briefs(session).items
+        assert item.finished_at is None
+
+    @pytest.mark.parametrize("status", ["insufficient", "error"])
+    def test_finish_sets_it_with_its_event(
+        self, session: Session, status: Literal["insufficient", "error"]
+    ) -> None:
+        brief_id = new_brief(session)
+        finish_brief(
+            session, brief_id, status=status, passed=None, brief=None,
+            error_detail="boom", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+
+        stamp = finished_at(session, brief_id)
+        assert stamp is not None
+        assert stamp == first_running_event_at(session, brief_id)  # same transaction
+        record = get_brief(session, brief_id)
+        assert record is not None
+        assert record.finished_at == stamp
+        [item] = list_briefs(session).items
+        assert item.finished_at == stamp
+
+    def test_complete_sets_it(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        complete_brief(
+            session, brief_id, brief=make_brief(), passed=True, verdicts=[],
+            rulebook_version=2, pins=PINS,
+        )  # fmt: skip
+
+        stamp = finished_at(session, brief_id)
+        assert stamp is not None
+        assert stamp == first_running_event_at(session, brief_id)
+
+    def test_the_startup_clean_up_sets_it(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        experiment = new_brief(session, origin="experiment")
+
+        interrupt_running_api_briefs(session, pins=PINS)
+
+        stamp = finished_at(session, brief_id)
+        assert stamp is not None
+        assert stamp == first_running_event_at(session, brief_id)
+        assert finished_at(session, experiment) is None
+
+    def test_a_late_finish_does_not_move_it(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        finish_brief(
+            session, brief_id, status="error", passed=None, brief=None,
+            error_detail="boom", rulebook_version=None, pins=PINS,
+        )  # fmt: skip
+        stamp = finished_at(session, brief_id)
+
+        assert finish_brief(
+            session, brief_id, status="error", passed=None, brief=None,
+            error_detail="interrupted", rulebook_version=None, pins=PINS,
+        ) is False  # fmt: skip
+        assert interrupt_running_api_briefs(session, pins=PINS) == []
+
+        assert finished_at(session, brief_id) == stamp
+
+    def test_retiring_a_brief_does_not_change_it(self, session: Session) -> None:
+        brief_id = completed(session)
+        stamp = finished_at(session, brief_id)
+        before = updated_at(session, brief_id)
+
+        assert unpass_ungated_briefs(session, [brief_id], reason=PASSED_BEFORE_GATE)
+
+        assert updated_at(session, brief_id) > before
+        assert finished_at(session, brief_id) == stamp
+
+    def test_a_running_brief_cannot_have_one(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        with pytest.raises(IntegrityError):
+            session.execute(
+                sa.text("UPDATE briefs SET finished_at = now() WHERE id = :id"),
+                {"id": brief_id},
+            )
+        session.rollback()

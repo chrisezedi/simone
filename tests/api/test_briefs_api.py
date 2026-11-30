@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime
 from typing import Literal
 
 import pytest
@@ -47,6 +48,7 @@ DETAIL_FIELDS = {
     "rulebook_version",
     "created_at",
     "updated_at",
+    "finished_at",
     "facts_judged",
     "judged_with",
     "card",
@@ -503,6 +505,29 @@ class TestGetBrief:
             }
         ]
         assert body["created_at"] and body["updated_at"]
+        assert body["finished_at"] is not None
+
+
+class TestFinishedAt:
+    def test_a_finished_brief_shows_when_it_ended_in_list_and_detail(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        brief_id = seed_complete_brief(migrated_engine)
+        with migrated_engine.connect() as connection:
+            stored = connection.execute(
+                sa.text("SELECT finished_at FROM briefs WHERE id = :id"), {"id": brief_id}
+            ).scalar_one()
+        assert isinstance(stored, datetime)
+        detail = client.get(f"/briefs/{brief_id}").json()["finished_at"]
+        [item] = client.get("/briefs").json()["items"]
+        assert datetime.fromisoformat(detail) == stored
+        assert item["finished_at"] == detail
+
+    def test_a_running_brief_has_none(self, client: TestClient) -> None:
+        brief_id = client.post("/briefs", json={"topic": "t"}).json()["id"]
+        assert client.get(f"/briefs/{brief_id}").json()["finished_at"] is None
+        [item] = client.get("/briefs").json()["items"]
+        assert item["finished_at"] is None
 
     def test_a_gated_brief_reads_back_with_judge_rows_named_and_their_snapshot_facts(
         self, client: TestClient, migrated_engine: sa.Engine

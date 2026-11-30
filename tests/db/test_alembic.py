@@ -1,5 +1,6 @@
 """Tests for the Alembic migrations, run against the real test database."""
 
+import pytest
 import sqlalchemy as sa
 from alembic import command
 from alembic.autogenerate import compare_metadata
@@ -18,6 +19,7 @@ CHECKS = {
         "ck_briefs_brief_iff_complete",
         "ck_briefs_running_has_heartbeat",
         "ck_briefs_step_only_while_running",
+        "ck_briefs_running_not_finished",
     },
     "verdicts": {
         "ck_verdicts_criterion",
@@ -209,3 +211,60 @@ def test_0005_adds_current_step_keeping_old_rows_and_downgrade_removes_it(
     with blank_engine.connect() as connection:
         ids = connection.execute(sa.text("SELECT id FROM briefs ORDER BY id")).scalars().all()
     assert ids == ["b1", "b2"]
+
+
+def test_0006_fills_finished_at_from_the_first_running_event_and_downgrade_removes_it(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0005")
+    with blank_engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO briefs (id, topic, origin, status, passed, brief, schema_version, "
+                "heartbeat_at) VALUES "
+                "('b1', 'finished', 'api', 'error', NULL, NULL, 1, NULL), "
+                "('b2', 'retired later', 'api', 'complete', false, '{}', 1, NULL), "
+                "('b3', 'no event', 'experiment', 'insufficient', NULL, NULL, 1, NULL), "
+                "('b4', 'still running', 'api', 'running', NULL, NULL, 1, now())"
+            )
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO brief_events (brief_id, kind, detail, created_at) VALUES "
+                "('b1', 'created', NULL, '2026-11-29 14:00:00+00'), "
+                '(\'b1\', \'status_changed\', \'{"from": "running", "to": "error"}\', '
+                "'2026-11-29 14:36:00+00'), "
+                '(\'b2\', \'status_changed\', \'{"from": "running", "to": "complete"}\', '
+                "'2026-11-28 09:10:00+00'), "
+                '(\'b2\', \'status_changed\', \'{"from": "complete", "to": "complete"}\', '
+                "'2026-11-29 20:00:00+00'), "
+                "('b3', 'created', NULL, '2026-11-27 08:00:00+00'), "
+                "('b4', 'created', NULL, '2026-11-30 08:00:00+00')"
+            )
+        )
+
+    command.upgrade(alembic_config, "0006")
+    assert "finished_at" in _briefs_columns(blank_engine)
+    assert "ck_briefs_running_not_finished" in check_names(blank_engine, "briefs")
+    with blank_engine.begin() as connection:
+        rows = connection.execute(
+            sa.text(
+                "SELECT id, to_char(finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') "
+                "FROM briefs ORDER BY id"
+            )
+        ).all()
+        assert [tuple(r) for r in rows] == [
+            ("b1", "2026-11-29 14:36"),
+            ("b2", "2026-11-28 09:10"),  # the first ending, not the later retirement
+            ("b3", None),  # no event: unknown
+            ("b4", None),  # still running
+        ]
+        with pytest.raises(sa.exc.IntegrityError), connection.begin_nested():
+            connection.execute(sa.text("UPDATE briefs SET finished_at = now() WHERE id = 'b4'"))
+
+    command.downgrade(alembic_config, "0005")
+    assert "finished_at" not in _briefs_columns(blank_engine)
+    assert "ck_briefs_running_not_finished" not in check_names(blank_engine, "briefs")
+    with blank_engine.connect() as connection:
+        ids = connection.execute(sa.text("SELECT id FROM briefs ORDER BY id")).scalars().all()
+    assert ids == ["b1", "b2", "b3", "b4"]

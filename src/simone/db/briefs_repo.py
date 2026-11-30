@@ -112,6 +112,7 @@ class BriefSummary(BaseModel):
     rulebook_version: int | None
     created_at: datetime
     updated_at: datetime
+    finished_at: datetime | None = None  # when the run ended; None: running, or unknown
     judged_with: dict[str, JsonValue] | None = None  # None: the facts were not judged
     current_step: str | None = None  # the board step key while running; else None
     fact_count: int | None = None  # facts in the stored brief; None when there is none
@@ -244,6 +245,7 @@ def finish_brief(
             judged_with=judged.judged_with if judged is not None else None,
             heartbeat_at=None,
             current_step=None,
+            finished_at=sa.func.now(),  # once: the update is guarded to running briefs
             updated_at=sa.func.now(),
         )
         .returning(col(BriefRow.id))
@@ -284,6 +286,7 @@ def interrupt_running_api_briefs(session: Session, *, pins: Pins) -> list[str]:
             judged_with=None,
             heartbeat_at=None,
             current_step=None,
+            finished_at=sa.func.now(),  # once: the update is guarded to running briefs
             updated_at=sa.func.now(),
         )
         .returning(col(BriefRow.id))
@@ -380,6 +383,7 @@ def complete_brief(
             judged_with=judged.judged_with if judged is not None else None,
             heartbeat_at=None,
             current_step=None,
+            finished_at=sa.func.now(),  # once: the update is guarded to running briefs
             updated_at=sa.func.now(),
         )
         .returning(col(BriefRow.id))
@@ -504,6 +508,7 @@ def list_briefs(
         col(BriefRow.rulebook_version),
         col(BriefRow.created_at),
         col(BriefRow.updated_at),
+        col(BriefRow.finished_at),
         col(BriefRow.judged_with),
         col(BriefRow.current_step),
         fact_count,

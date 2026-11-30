@@ -103,6 +103,7 @@ class BriefSummaryOut(BaseModel):
     rulebook_version: int | None
     created_at: datetime
     updated_at: datetime
+    finished_at: datetime | None  # when the run ended; None while running, or when unknown
     facts_judged: bool  # the judges gate ran (judged_with is set); an error brief may be partial
     judged_with: dict[str, str] | None  # the judge versions, per check; None when not judged
     card: CardOut  # what the board shows, decided here (simone.api.card)
@@ -120,6 +121,7 @@ class BriefSummaryOut(BaseModel):
             rulebook_version=summary.rulebook_version,
             created_at=summary.created_at,
             updated_at=summary.updated_at,
+            finished_at=summary.finished_at,
             facts_judged=summary.judged_with is not None,
             judged_with=_display_versions(summary.judged_with),
             card=card_for(summary),

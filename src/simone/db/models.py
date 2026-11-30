@@ -37,6 +37,11 @@ class BriefRow(SQLModel, table=True):
             "status = 'running' OR current_step IS NULL",
             name="ck_briefs_step_only_while_running",
         ),
+        # One-way: a finished brief may have NULL (an old row whose finish time is unknown).
+        sa.CheckConstraint(
+            "status <> 'running' OR finished_at IS NULL",
+            name="ck_briefs_running_not_finished",
+        ),
         sa.Index("idx_briefs_status", "origin", "status", "passed"),
         sa.Index("idx_briefs_updated_at", "updated_at"),
     )
@@ -66,6 +71,11 @@ class BriefRow(SQLModel, table=True):
     )  # liveness; null unless running
     # The board step a running brief is on (simone.pipeline.steps); NULL once the run ends.
     current_step: str | None = Field(default=None, sa_type=sa.Text)
+    # When the run ended: set once with its ending, never changed after; NULL while running or
+    # when unknown (an old brief with no ending event).
+    finished_at: datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime(timezone=True))
+    )
     created_at: datetime = Field(sa_column=_timestamp())
     updated_at: datetime = Field(sa_column=_timestamp())
 
