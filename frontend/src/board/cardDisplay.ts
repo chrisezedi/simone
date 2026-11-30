@@ -16,21 +16,39 @@ export type StateDisplay = {
   icon: IconName
   /** The badge word; a running card shows its step instead (see `badgeText`). */
   word: string
+  /** What a screen reader hears for the state (see `cardLabel`). */
+  spoken: string
 }
 
 // Keyed by the generated state union: a state the backend adds is a compile error here until it
 // has a row.
 const STATE_DISPLAY: Record<CardState, StateDisplay> = {
-  running: { tone: "orange", icon: "spinner", word: "Running" },
-  failed_checks: { tone: "red", icon: "cross", word: "Failed checks" },
-  couldnt_finish: { tone: "grey", icon: "warning", word: "Couldn't finish" },
-  ready: { tone: "green", icon: "check", word: "Ready" },
+  running: {
+    tone: "orange",
+    icon: "spinner",
+    word: "Running",
+    spoken: "running",
+  },
+  failed_checks: {
+    tone: "red",
+    icon: "cross",
+    word: "Failed checks",
+    spoken: "failed checks",
+  },
+  couldnt_finish: {
+    tone: "grey",
+    icon: "warning",
+    word: "Couldn't finish",
+    spoken: "couldn't finish",
+  },
+  ready: { tone: "green", icon: "check", word: "Ready", spoken: "ready" },
 }
 
 export const UNKNOWN_DISPLAY: StateDisplay = {
   tone: "grey",
   icon: "question",
   word: "Unknown status",
+  spoken: "unknown status",
 }
 
 const COLUMNS: Record<CardColumn, true> = {
@@ -66,6 +84,18 @@ export function badgeText({ state, step }: BadgeInput): string {
       : `Step ${step.number} of ${step.total}: ${step.label}`
   }
   return displayFor(state).word
+}
+
+/**
+ * A card's name for screen readers: its topic and state, and the step while it runs, e.g.
+ * "Octopus brains: running, step 3 of 8, Extracting claims".
+ */
+export function cardLabel(topic: string, { state, step }: BadgeInput): string {
+  const spoken = displayFor(state).spoken
+  if (state !== "running") return `${topic}: ${spoken}`
+  return step === null
+    ? `${topic}: ${spoken}, waiting to start`
+    : `${topic}: ${spoken}, step ${step.number} of ${step.total}, ${step.label}`
 }
 
 /** The Researching filter. Unknown cards only show under All. */

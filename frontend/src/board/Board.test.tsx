@@ -232,6 +232,34 @@ describe("Board", () => {
     ).toBeTruthy()
   })
 
+  it("says when the Researching filter matches nothing, and offers to show all", async () => {
+    serve(
+      briefList([
+        briefItem({ id: "b_2", topic: "Octopus brains", card: runningCard(3) }),
+        briefItem({ id: "b_1", topic: "Honey bees", card: readyCard(14) }),
+      ])
+    )
+    const user = userEvent.setup()
+    renderWithQuery(<Board />)
+    const researching = await column("Researching")
+    await within(researching).findByText("Octopus brains")
+    expect(within(researching).queryByText(/No topics match/)).toBeNull()
+
+    await user.click(screen.getByRole("button", { name: "Failed checks" }))
+    expect(
+      within(researching).getByText("No topics match “Failed checks”")
+    ).toBeTruthy()
+    expect(within(researching).queryByText("No topics yet")).toBeNull()
+
+    await user.click(
+      within(researching).getByRole("button", { name: "Show all" })
+    )
+    expect(within(researching).getByText("Octopus brains")).toBeTruthy()
+    expect(
+      screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")
+    ).toBe("true")
+  })
+
   it("explains empty columns", async () => {
     serve(briefList([]))
     renderWithQuery(<Board />)

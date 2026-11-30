@@ -3,7 +3,7 @@ import { memo } from "react"
 import type { BriefSummaryOut } from "@/api/generated"
 import { cn } from "@/lib/utils"
 
-import { badgeText, displayFor } from "./cardDisplay"
+import { cardLabel, displayFor } from "./cardDisplay"
 import { StateBadge, TONE_CLASSES } from "./StateBadge"
 import { startedAgo } from "./time"
 
@@ -28,7 +28,7 @@ export const BoardCard = memo(function BoardCard({
 }: BoardCardProps) {
   const { card } = item
   const display = displayFor(card.state)
-  const badge = badgeText(card)
+  const label = cardLabel(item.topic, card)
   const tone = TONE_CLASSES[display.tone]
   const running = card.state === "running"
   const facts = factLine(card.fact_count)
@@ -51,7 +51,7 @@ export const BoardCard = memo(function BoardCard({
 
   return (
     <article
-      aria-label={`${item.topic}: ${badge}`}
+      aria-label={label}
       data-tone={display.tone}
       data-state={card.state}
       className={cn(
@@ -64,6 +64,8 @@ export const BoardCard = memo(function BoardCard({
       ) : (
         <button
           type="button"
+          aria-label={label}
+          aria-haspopup="dialog"
           onClick={() => onOpen(item.id)}
           className="flex w-full flex-col gap-2 rounded-lg p-3 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >

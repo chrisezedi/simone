@@ -4,6 +4,7 @@ import { runningCard } from "@/mocks/fixtures"
 
 import {
   badgeText,
+  cardLabel,
   columnFor,
   displayFor,
   isCardColumn,
@@ -84,5 +85,22 @@ describe("badgeText", () => {
 
   it("says Waiting to start while running with no step yet", () => {
     expect(badgeText(runningCard(null))).toBe("Waiting to start")
+  })
+})
+
+describe("cardLabel", () => {
+  it("names the topic, the state and the step for screen readers", () => {
+    expect(cardLabel("Tides", runningCard(3))).toBe(
+      "Tides: running, step 3 of 8, Extracting claims"
+    )
+    expect(cardLabel("Tides", runningCard(null))).toBe(
+      "Tides: running, waiting to start"
+    )
+    expect(cardLabel("Tides", { state: "ready", step: null })).toBe(
+      "Tides: ready"
+    )
+    expect(cardLabel("Tides", { state: "scripting", step: null })).toBe(
+      "Tides: unknown status"
+    )
   })
 })

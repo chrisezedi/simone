@@ -31,7 +31,7 @@ export function SummaryPanel({ id, open, onOpenChange }: SummaryPanelProps) {
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="data-[side=right]:w-full data-[side=right]:sm:w-3/4 data-[side=right]:sm:max-w-md">
+      <SheetContent className="data-[side=right]:w-full motion-reduce:transition-none data-[side=right]:sm:w-3/4 data-[side=right]:sm:max-w-md">
         {item === undefined ? <NotOnBoard /> : <Summary item={item} />}
       </SheetContent>
     </Sheet>

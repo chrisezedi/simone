@@ -2,12 +2,14 @@ import { WifiOff } from "lucide-react"
 import { useMemo, useState, type ReactNode } from "react"
 
 import type { BriefSummaryOut } from "@/api/generated"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 
 import { BoardCard } from "./BoardCard"
 import { BoardColumn } from "./BoardColumn"
 import { isConnectionLost, useBoardQuery } from "./boardQuery"
 import {
+  RESEARCHING_FILTERS,
   columnFor,
   isCardState,
   passesFilter,
@@ -60,6 +62,9 @@ export function Board({
 
   const items = board.data?.items
   const columns = useMemo(() => splitColumns(items ?? []), [items])
+  const shownInResearching = columns.researching.filter((item) =>
+    visibleInResearching(item, filter)
+  )
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 sm:p-6">
@@ -94,16 +99,21 @@ export function Board({
                 </>
               }
             >
-              {columns.researching
-                .filter((item) => visibleInResearching(item, filter))
-                .map((item) => (
+              {shownInResearching.length === 0 ? (
+                <FilterMatchesNothing
+                  filter={filter}
+                  onShowAll={() => setFilter("all")}
+                />
+              ) : (
+                shownInResearching.map((item) => (
                   <BoardCard
                     key={item.id}
                     item={item}
                     now={now}
                     onOpen={onOpenCard}
                   />
-                ))}
+                ))
+              )}
             </BoardColumn>
             <BoardColumn
               id="brief-ready"
@@ -129,6 +139,27 @@ export function Board({
           )}
         </>
       )}
+    </div>
+  )
+}
+
+/** Researching has cards, but none in the chosen state. */
+function FilterMatchesNothing({
+  filter,
+  onShowAll,
+}: {
+  filter: ResearchingFilter
+  onShowAll: () => void
+}) {
+  const label =
+    RESEARCHING_FILTERS.find((option) => option.value === filter)?.label ??
+    filter
+  return (
+    <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+      <p>No topics match “{label}”</p>
+      <Button type="button" variant="outline" size="sm" onClick={onShowAll}>
+        Show all
+      </Button>
     </div>
   )
 }
