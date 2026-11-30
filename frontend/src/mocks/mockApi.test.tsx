@@ -1,0 +1,101 @@
+import { screen, within } from "@testing-library/react"
+import { describe, expect, it } from "vitest"
+
+import { Board } from "@/board/Board"
+import { renderWithQuery } from "@/test/renderBoard"
+import { server } from "@/test/server"
+import { TEST_API_URL } from "@/test/apiUrl"
+
+import { REASONS } from "./fixtures"
+import { mockHandlers } from "./mockApi"
+
+const LOADED_AT = Date.parse("2026-11-30T10:00:00Z")
+const LATER = LOADED_AT + 10 * 60_000 // every flow has ended
+
+describe("mock mode's fake API", () => {
+  it("starts runs as Waiting to start, with the day-one briefs already there", async () => {
+    server.use(
+      ...mockHandlers({ mode: null, loadedAt: LOADED_AT, now: () => LOADED_AT })
+    )
+    renderWithQuery(<Board />)
+
+    const researching = await screen.findByRole("region", {
+      name: "Researching",
+    })
+    const bees = await within(researching).findByRole("article", {
+      name: /How bees choose a new home/,
+    })
+    expect(within(bees).getByText("Waiting to start")).toBeTruthy()
+    expect(within(researching).getAllByText(REASONS.RETIRED)).toHaveLength(2)
+    const briefReady = screen.getByRole("region", { name: "Brief ready" })
+    expect(
+      within(briefReady).getByText("Why octopuses have three hearts")
+    ).toBeTruthy()
+  })
+
+  it("ends every flow in its scripted state", async () => {
+    server.use(
+      ...mockHandlers({ mode: null, loadedAt: LOADED_AT, now: () => LATER })
+    )
+    renderWithQuery(<Board />)
+
+    const researching = await screen.findByRole("region", {
+      name: "Researching",
+    })
+    const briefReady = screen.getByRole("region", { name: "Brief ready" })
+    expect(
+      await within(briefReady).findByText("How bees choose a new home")
+    ).toBeTruthy()
+    expect(within(researching).getByText(REASONS.FACTS_FAILED)).toBeTruthy()
+    expect(
+      within(researching).getByText(REASONS.NOT_ENOUGH_SOURCES)
+    ).toBeTruthy()
+    expect(
+      within(researching).getByText(REASONS.SHOWN_INTERRUPTED)
+    ).toBeTruthy()
+    expect(within(researching).getByText(REASONS.WENT_WRONG)).toBeTruthy()
+    const whale = within(researching).getByRole("article", {
+      name: /Whale song dialects/,
+    })
+    expect(within(whale).getByText("Unknown status")).toBeTruthy()
+  })
+
+  it("is unreachable in down mode", async () => {
+    server.use(
+      ...mockHandlers({
+        mode: "down",
+        loadedAt: LOADED_AT,
+        now: () => LOADED_AT,
+      })
+    )
+    renderWithQuery(<Board />)
+    expect(
+      await screen.findByText("Couldn't reach Simone", {}, { timeout: 4000 })
+    ).toBeTruthy()
+  })
+
+  it("accepts a topic with 202 and refuses a rejected one with its error", async () => {
+    server.use(
+      ...mockHandlers({ mode: null, loadedAt: LOADED_AT, now: () => LOADED_AT })
+    )
+    const post = (topic: string) =>
+      fetch(`${TEST_API_URL}/briefs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topic }),
+      })
+
+    const accepted = await post("Volcano lightning")
+    expect(accepted.status).toBe(202)
+    expect(await accepted.json()).toMatchObject({ status: "running" })
+
+    const rejected = await post("please reject me")
+    expect(rejected.status).toBe(400)
+    expect(await rejected.json()).toEqual({
+      error: "topic must be 1–200 characters",
+    })
+
+    const shuttingDown = await post("shutdown now")
+    expect(shuttingDown.status).toBe(503)
+  })
+})

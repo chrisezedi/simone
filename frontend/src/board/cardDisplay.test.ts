@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest"
+
+import { runningCard } from "@/mocks/fixtures"
+
+import {
+  badgeText,
+  columnFor,
+  displayFor,
+  isCardColumn,
+  isCardState,
+} from "./cardDisplay"
+
+describe("isCardState", () => {
+  it("knows every state the API lists", () => {
+    for (const state of [
+      "running",
+      "failed_checks",
+      "couldnt_finish",
+      "ready",
+    ]) {
+      expect(isCardState(state)).toBe(true)
+    }
+  })
+
+  it("rejects anything else, including inherited object keys", () => {
+    for (const state of ["scripting", "", "toString", "constructor", "READY"]) {
+      expect(isCardState(state)).toBe(false)
+    }
+  })
+})
+
+describe("isCardColumn and columnFor", () => {
+  it("knows both columns", () => {
+    expect(isCardColumn("researching")).toBe(true)
+    expect(isCardColumn("brief_ready")).toBe(true)
+  })
+
+  it("puts an unknown column in Researching", () => {
+    expect(isCardColumn("scriptwriting")).toBe(false)
+    expect(columnFor("scriptwriting", "ready")).toBe("researching")
+  })
+
+  it("puts an unknown state in Researching even when its column says Brief ready", () => {
+    expect(columnFor("brief_ready", "scripting")).toBe("researching")
+  })
+})
+
+describe("displayFor", () => {
+  it("maps each state to its colour, icon and word", () => {
+    expect(displayFor("running")).toMatchObject({
+      tone: "orange",
+      icon: "spinner",
+    })
+    expect(displayFor("failed_checks")).toMatchObject({
+      tone: "red",
+      icon: "cross",
+      word: "Failed checks",
+    })
+    expect(displayFor("couldnt_finish")).toMatchObject({
+      tone: "grey",
+      icon: "warning",
+      word: "Couldn't finish",
+    })
+    expect(displayFor("ready")).toMatchObject({
+      tone: "green",
+      icon: "check",
+      word: "Ready",
+    })
+  })
+
+  it("falls back to Unknown status for a state it doesn't know", () => {
+    expect(displayFor("scripting")).toMatchObject({
+      tone: "grey",
+      icon: "question",
+      word: "Unknown status",
+    })
+  })
+})
+
+describe("badgeText", () => {
+  it("says the step while running", () => {
+    expect(badgeText(runningCard(3))).toBe("Step 3 of 8: Extracting claims")
+  })
+
+  it("says Waiting to start while running with no step yet", () => {
+    expect(badgeText(runningCard(null))).toBe("Waiting to start")
+  })
+})

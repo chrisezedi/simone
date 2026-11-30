@@ -1,0 +1,228 @@
+import { http, HttpResponse, type JsonBodyType } from "msw"
+
+import type {
+  BriefSummaryOut,
+  CardOut,
+  CreateBriefResponse,
+  ErrorOut,
+} from "@/api/generated"
+
+import {
+  REASONS,
+  briefItem,
+  couldntFinishCard,
+  failedChecksCard,
+  readyCard,
+  runningCard,
+  TOTAL_STEPS,
+} from "./fixtures"
+
+/**
+ * Mock mode's fake API (ADR 0017): scripted flows that move through the steps on a timer, so
+ * every state can be seen without the backend or any paid call. Reload the page to replay.
+ *
+ * - `?mock=down`: the API is down from the start (first-load offline).
+ * - `?mock=flaky`: the API goes down 20 s after load for 15 s (connection lost, then back).
+ * - Add topic: a topic containing "reject" is refused with 400, "shutdown" with 503; any other
+ *   topic starts a normal run.
+ */
+
+const WAIT_MS = 3000 // "Waiting to start" before step 1
+const STEP_MS = 4000
+
+type Ending =
+  | { kind: "card"; card: CardOut }
+  /** A state this board version doesn't know: served as raw JSON, outside the generated types. */
+  | { kind: "unknown" }
+
+type Flow = {
+  id: string
+  topic: string
+  startedAt: number
+  /** The last step reached before the run ends. */
+  lastStep: number
+  ending: Ending
+}
+
+/** A list item whose card is deliberately outside the generated unions. */
+type RawItem = Omit<BriefSummaryOut, "card"> & {
+  card: {
+    column: string
+    state: string
+    step: null
+    reason: null
+    fact_count: null
+  }
+}
+
+function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
+  const elapsed = now - flow.startedAt
+  const createdAt = new Date(flow.startedAt)
+  const base = { id: flow.id, topic: flow.topic, createdAt }
+  if (elapsed < WAIT_MS) return briefItem({ ...base, card: runningCard(null) })
+  const step = Math.floor((elapsed - WAIT_MS) / STEP_MS) + 1
+  if (step <= flow.lastStep)
+    return briefItem({ ...base, card: runningCard(step) })
+
+  const finishedAt = new Date(
+    flow.startedAt + WAIT_MS + flow.lastStep * STEP_MS
+  )
+  if (flow.ending.kind === "card")
+    return briefItem({ ...base, card: flow.ending.card, finishedAt })
+  const typed = briefItem({ ...base, card: runningCard(null), finishedAt })
+  return {
+    ...typed,
+    card: {
+      column: "scriptwriting",
+      state: "scripting",
+      step: null,
+      reason: null,
+      fact_count: null,
+    },
+  }
+}
+
+export type MockApi = {
+  listBody: (now: number) => JsonBodyType
+  addTopic: (topic: string, now: number) => string
+}
+
+export function createMockApi(loadedAt: number): MockApi {
+  let nextId = 100
+  const newId = () => `b_mock_${String(nextId++).padStart(4, "0")}`
+  const flows: Flow[] = []
+  const startFlow = (
+    topic: string,
+    startedAt: number,
+    lastStep: number,
+    ending: Ending
+  ) => {
+    const id = newId()
+    flows.push({ id, topic, startedAt, lastStep, ending })
+    return id
+  }
+
+  // Day one, as with the real local data: two retired briefs and one ready one.
+  const old = loadedAt - 3 * 24 * 60 * 60_000
+  const seeded: BriefSummaryOut[] = [
+    briefItem({
+      id: "b_mock_0001",
+      topic: "El nino",
+      card: failedChecksCard(REASONS.RETIRED, 11),
+      createdAt: new Date(old),
+      finishedAt: new Date(old + 5 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0002",
+      topic: "El niño and the monsoon",
+      card: failedChecksCard(REASONS.RETIRED, 9),
+      createdAt: new Date(old + 60 * 60_000),
+      finishedAt: new Date(old + 66 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0003",
+      topic: "Why octopuses have three hearts",
+      card: readyCard(14),
+      createdAt: new Date(old + 2 * 60 * 60_000),
+      finishedAt: new Date(old + 2 * 60 * 60_000 + 4 * 60_000),
+    }),
+  ]
+
+  // Staggered so they don't all move at once.
+  startFlow("How bees choose a new home", loadedAt, TOTAL_STEPS, {
+    kind: "card",
+    card: readyCard(12),
+  })
+  startFlow("The history of the paperclip", loadedAt + 1500, TOTAL_STEPS, {
+    kind: "card",
+    card: failedChecksCard(REASONS.FACTS_FAILED, 6),
+  })
+  startFlow("Lost cities of the Kalahari", loadedAt + 3000, 2, {
+    kind: "card",
+    card: couldntFinishCard(REASONS.NOT_ENOUGH_SOURCES),
+  })
+  startFlow("Deep-sea mining", loadedAt + 4500, 4, {
+    kind: "card",
+    card: couldntFinishCard(REASONS.SHOWN_INTERRUPTED),
+  })
+  startFlow("Tidal power in Wales", loadedAt + 6000, 5, {
+    kind: "card",
+    card: couldntFinishCard(REASONS.WENT_WRONG),
+  })
+  startFlow("Whale song dialects", loadedAt + 7500, 3, { kind: "unknown" })
+
+  return {
+    listBody: (now) => {
+      const live = flows
+        .filter((flow) => flow.startedAt <= now)
+        .map((flow) => flowItem(flow, now))
+      // Newest first, like the API (ids sort by creation).
+      const items = [...live, ...seeded].sort((a, b) =>
+        b.id.localeCompare(a.id)
+      )
+      return { items, next_cursor: null }
+    },
+    addTopic: (topic, now) =>
+      startFlow(topic, now, TOTAL_STEPS, { kind: "card", card: readyCard(10) }),
+  }
+}
+
+type MockOptions = { mode: string | null; loadedAt: number; now: () => number }
+
+const FLAKY_DOWN_FROM_MS = 20_000
+const FLAKY_DOWN_FOR_MS = 15_000
+
+function rejection(
+  topic: string
+): { status: 400 | 503; body: ErrorOut } | null {
+  const trimmed = topic.trim()
+  if (trimmed.length < 1 || trimmed.length > 200)
+    return { status: 400, body: { error: "topic must be 1–200 characters" } }
+  if (trimmed.toLowerCase().includes("reject"))
+    return { status: 400, body: { error: "topic must be 1–200 characters" } }
+  if (trimmed.toLowerCase().includes("shutdown"))
+    return { status: 503, body: { error: "server is shutting down" } }
+  return null
+}
+
+function topicOf(body: unknown): string | null {
+  if (typeof body !== "object" || body === null || !("topic" in body))
+    return null
+  return typeof body.topic === "string" ? body.topic : null
+}
+
+export function mockHandlers({ mode, loadedAt, now }: MockOptions) {
+  const api = createMockApi(loadedAt)
+  const isDown = () => {
+    if (mode === "down") return true
+    if (mode !== "flaky") return false
+    const elapsed = now() - loadedAt
+    return (
+      elapsed >= FLAKY_DOWN_FROM_MS &&
+      elapsed < FLAKY_DOWN_FROM_MS + FLAKY_DOWN_FOR_MS
+    )
+  }
+
+  return [
+    http.get("*/briefs", () =>
+      isDown() ? HttpResponse.error() : HttpResponse.json(api.listBody(now()))
+    ),
+    http.post("*/briefs", async ({ request }) => {
+      if (isDown()) return HttpResponse.error()
+      const topic = topicOf(await request.json().catch(() => null))
+      if (topic === null)
+        return HttpResponse.json(
+          { error: "topic is required" },
+          { status: 400 }
+        )
+      const refused = rejection(topic)
+      if (refused !== null)
+        return HttpResponse.json(refused.body, { status: refused.status })
+      const accepted: CreateBriefResponse = {
+        id: api.addTopic(topic.trim(), now()),
+        status: "running",
+      }
+      return HttpResponse.json(accepted, { status: 202 })
+    }),
+  ]
+}

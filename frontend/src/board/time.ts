@@ -1,0 +1,26 @@
+import { useEffect, useState } from "react"
+
+/** "Started 3 min ago", counted from when the topic was added (queue time included). */
+export function startedAgo(createdAt: string, now: number): string {
+  const minutes = Math.max(
+    0,
+    Math.floor((now - Date.parse(createdAt)) / 60_000)
+  )
+  if (minutes < 1) return "Started just now"
+  if (minutes < 60) return `Started ${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return rest === 0
+    ? `Started ${hours} h ago`
+    : `Started ${hours} h ${rest} min ago`
+}
+
+/** The current time, refreshed on an interval, so relative times move even when the list doesn't. */
+export function useNow(intervalMs = 15_000): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs)
+    return () => clearInterval(timer)
+  }, [intervalMs])
+  return now
+}
