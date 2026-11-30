@@ -16,6 +16,17 @@ export const REASONS = {
   RETIRED: "Retired: made before fact-checking existed",
 }
 
+/**
+ * The API's own words when it refuses a topic, copied from the backend: `TOPIC_ERROR` in
+ * `src/simone/api/models.py` (400) and the two 503s in `src/simone/api/app.py`. If they change
+ * there, change them here too.
+ */
+export const API_ERRORS = {
+  TOPIC: "topic must be 1–200 characters",
+  NOT_RUNNING: "server is not running",
+  SHUTTING_DOWN: "server is shutting down",
+}
+
 /** The 8 board steps, from `src/simone/pipeline/steps.py` (BOARD_STEPS). */
 export const STEP_LABELS: readonly string[] = [
   "Planning",

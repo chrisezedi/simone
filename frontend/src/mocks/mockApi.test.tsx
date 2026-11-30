@@ -6,7 +6,7 @@ import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
 import { TEST_API_URL } from "@/test/apiUrl"
 
-import { REASONS } from "./fixtures"
+import { API_ERRORS, REASONS } from "./fixtures"
 import { mockHandlers } from "./mockApi"
 
 const LOADED_AT = Date.parse("2026-11-30T10:00:00Z")
@@ -95,7 +95,22 @@ describe("mock mode's fake API", () => {
       error: "topic must be 1–200 characters",
     })
 
+    const tooLong = await post("x".repeat(201))
+    expect(tooLong.status).toBe(400)
+    expect(await tooLong.json()).toEqual({ error: API_ERRORS.TOPIC })
+
+    const notRunning = await post("not running please")
+    expect(notRunning.status).toBe(503)
+    expect(await notRunning.json()).toEqual({
+      error: "server is not running",
+    })
+
     const shuttingDown = await post("shutdown now")
     expect(shuttingDown.status).toBe(503)
+    expect(await shuttingDown.json()).toEqual({
+      error: "server is shutting down",
+    })
+
+    await expect(post("unreachable on purpose")).rejects.toThrow()
   })
 })

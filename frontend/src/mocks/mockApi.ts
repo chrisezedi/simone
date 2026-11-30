@@ -1,4 +1,4 @@
-import { http, HttpResponse, type JsonBodyType } from "msw"
+import { delay, http, HttpResponse, type JsonBodyType } from "msw"
 
 import type {
   BriefSummaryOut,
@@ -8,6 +8,7 @@ import type {
 } from "@/api/generated"
 
 import {
+  API_ERRORS,
   REASONS,
   briefItem,
   couldntFinishCard,
@@ -23,8 +24,9 @@ import {
  *
  * - `?mock=down`: the API is down from the start (first-load offline).
  * - `?mock=flaky`: the API goes down 20 s after load for 15 s (connection lost, then back).
- * - Add topic: a topic containing "reject" is refused with 400, "shutdown" with 503; any other
- *   topic starts a normal run.
+ * - Add topic: a topic containing "reject" is refused with 400 (as is one over 200 characters),
+ *   "not running" or "shutdown" with the API's two 503s, and "unreachable" gets no answer at all;
+ *   any other topic starts a normal run. The refusal words are the backend's own (`API_ERRORS`).
  */
 
 const WAIT_MS = 3000 // "Waiting to start" before step 1
@@ -167,7 +169,13 @@ export function createMockApi(loadedAt: number): MockApi {
   }
 }
 
-type MockOptions = { mode: string | null; loadedAt: number; now: () => number }
+type MockOptions = {
+  mode: string | null
+  loadedAt: number
+  now: () => number
+  /** How long Add topic takes to answer, so the sending spinner can be seen (browser only). */
+  postDelayMs?: number
+}
 
 const FLAKY_DOWN_FROM_MS = 20_000
 const FLAKY_DOWN_FOR_MS = 15_000
@@ -176,12 +184,13 @@ function rejection(
   topic: string
 ): { status: 400 | 503; body: ErrorOut } | null {
   const trimmed = topic.trim()
-  if (trimmed.length < 1 || trimmed.length > 200)
-    return { status: 400, body: { error: "topic must be 1–200 characters" } }
-  if (trimmed.toLowerCase().includes("reject"))
-    return { status: 400, body: { error: "topic must be 1–200 characters" } }
-  if (trimmed.toLowerCase().includes("shutdown"))
-    return { status: 503, body: { error: "server is shutting down" } }
+  const lower = trimmed.toLowerCase()
+  if (trimmed.length < 1 || trimmed.length > 200 || lower.includes("reject"))
+    return { status: 400, body: { error: API_ERRORS.TOPIC } }
+  if (lower.includes("not running"))
+    return { status: 503, body: { error: API_ERRORS.NOT_RUNNING } }
+  if (lower.includes("shutdown"))
+    return { status: 503, body: { error: API_ERRORS.SHUTTING_DOWN } }
   return null
 }
 
@@ -191,7 +200,12 @@ function topicOf(body: unknown): string | null {
   return typeof body.topic === "string" ? body.topic : null
 }
 
-export function mockHandlers({ mode, loadedAt, now }: MockOptions) {
+export function mockHandlers({
+  mode,
+  loadedAt,
+  now,
+  postDelayMs = 0,
+}: MockOptions) {
   const api = createMockApi(loadedAt)
   const isDown = () => {
     if (mode === "down") return true
@@ -208,13 +222,14 @@ export function mockHandlers({ mode, loadedAt, now }: MockOptions) {
       isDown() ? HttpResponse.error() : HttpResponse.json(api.listBody(now()))
     ),
     http.post("*/briefs", async ({ request }) => {
+      if (postDelayMs > 0) await delay(postDelayMs)
       if (isDown()) return HttpResponse.error()
       const topic = topicOf(await request.json().catch(() => null))
+      // The API answers any unusable body with the same 400 (`_on_validation_error`).
       if (topic === null)
-        return HttpResponse.json(
-          { error: "topic is required" },
-          { status: 400 }
-        )
+        return HttpResponse.json({ error: API_ERRORS.TOPIC }, { status: 400 })
+      if (topic.toLowerCase().includes("unreachable"))
+        return HttpResponse.error()
       const refused = rejection(topic)
       if (refused !== null)
         return HttpResponse.json(refused.body, { status: refused.status })

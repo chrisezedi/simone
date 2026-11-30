@@ -1,9 +1,9 @@
-import { Board } from "@/board/Board"
+import { BoardPage } from "@/board/BoardPage"
 
 export function App() {
   return (
     <main className="min-h-svh bg-background">
-      <Board />
+      <BoardPage />
     </main>
   )
 }
