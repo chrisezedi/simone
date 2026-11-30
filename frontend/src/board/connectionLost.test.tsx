@@ -1,11 +1,10 @@
-// Node's types, for `setImmediate` (see `advance`).
-/// <reference types="node" />
-import { act, screen } from "@testing-library/react"
+import { screen } from "@testing-library/react"
 import { delay, http, HttpResponse } from "msw"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { REQUEST_TIMEOUT_MS } from "@/api/timeout"
 import { briefItem, briefList, runningCard } from "@/mocks/fixtures"
+import { advance, SLACK_MS, useFakeTimers } from "@/test/fakeTime"
 import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
 
@@ -26,31 +25,12 @@ type Api = "up" | "refused" | "hung"
 
 const BAR = /Connection lost, showing results from/
 
-/**
- * Moves the fake clock on 1 ms at a time, yielding to the event loop after each step. MSW answers
- * through real I/O, which the fake clock doesn't drive, so a request (and the retry or render it
- * leads to) only settles between steps; `setImmediate` isn't faked, so it reaches that I/O. A
- * zero-delay timer set inside another timer runs 1 ms later on the fake clock, which is why "at
- * once" is checked a few ms after the moment (`SLACK_MS`).
- */
-async function advance(ms: number) {
-  await act(async () => {
-    for (let step = 0; step <= ms; step++) {
-      if (step > 0) await vi.advanceTimersByTimeAsync(1)
-      for (let round = 0; round < 3; round++) {
-        await new Promise((resolve) => setImmediate(resolve))
-        await vi.advanceTimersByTimeAsync(0)
-      }
-    }
-  })
-}
-
-const SLACK_MS = 5
-
+/** A board with one running card; `urls` lists every request made, in order. */
 function serveSwitchable() {
-  const api: { state: Api } = { state: "up" }
+  const api: { state: Api; urls: URL[] } = { state: "up", urls: [] }
   server.use(
-    http.get("*/briefs", async () => {
+    http.get("*/briefs", async ({ request }) => {
+      api.urls.push(new URL(request.url))
       if (api.state === "refused") return HttpResponse.error()
       if (api.state === "hung") await delay("infinite")
       return HttpResponse.json(
@@ -67,16 +47,7 @@ function serveSwitchable() {
 // 5 s of real time for the 13 fake seconds of the hung case.
 describe("the connection-lost bar", { timeout: 30_000 }, () => {
   beforeEach(() => {
-    // Only the timers: MSW and React schedule their own work through other queues.
-    vi.useFakeTimers({
-      toFake: [
-        "setTimeout",
-        "clearTimeout",
-        "setInterval",
-        "clearInterval",
-        "Date",
-      ],
-    })
+    useFakeTimers()
     vi.setSystemTime(new Date(2026, 10, 30, 14, 32, 10))
   })
 
@@ -95,8 +66,13 @@ describe("the connection-lost bar", { timeout: 30_000 }, () => {
     await advance(BOARD_POLL_MS - 1)
     expect(screen.queryByText(BAR)).toBeNull()
 
-    // That poll and its immediate retry both fail at once (within a few ms).
+    // That poll and its immediate retry both fail at once (within a few ms). They are the running
+    // poll's: the full list is only asked for on open, focus and Add topic.
+    const before = api.urls.length
     await advance(SLACK_MS)
+    expect(
+      api.urls.slice(before).map((url) => url.searchParams.get("status"))
+    ).toEqual(["running", "running"])
     const bar = screen.getByRole("status")
     expect(bar.textContent).toMatch(
       "Connection lost, showing results from 14:32. Retrying…"

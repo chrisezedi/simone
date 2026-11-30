@@ -17,7 +17,12 @@ import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
 
 import { Board } from "./Board"
-import { BOARD_LIMIT, BOARD_POLL_MS, boardQueryOptions } from "./boardQuery"
+import {
+  BOARD_LIMIT,
+  BOARD_POLL_MS,
+  boardQueryOptions,
+  runningQueryOptions,
+} from "./boardQuery"
 
 function minutesAgo(minutes: number): Date {
   return new Date(Date.now() - minutes * 60_000)
@@ -343,11 +348,20 @@ describe("Board", () => {
   })
 })
 
-describe("boardQueryOptions", () => {
-  it("polls every 3 seconds, retries once, and keeps polling only while the tab is visible", () => {
+describe("the board's queries", () => {
+  it("fetches the full list without polling, retrying once at once", () => {
     const options = boardQueryOptions()
+    expect(options.refetchInterval).toBeUndefined()
+    expect(options.retry).toBe(1)
+    expect(options.retryDelay).toBe(0)
+  })
+
+  it("polls the running list every 3 seconds, retries once at once, and only while the tab is visible", () => {
+    const options = runningQueryOptions(true)
     expect(options.refetchInterval).toBe(3000)
     expect(options.retry).toBe(1)
+    expect(options.retryDelay).toBe(0)
     expect(options.refetchIntervalInBackground).toBeUndefined()
+    expect(runningQueryOptions(false).enabled).toBe(false)
   })
 })

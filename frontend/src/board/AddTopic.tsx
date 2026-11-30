@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 
-import { boardQueryKey, canAddTopic, useBoardSnapshot } from "./boardQuery"
+import { canAddTopic, refreshBoard, useBoardSnapshot } from "./boardQuery"
 
 type AddTopicButtonProps = {
   onClick: () => void
@@ -84,9 +84,10 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
       setSending(false)
       return
     }
-    // The brief is saved before the 202, so this refresh already holds its card. The box closes
-    // once it's done, even if it failed: the run has started, and an open box invites a repeat.
-    await queryClient.invalidateQueries({ queryKey: boardQueryKey })
+    // The brief is saved before the 202, so this refresh already holds its card (and, with it
+    // running, starts the running poll). The box closes once it's done, even if it failed: the
+    // run has started, and an open box invites a repeat.
+    await refreshBoard(queryClient)
     lock.current = false
     setSending(false)
     setTopic("")

@@ -60,6 +60,27 @@ describe("mock mode's fake API", () => {
     expect(within(whale).getByText("Unknown status")).toBeTruthy()
   })
 
+  it("answers ?status=running with only the running topics, and none once every flow has ended", async () => {
+    let now = LOADED_AT
+    server.use(
+      ...mockHandlers({ mode: null, loadedAt: LOADED_AT, now: () => now })
+    )
+    const running = async () => {
+      const response = await fetch(
+        `${TEST_API_URL}/briefs?status=running&limit=100`
+      )
+      const body: unknown = await response.json()
+      return body
+    }
+
+    // Every scripted flow is under way at load; the day-one briefs are not running.
+    expect(await running()).toMatchObject({
+      items: Array.from({ length: 6 }, () => ({ status: "running" })),
+    })
+    now = LATER
+    expect(await running()).toEqual({ items: [], next_cursor: null })
+  })
+
   it("is unreachable in down mode", async () => {
     server.use(
       ...mockHandlers({

@@ -71,7 +71,7 @@ function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
   )
   if (flow.ending.kind === "card")
     return briefItem({ ...base, card: flow.ending.card, finishedAt })
-  const typed = briefItem({ ...base, card: runningCard(null), finishedAt })
+  const typed = briefItem({ ...base, card: readyCard(0), finishedAt })
   return {
     ...typed,
     card: {
@@ -85,7 +85,8 @@ function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
 }
 
 export type MockApi = {
-  listBody: (now: number) => JsonBodyType
+  /** `GET /briefs`; `status` is the `?status=` filter, as the API applies it. */
+  listBody: (now: number, status: string | null) => JsonBodyType
   addTopic: (topic: string, now: number) => string
 }
 
@@ -130,38 +131,40 @@ export function createMockApi(loadedAt: number): MockApi {
     }),
   ]
 
-  // Staggered so they don't all move at once.
+  // Staggered so they don't all move at once. All are already under way when the page loads: the
+  // board only learns of a new topic from the full list (on open, focus, or after Add topic), as
+  // with the real API, where topics are only added through the board.
   startFlow("How bees choose a new home", loadedAt, TOTAL_STEPS, {
     kind: "card",
     card: readyCard(12),
   })
-  startFlow("The history of the paperclip", loadedAt + 1500, TOTAL_STEPS, {
+  startFlow("The history of the paperclip", loadedAt - 1500, TOTAL_STEPS, {
     kind: "card",
     card: failedChecksCard(REASONS.FACTS_FAILED, 6),
   })
-  startFlow("Lost cities of the Kalahari", loadedAt + 3000, 2, {
+  startFlow("Lost cities of the Kalahari", loadedAt - 3000, 2, {
     kind: "card",
     card: couldntFinishCard(REASONS.NOT_ENOUGH_SOURCES),
   })
-  startFlow("Deep-sea mining", loadedAt + 4500, 4, {
+  startFlow("Deep-sea mining", loadedAt - 4500, 4, {
     kind: "card",
     card: couldntFinishCard(REASONS.SHOWN_INTERRUPTED),
   })
-  startFlow("Tidal power in Wales", loadedAt + 6000, 5, {
+  startFlow("Tidal power in Wales", loadedAt - 6000, 5, {
     kind: "card",
     card: couldntFinishCard(REASONS.WENT_WRONG),
   })
-  startFlow("Whale song dialects", loadedAt + 7500, 3, { kind: "unknown" })
+  startFlow("Whale song dialects", loadedAt - 7500, 3, { kind: "unknown" })
 
   return {
-    listBody: (now) => {
+    listBody: (now, status) => {
       const live = flows
         .filter((flow) => flow.startedAt <= now)
         .map((flow) => flowItem(flow, now))
       // Newest first, like the API (ids sort by creation).
-      const items = [...live, ...seeded].sort((a, b) =>
-        b.id.localeCompare(a.id)
-      )
+      const items = [...live, ...seeded]
+        .filter((item) => status === null || item.status === status)
+        .sort((a, b) => b.id.localeCompare(a.id))
       return { items, next_cursor: null }
     },
     addTopic: (topic, now) =>
@@ -218,8 +221,12 @@ export function mockHandlers({
   }
 
   return [
-    http.get("*/briefs", () =>
-      isDown() ? HttpResponse.error() : HttpResponse.json(api.listBody(now()))
+    http.get("*/briefs", ({ request }) =>
+      isDown()
+        ? HttpResponse.error()
+        : HttpResponse.json(
+            api.listBody(now(), new URL(request.url).searchParams.get("status"))
+          )
     ),
     http.post("*/briefs", async ({ request }) => {
       if (postDelayMs > 0) await delay(postDelayMs)

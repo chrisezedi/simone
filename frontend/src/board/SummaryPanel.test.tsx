@@ -1,6 +1,7 @@
-import { screen, waitFor, within } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { describe, expect, it } from "vitest"
+import { focusManager } from "@tanstack/react-query"
+import { afterEach, describe, expect, it } from "vitest"
 
 import type { BriefListOut } from "@/api/generated"
 import { listHandler } from "@/mocks/handlers"
@@ -44,6 +45,10 @@ function serve(list: BriefListOut | (() => BriefListOut)) {
 }
 
 describe("the summary panel", () => {
+  afterEach(() => {
+    focusManager.setFocused(undefined)
+  })
+
   it("shows a finished card's state, times, how long it took and its facts", async () => {
     serve(
       briefList([
@@ -165,7 +170,12 @@ describe("the summary panel", () => {
       ).toBeTruthy()
       expect(within(panel).getByText("12")).toBeTruthy()
 
+      // Nothing runs now, so nothing polls: the list is next fetched when the window regains focus.
       state.step = "gone"
+      act(() => {
+        focusManager.setFocused(false)
+        focusManager.setFocused(true)
+      })
       expect(
         await within(panel).findByText(
           "This topic is no longer on the board",
