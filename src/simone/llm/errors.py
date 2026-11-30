@@ -2,7 +2,15 @@
 
 from typing import Literal
 
-StepName = Literal["plan", "extract", "cross_check", "synthesize", "reflect", "judge_true"]
+StepName = Literal[
+    "plan",
+    "extract",
+    "cross_check",
+    "synthesize",
+    "reflect",
+    "judge_true",
+    "write_script",  # the scriptwriter's one call, pinned by SCRIPTWRITER_PINS (not PINS)
+]
 
 ErrorKind = Literal[
     "http",
@@ -31,6 +39,10 @@ class LLMCallError(Exception):
         super().__init__(self.error_detail())
 
     def error_detail(self) -> str:
-        """The ``briefs.error_detail`` string: ``openrouter:<step>: <kind> (<status>)``."""
+        """A short, safe reason: ``openrouter:<step>: <kind> (<status>)``.
+
+        Simone stores it as ``briefs.error_detail``; the scriptwriter saves it as a failed
+        brief's ``error_detail`` output in Langfuse. It never holds keys or response bodies.
+        """
         status = "no status" if self.status is None else str(self.status)
         return f"openrouter:{self.step}: {self.kind} ({status})"

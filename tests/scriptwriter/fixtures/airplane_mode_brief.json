@@ -1,0 +1,370 @@
+{
+  "angle": {
+    "text": "Turning on Airplane Mode doesn’t necessarily mean losing Wi-Fi or Bluetooth, and GPS for location services usually still works.",
+    "claim_ids": [
+      "C9",
+      "C21"
+    ]
+  },
+  "topic": "What happens to your phone when you turn on airplane mode?",
+  "claims": [
+    {
+      "id": "C9",
+      "text": "Airplane mode does not necessarily turn off Bluetooth or Wi-Fi; it reduces the amount of signalling on the phone.",
+      "quotes": [
+        {
+          "text": "\"The deal about the airplane mode is it doesn't necessarily turn off the Bluetooth or Wi-Fi, it just reduces the amount of signalling on the device,\" said Mr Daniel.",
+          "source_id": "S3"
+        },
+        {
+          "text": "Depending on which phone model you and operating system you use, that could mean just the phone's cellular service, or also include Wi-Fi and Bluetooth.",
+          "source_id": "S7"
+        }
+      ],
+      "support": "corroborated",
+      "disputed": false,
+      "source_ids": [
+        "S3",
+        "S7"
+      ],
+      "hook_potential": true
+    },
+    {
+      "id": "C19",
+      "text": "Airplane mode is designed to disable wireless signals that might interfere with an airplane’s sensitive electronic systems.",
+      "quotes": [
+        {
+          "text": "Your phone's airplane mode is designed to disable wireless signals that might interfere with the sensitive electronic systems on an airplane.",
+          "source_id": "S7"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S7"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C1",
+      "text": "According to Apple Support, on an iPhone, Airplane Mode turns off all radios except Bluetooth.",
+      "quotes": [
+        {
+          "text": "On your iPhone, iPad, or Apple Vision Pro, open Control Center and tap the Airplane Mode button. This turns off all radios except for Bluetooth.",
+          "source_id": "S1"
+        }
+      ],
+      "support": "single_source",
+      "disputed": true,
+      "source_ids": [
+        "S1"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C6",
+      "text": "According to Apple Support, when Airplane Mode is first turned on, Wi-Fi, Bluetooth, and cellular networks turn off.",
+      "quotes": [
+        {
+          "text": "When you turn on Airplane Mode initially, Wi-Fi, Bluetooth®, and cellular networks turn off.",
+          "source_id": "S2"
+        }
+      ],
+      "support": "single_source",
+      "disputed": true,
+      "source_ids": [
+        "S2"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C8",
+      "text": "Turning Wi-Fi or Bluetooth on while in Airplane Mode may leave it on the next time Airplane Mode is enabled.",
+      "quotes": [
+        {
+          "text": "If you turn on Wi-Fi or Bluetooth while in Airplane Mode, it may still be on the next time you return to Airplane Mode.",
+          "source_id": "S2"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S2"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C16",
+      "text": "When you first turn on Airplane mode on an Android phone, Wi-Fi and Bluetooth turn off.",
+      "quotes": [
+        {
+          "text": "When you first turn on Airplane mode on your Android phone, Wi-Fi and Bluetooth turn off.",
+          "source_id": "S6"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S6"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C18",
+      "text": "The next time you turn on Airplane mode, your phone will remember your previous setting.",
+      "quotes": [
+        {
+          "text": "The next time you turn on Airplane mode, your phone will remember your previous setting.",
+          "source_id": "S6"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S6"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C15",
+      "text": "Android can keep Bluetooth active even when Airplane Mode is turned on.",
+      "quotes": [
+        {
+          "text": "This relies on the devices maintaining a Bluetooth connection, which is possible because Android can keep Bluetooth active even when Airplane Mode is turned on.",
+          "source_id": "S5"
+        },
+        {
+          "text": "To keep your wireless connections on, you can change this setting so you can still connect to devices like your smartwatch or Bluetooth earbuds.",
+          "source_id": "S6"
+        }
+      ],
+      "support": "corroborated",
+      "disputed": false,
+      "source_ids": [
+        "S5",
+        "S6"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C2",
+      "text": "If the airline allows it, you can still use Wi-Fi and Bluetooth in Airplane Mode.",
+      "quotes": [
+        {
+          "text": "If the airline allows it, you can still use Wi-Fi and Bluetooth in Airplane Mode.",
+          "source_id": "S1"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S1"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C21",
+      "text": "With rare exceptions, airplane mode does not interfere with using GPS for location services on a phone.",
+      "quotes": [
+        {
+          "text": "With rare exception, though, airplane mode doesn't interfere with your ability to use GPS for location services on your phone.",
+          "source_id": "S7"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S7"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C12",
+      "text": "After a phone's transmitting capability is deactivated by activating flight mode or flight safety mode, it remains a PED with non-intentional emissions.",
+      "quotes": [
+        {
+          "text": "After deactivation of the transmitting capability, e.g. by activating the so-called ‘flight mode’ or ‘flight safety mode’, the T-PED remains a PED having non-intentional emissions.",
+          "source_id": "S4"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S4"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C3",
+      "text": "Turning on Airplane Mode can help save battery.",
+      "quotes": [
+        {
+          "text": "Turning on Airplane Mode can also help to save battery, lower roaming charges while traveling, and force a signal refresh.",
+          "source_id": "S1"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S1"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C4",
+      "text": "Turning on Airplane Mode can lower roaming charges while traveling.",
+      "quotes": [
+        {
+          "text": "Turning on Airplane Mode can also help to save battery, lower roaming charges while traveling, and force a signal refresh.",
+          "source_id": "S1"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S1"
+      ],
+      "hook_potential": false
+    }
+  ],
+  "caveats": [
+    {
+      "text": "The two Apple pages disagree about Bluetooth when Airplane Mode is first enabled on an iPhone: one says it stays on, and the other says it turns off.",
+      "claim_ids": [
+        "C1",
+        "C6"
+      ]
+    },
+    {
+      "text": "Don’t describe GPS as unaffected in every case: the claim allows for rare exceptions.",
+      "claim_ids": [
+        "C21"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "S3",
+      "url": "https://www.channelnewsasia.com/singapore/mobile-phone-airplane-mode-affects-plane-equipment-nepal-crash-cna-explains-3217116",
+      "title": "CNA Explains: Should you switch off your phone while on a flight? - CNA",
+      "author": "Koh Wan Ting",
+      "publisher": "channelnewsasia.com",
+      "published_date": "2023-01-19"
+    },
+    {
+      "id": "S7",
+      "url": "https://www.businessinsider.com/reference/does-airplane-mode-turn-off-location",
+      "title": "Does Airplane Mode Turn Off Your Phone's Location? Here's What to Know",
+      "author": "Dave Johnson",
+      "publisher": "businessinsider.com",
+      "published_date": "2022-10-18"
+    },
+    {
+      "id": "S1",
+      "url": "https://support.apple.com/en-us/108785",
+      "title": "Use Airplane Mode on your iPhone, iPad, Apple Watch, and Apple Vision Pro - Apple Support",
+      "author": null,
+      "publisher": "apple.com",
+      "published_date": "2026-02-11"
+    },
+    {
+      "id": "S2",
+      "url": "https://support.apple.com/guide/iphone/travel-with-iphone-iphb771143ee/ios",
+      "title": "Choose iPhone settings for travel - Apple Support",
+      "author": null,
+      "publisher": "apple.com",
+      "published_date": null
+    },
+    {
+      "id": "S6",
+      "url": "https://support.google.com/pixelphone/answer/12639358?hl=en",
+      "title": "Keep your Android’s wireless connections on in Airplane mode - Pixel Phone Help",
+      "author": null,
+      "publisher": "google.com",
+      "published_date": null
+    },
+    {
+      "id": "S5",
+      "url": "https://www.androidauthority.com/android-sync-airplane-mode-rumor-3617634/",
+      "title": "Airplane Mode may soon sync between Android phones & watches",
+      "author": "Mishaal Rahman",
+      "publisher": "androidauthority.com",
+      "published_date": "2025-11-20"
+    },
+    {
+      "id": "S4",
+      "url": "https://www.easa.europa.eu/en/downloads/17725/en",
+      "title": "Annex to Decision 2014/032/R",
+      "author": "EASA",
+      "publisher": "europa.eu",
+      "published_date": null
+    }
+  ],
+  "summary": {
+    "text": "Airplane Mode reduces your phone’s signaling, but it doesn’t necessarily turn off Wi-Fi or Bluetooth. What stays on the next time you use Airplane Mode can depend on your previous settings.",
+    "claim_ids": [
+      "C9",
+      "C8",
+      "C18"
+    ]
+  },
+  "key_points": [
+    {
+      "id": "K1",
+      "text": "Airplane Mode reduces your phone’s signaling. It’s designed to disable wireless signals that might interfere with an airplane’s sensitive electronics.",
+      "claim_ids": [
+        "C9",
+        "C19"
+      ]
+    },
+    {
+      "id": "K2",
+      "text": "One Apple Support guide says Airplane Mode turns off all iPhone radios except Bluetooth. Another says Wi-Fi, Bluetooth, and cellular networks turn off when Airplane Mode is first turned on. If you turn Wi-Fi or Bluetooth back on, it may stay on the next time you enable Airplane Mode.",
+      "claim_ids": [
+        "C1",
+        "C6",
+        "C8"
+      ]
+    },
+    {
+      "id": "K3",
+      "text": "On Android, Wi-Fi and Bluetooth turn off the first time you enable Airplane Mode. The phone remembers your previous setting the next time, and Android can keep Bluetooth active in Airplane Mode.",
+      "claim_ids": [
+        "C16",
+        "C18",
+        "C15"
+      ]
+    },
+    {
+      "id": "K4",
+      "text": "If the airline allows it, you can still use Wi-Fi and Bluetooth in Airplane Mode.",
+      "claim_ids": [
+        "C2"
+      ]
+    },
+    {
+      "id": "K5",
+      "text": "With rare exceptions, Airplane Mode doesn’t interfere with using GPS for location services.",
+      "claim_ids": [
+        "C21"
+      ]
+    },
+    {
+      "id": "K6",
+      "text": "Even when Airplane Mode deactivates the phone’s transmitting capability, the phone still produces unintentional emissions.",
+      "claim_ids": [
+        "C12"
+      ]
+    },
+    {
+      "id": "K7",
+      "text": "Turning on Airplane Mode can help save battery and can lower roaming charges while traveling.",
+      "claim_ids": [
+        "C3",
+        "C4"
+      ]
+    }
+  ],
+  "topic_type": "evergreen",
+  "researched_at": "2026-11-25T14:13:51.738529Z"
+}

@@ -1,11 +1,13 @@
-"""Push the prompt files in ``prompts/`` to Langfuse as new ``production`` versions.
+"""Push every agent's prompt files in ``prompts/`` to Langfuse as new ``production`` versions.
 
     uv run python -m scripts.push_prompts
 
 Only prompts whose text differs from Langfuse ``production`` are pushed; each push is read back
-to check it landed. Prints one line per prompt (``pushed vN`` or ``unchanged vN``). The commit
-message is the short git commit, noting uncommitted changes. Run it before every experiment:
-``scripts.run_experiment`` refuses to start while a prompt file differs from Langfuse.
+to check it landed. Simone's files directly in ``prompts/`` and each agent's subfolder (e.g.
+``prompts/scriptwriter/``) are all pushed. Prints one line per prompt (``pushed vN`` or
+``unchanged vN``). The commit message is the short git commit, noting uncommitted changes. Run it
+before every experiment: an agent's run command refuses to start while one of its own prompt
+files differs from Langfuse.
 Exit codes: 0 done, 1 bad arguments, 2 failed (settings missing, Langfuse failed, or a push did
 not land).
 Needs only the Langfuse keys and base URL.
@@ -21,7 +23,13 @@ from langfuse.api.core.api_error import ApiError
 
 from scripts.load_topics import langfuse_from_env
 from simone.config import ConfigError
-from simone.prompt_sync import PromptSyncClient, PromptSyncError, PushResult, local_prompts, push
+from simone.prompt_sync import (
+    PromptSyncClient,
+    PromptSyncError,
+    PushResult,
+    push,
+    read_prompt_files_of_every_agent,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROMPTS_FOLDER = REPO_ROOT / "prompts"
@@ -75,8 +83,13 @@ def main(
     except SystemExit as stop:
         return 0 if stop.code == 0 else 1  # --help is fine; any argument is a mistake
     try:
-        local = local_prompts(folder)
-        push(local, client_factory(), commit_message=message(), on_result=_print_result)
+        every_agent_prompt_texts_by_name = read_prompt_files_of_every_agent(folder)
+        push(
+            every_agent_prompt_texts_by_name,
+            client_factory(),
+            commit_message=message(),
+            on_result=_print_result,
+        )
     except Exception as error:  # any settings, Langfuse or network failure: stop, don't retry
         print(f"Push failed: {_reason(error)} — fix it and re-run (pushed lines above stand)")
         return 2

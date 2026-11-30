@@ -72,6 +72,18 @@ JUDGE_PINS = Pins(
     exa={"type": "auto", "num_results": 5, "max_characters": 4000},
 )
 
+# The scriptwriter (a separate agent fed by Simone's gated briefs): one step, ``write_script``,
+# on the same model as Simone's writer steps, so Anthropic stays free for judging the script.
+# Kept apart from PINS on purpose: PINS is copied into briefs.pins on every Simone run, and the
+# scriptwriter's model never produced a brief.
+SCRIPTWRITER_PINS = Pins(
+    steps={
+        "write_script": StepPin(
+            model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
+        ),
+    },
+)
+
 # Jev (TypeSafe, via OpenRouter's Decisions API): used by the M2 eval to judge whether a passage
 # backs a fact.
 # A constant rather than a Pins field, so the stored briefs.pins shape does not change.

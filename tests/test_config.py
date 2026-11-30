@@ -9,6 +9,7 @@ from simone.config import (
     JUDGE_PINS,
     JUDGE_TRUE_PROMPT_VERSION,
     PINS,
+    SCRIPTWRITER_PINS,
     ConfigError,
     load_settings,
     load_settings_from_env,
@@ -186,6 +187,18 @@ def test_reviewer_is_a_different_model_family_from_the_writer() -> None:
     assert reflect.model.split("/")[0] != PINS.steps["synthesize"].model.split("/")[0]
     assert PINS.embedding_model == "openai/text-embedding-3-small"
     assert PINS.exa == {"type": "auto", "num_results": 5, "max_characters": 20000}
+
+
+def test_the_scriptwriter_writes_with_simones_writer_model_at_medium_effort() -> None:
+    write_script_pin = SCRIPTWRITER_PINS.steps["write_script"]
+    assert write_script_pin.model == "openai/gpt-6.2-sol"
+    assert write_script_pin.provider == "openai"
+    assert write_script_pin.reasoning_effort == "medium"
+
+
+def test_the_scriptwriter_pin_is_never_copied_onto_simones_briefs() -> None:
+    """PINS is stored on every brief, so the scriptwriter's step must stay out of it."""
+    assert "write_script" not in PINS.steps
 
 
 # --- Reading from the real environment and a .env file (pydantic-settings) ---

@@ -2,7 +2,7 @@
 
     uv run --env-file .env python -m scripts.run_experiment <dev|validation|heldout> [--name X]
 
-Before anything runs, the prompt files in ``prompts/`` must match Langfuse ``production``;
+Before anything runs, Simone's prompt files in ``prompts/`` must match Langfuse ``production``;
 if any differ it stops and says to run ``uv run python -m scripts.push_prompts`` first.
 Prints one line per finished topic (status, brief id, topic), then the Langfuse experiment link
 and a count by status. Each brief is also saved in Postgres with ``origin = experiment``.
@@ -36,9 +36,13 @@ from simone.evals.experiment import (
     run_experiment,
 )
 from simone.pipeline.prompt_store import PromptFetcher
-from simone.prompt_sync import compare, local_prompts
+from simone.prompt_sync import (
+    PUSH_PROMPTS_COMMAND,
+    SIMONE_AGENT_NAME,
+    list_agent_prompts_differing_from_production,
+)
 
-PUSH_FIRST = "run `uv run python -m scripts.push_prompts` first"
+PUSH_FIRST = f"run `{PUSH_PROMPTS_COMMAND}` first"
 
 
 class StartupError(Exception):
@@ -78,17 +82,17 @@ def default_name(now: datetime) -> str:
 
 
 def _stale_prompts(folder: Path, client: PromptFetcher) -> list[str]:
-    """Names of the prompt files whose text differs from (or is missing in) Langfuse production.
+    """Names of Simone's prompt files whose text differs from (or is missing in) production.
 
+    Only Simone's prompts are checked: another agent's unpushed prompt must not block this run.
     Raises ``StartupError`` when the check itself cannot be done.
     """
     try:
-        statuses = compare(local_prompts(folder), client)
+        return list_agent_prompts_differing_from_production(folder, SIMONE_AGENT_NAME, client)
     except Exception as error:
         raise StartupError(
             f"could not compare prompts with Langfuse ({type(error).__name__})"
         ) from None
-    return [status.name for status in statuses if not status.local_version_text_matches]
 
 
 def _print_item(outcome: ItemOutcome) -> None:

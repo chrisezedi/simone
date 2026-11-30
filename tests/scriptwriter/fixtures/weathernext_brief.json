@@ -1,0 +1,386 @@
+{
+  "angle": {
+    "text": "The release makes two datasets behind WeatherNext 3 openly available: the satellite feed that starts each hourly forecast and the precipitation dataset used to train the model’s rain forecasts.",
+    "claim_ids": [
+      "C14",
+      "C22",
+      "C30",
+      "C18"
+    ]
+  },
+  "topic": "What does Google's new WeatherNext 3 weather dataset release change?",
+  "claims": [
+    {
+      "id": "C14",
+      "text": "SatWeave and PARDIG are foundational datasets released to support weather, hydrology, and climate applications.",
+      "quotes": [
+        {
+          "text": "Today, we are releasing two foundational datasets, SatWeave and PARDIG, to support the global community in building weather, hydrology, and climate applications.",
+          "source_id": "S3"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S3"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C22",
+      "text": "SatWeave and PARDIG live and historical datasets are openly available on Google Cloud Storage.",
+      "quotes": [
+        {
+          "text": "The SatWeave and PARDIG live and historical datasets are now openly available on Google Cloud Storage.",
+          "source_id": "S3"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S3"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C30",
+      "text": "WeatherNext 3 is initialized every hour using live geostationary satellite input called SatWeave.",
+      "quotes": [
+        {
+          "text": "Initialization: Initialized every hour, using live geostationary satellite input (SatWeave).",
+          "source_id": "S5"
+        },
+        {
+          "text": "By ingesting a mosaic of live, global geostationary satellite data, our new model gains a rich, continuously updating view of the atmosphere. This allows the model to generate a new forecast every hour, each one grounded in the most recent satellite observations available, at up to 5-kilometer resolution.",
+          "source_id": "S1"
+        },
+        {
+          "text": "SatWeave updates hourly and thus allows WeatherNext 3 to produce new global predictions, in contrast to models initialized on analysis data refreshed every six hours.",
+          "source_id": "S3"
+        },
+        {
+          "text": "First, WeatherNext 3 generates new forecasts every hour (rather than every 6 hours like traditional global models) by ingesting low-latency geostationary satellite data.",
+          "source_id": "S8"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S5",
+        "S1",
+        "S3",
+        "S8"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C17",
+      "text": "SatWeave's release includes an hourly live feed and a historical archive spanning over a decade.",
+      "quotes": [
+        {
+          "text": "We are releasing this hourly live feed, and a historical archive spanning over a decade.",
+          "source_id": "S3"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S3"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C18",
+      "text": "PARDIG is an AI-based global precipitation dataset used to train WeatherNext 3's precipitation forecasts.",
+      "quotes": [
+        {
+          "text": "PARDIG is an AI-based global precipitation dataset that was used to train the model’s precipitation forecasts.",
+          "source_id": "S3"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S3"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C19",
+      "text": "PARDIG provides global precipitation maps at 15-minute temporal resolution and roughly 10-kilometer resolution, with an average latency of about five hours.",
+      "quotes": [
+        {
+          "text": "The result is a highly accurate global precipitation map at 15-minute temporal resolution and roughly 10-kilometer resolution, updated with an average latency of about five hours.",
+          "source_id": "S3"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S3"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C21",
+      "text": "PARDIG's historical archives cover 1999 to 2026.",
+      "quotes": [
+        {
+          "text": "Along with the live data feed, we are releasing historical archives of PARDIG data from 1999 to 2026.",
+          "source_id": "S3"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S3"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C60",
+      "text": "WeatherNext 3 produces 15-day, 64-member ensemble forecasts.",
+      "quotes": [
+        {
+          "text": "It produces 15-day 64-member ensemble forecasts, where individual members are sampled by injecting noise into the model.",
+          "source_id": "S8"
+        },
+        {
+          "text": "The paper reports 64-member ensembles out to 15 days.",
+          "source_id": "S6"
+        }
+      ],
+      "support": "corroborated",
+      "disputed": false,
+      "source_ids": [
+        "S8",
+        "S6"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C46",
+      "text": "WeatherNext 3 produces forecasts at up to 0.05° (~5 km) resolution for station-calibrated surface temperature and dewpoint variables.",
+      "quotes": [
+        {
+          "text": "High resolution: WeatherNext 3 produces forecasts at up to 0.05° (~5 km) spatial resolution for station-calibrated surface variables (`station_head_temperature_2m` and `station_head_dewpoint_temperature_2m`), and 0.1° (~10 km) for core gridded surface fields (wind, pressure, precipitation, clouds, solar) with hourly timesteps.",
+          "source_id": "S7"
+        },
+        {
+          "text": "WeatherNext 3 delivers 5× higher core spatial resolution (0.05° / ~5 km) for surface temperature and dew point, resolving fine topographic features, valleys, and coastlines compared to WeatherNext 2's 0.25° grid.",
+          "source_id": "S5"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S7",
+        "S5"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C6",
+      "text": "In medium-range global forecasts, evaluations against baselines show CRPS improvement of up to 60% against IMERG, 30% for MRMS, and 10% against rain gauge measurements for early lead times.",
+      "quotes": [
+        {
+          "text": "The result is a significant leap in precipitation forecasting accuracy. In medium-range global forecasts, evaluations against baselines show a Continuous Ranked Probability Score (CRPS) improvement of up to 60% against IMERG, 30% for MRMS, and 10% against rain gauge measurements for early lead times.",
+          "source_id": "S1"
+        },
+        {
+          "text": "The paper (arXiv 2609.03582, Rasp et al., 3 September 2026) reports precipitation CRPS reductions against WeatherNext 2 and ECMWF ENS of up to 60% when scored against IMERG, 30% against MRMS radar and 10% against rain gauges, all at early lead times.",
+          "source_id": "S6"
+        }
+      ],
+      "support": "corroborated",
+      "disputed": false,
+      "source_ids": [
+        "S1",
+        "S6"
+      ],
+      "hook_potential": true
+    },
+    {
+      "id": "C23",
+      "text": "WeatherNext 3 forecast data is available in Google Earth Engine as an ImageCollection across 0.1° Gridded and 0.05° Stations public catalog listings.",
+      "quotes": [
+        {
+          "text": "WeatherNext 3 forecast data is available in Google Earth Engine as an `ImageCollection` across two public catalog listings: the 0.1° Gridded Collection and the 0.05° Stations Collection.",
+          "source_id": "S4"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S4"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C25",
+      "text": "The raw 64-member ensemble and 3D atmospheric pressure levels are available through Google Cloud Storage (Zarr).",
+      "quotes": [
+        {
+          "text": "(For the raw 64-member ensemble and 3D atmospheric pressure levels, use Google Cloud Storage (Zarr)).",
+          "source_id": "S4"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S4"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C42",
+      "text": "IMERG is not an independent ground truth for WeatherNext 3 because IMERG is one of its training targets.",
+      "quotes": [
+        {
+          "text": "The paper itself says IMERG is not an independent ground truth for WN3, because IMERG is one of its training targets.",
+          "source_id": "S6"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S6"
+      ],
+      "hook_potential": false
+    },
+    {
+      "id": "C43",
+      "text": "WeatherNext 3 evaluates precipitation only up to moderate amounts (4 mm/6h) and leaves extreme rainfall to future work.",
+      "quotes": [
+        {
+          "text": "The paper lists real limitations. It evaluates precipitation only up to moderate amounts (4 mm/6h) and leaves extreme rainfall to future work.",
+          "source_id": "S6"
+        }
+      ],
+      "support": "single_source",
+      "disputed": false,
+      "source_ids": [
+        "S6"
+      ],
+      "hook_potential": false
+    }
+  ],
+  "caveats": [
+    {
+      "text": "The 60% figure is an improvement on a specific metric against IMERG, not an across-the-board accuracy gain. IMERG is also a training target, so it is not an independent benchmark for the model.",
+      "claim_ids": [
+        "C6",
+        "C42"
+      ]
+    },
+    {
+      "text": "Do not extend the precipitation results to extreme rainfall. The evaluation covered amounts only up to 4 millimeters in six hours and left extremes to future work.",
+      "claim_ids": [
+        "C43"
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "S3",
+      "url": "https://deepmind.google/blog/opening-the-datasets-behind-our-ai-weather-models/",
+      "title": "PARDIG & SatWeave: Foundational Datasets for Earth Science — Google DeepMind",
+      "author": "WeatherNext team",
+      "publisher": "deepmind.google",
+      "published_date": "2026-11-13"
+    },
+    {
+      "id": "S5",
+      "url": "https://developers.google.com/weathernext/guides/research",
+      "title": "Research and benchmarks | WeatherNext",
+      "author": null,
+      "publisher": "google.com",
+      "published_date": null
+    },
+    {
+      "id": "S1",
+      "url": "https://blog.google/innovation-and-ai/models-and-research/google-deepmind/introducing-weathernext-3/",
+      "title": "WeatherNext 3: Our most advanced global weather AI model",
+      "author": "The WeatherNext team",
+      "publisher": "blog.google",
+      "published_date": "2026-09-03"
+    },
+    {
+      "id": "S8",
+      "url": "https://arxiv.org/html/2609.03582",
+      "title": "WeatherNext 3: Increasing resolution and performance of global weather models with raw observations",
+      "author": "Stephan Rasp",
+      "publisher": "arxiv.org",
+      "published_date": "2026-09-03"
+    },
+    {
+      "id": "S6",
+      "url": "https://newruntime.com/analysis/research-weathernext-3-s-50-better-rain-forecasts-claim-comes-from-google-alone-but-the/",
+      "title": "WeatherNext 3's \\\"50% better rain forecasts\\\" claim comes from Google alone, but the shift to training on observations is real",
+      "author": null,
+      "publisher": "newruntime.com",
+      "published_date": null
+    },
+    {
+      "id": "S7",
+      "url": "https://developers.google.com/weathernext/guides/benefits-limitations",
+      "title": "Benefits and limitations  |  WeatherNext  |  Google for Developers",
+      "author": null,
+      "publisher": "google.com",
+      "published_date": null
+    },
+    {
+      "id": "S4",
+      "url": "https://developers.google.cn/weathernext/guides/earth-engine",
+      "title": "https://developers.google.cn/weathernext/guides/earth-engine",
+      "author": null,
+      "publisher": "google.cn",
+      "published_date": null
+    }
+  ],
+  "summary": null,
+  "key_points": [
+    {
+      "id": "K1",
+      "text": "SatWeave and PARDIG were released to support weather, hydrology, and climate applications. Both live and historical data are openly available on Google Cloud Storage.",
+      "claim_ids": [
+        "C14",
+        "C22"
+      ]
+    },
+    {
+      "id": "K2",
+      "text": "WeatherNext 3 uses live geostationary satellite data from SatWeave to initialize its forecasts every hour. SatWeave’s release includes an hourly live feed and more than a decade of archived data.",
+      "claim_ids": [
+        "C30",
+        "C17"
+      ]
+    },
+    {
+      "id": "K3",
+      "text": "PARDIG is a global precipitation dataset used to train WeatherNext 3’s precipitation forecasts. It provides maps at 15-minute intervals and roughly 10-kilometer resolution, with an average delay of about five hours. Its archive covers 1999 to 2026.",
+      "claim_ids": [
+        "C18",
+        "C19",
+        "C21"
+      ]
+    },
+    {
+      "id": "K5",
+      "text": "In global medium-range precipitation evaluations, the reported improvements over baselines depended on what the forecasts were checked against: up to 60% on the CRPS metric against IMERG, 30% against MRMS, and 10% against rain gauges at early lead times.",
+      "claim_ids": [
+        "C6"
+      ]
+    },
+    {
+      "id": "K6",
+      "text": "The forecasts themselves are available in Google Earth Engine’s public gridded and station catalogs. The raw 64-member ensemble and 3D atmospheric pressure-level data are available in Zarr format on Google Cloud Storage.",
+      "claim_ids": [
+        "C23",
+        "C25"
+      ]
+    }
+  ],
+  "topic_type": "current",
+  "researched_at": "2026-11-25T14:25:02.277980Z"
+}

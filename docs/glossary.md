@@ -33,3 +33,10 @@ Domain terms used in this project. Updated as new concepts are introduced.
 | Effective verdict | A criterion's final verdict: every check row for it must pass (per claim where applicable), unless an override replaces it. |
 | Label | Your own pass, fail or unsure judgment on a criterion (per claim for M2/M3), exported from Langfuse into Postgres and used to accept or reject judges. |
 | Judge acceptance | A judge is trusted when it has zero false passes and at least 90% agreement with your labels on both the dev and validation sets. |
+| Scriptwriter | The agent that turns one passed brief into a script for a 60–120 second vertical reel. |
+| Script | The scriptwriter's output for one brief: a message, an arc and an ordered list of frames. In code it's always called a script. |
+| Storyboard markdown | A script written out as HyperFrames' `STORYBOARD.md` file: a top block (format, duration, message, arc) and one section per frame. Only this file format is called "storyboard". |
+| Frame | One moment of a video in a script: title, duration, scene, voiceover, on-screen text and fact tags. |
+| Script form | The structured answer the model fills in (`ScriptForm`: message, arc, frames). Code turns it into the storyboard markdown. |
+| Fact tag | The IDs of the brief facts a frame states. A frame that states no fact has none. |
+| Review page | A standalone HTML page for one scriptwriter run, showing each script beside its brief with links both ways. It's kept in the git-ignored `reviews/` folder. |

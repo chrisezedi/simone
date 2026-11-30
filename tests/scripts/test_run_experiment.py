@@ -10,7 +10,7 @@ from scripts.run_experiment import Setup, StartupError, default_name, main
 from simone.config import ConfigError
 from tests.evals.test_experiment import FakeBriefs, FakeLangfuse, dataset_item, langfuse_with
 from tests.test_prompt_sync import FakeLangfuse as FakePromptLangfuse
-from tests.test_prompt_sync import write
+from tests.test_prompt_sync import make_agent_folder, write
 
 LOCAL_PROMPTS = {"extract.md": "extract text", "reflect.md": "reflect text"}
 IN_SYNC = {"simone/extract": (2, "extract text"), "simone/reflect": (1, "reflect text")}
@@ -180,3 +180,21 @@ def test_the_prompt_check_reads_the_default_prompts_folder(
 
     assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 2
     assert "simone/revise" in capsys.readouterr().out
+
+
+def test_an_unpushed_scriptwriter_prompt_does_not_stop_a_simone_run(
+    prompts_folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(make_agent_folder(prompts_folder, "scriptwriter"), {"write_script.md": "not in langfuse"})
+    fixture = two_topics()
+
+    assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 0
+    assert "scriptwriter" not in capsys.readouterr().out
+    assert fixture.langfuse.asked == ["simone/v1/dev"]
+
+
+def test_an_empty_scriptwriter_folder_does_not_stop_a_simone_run(prompts_folder: Path) -> None:
+    make_agent_folder(prompts_folder, "scriptwriter")
+    fixture = two_topics()
+
+    assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 0

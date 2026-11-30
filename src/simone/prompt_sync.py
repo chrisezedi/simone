@@ -1,10 +1,17 @@
 """Keep the repository's prompt files and Langfuse prompt management in step.
 
 The prompt files live in ``prompts/`` at the repository root (outside the package, so the
-running app cannot read them). ``prompts/<x>.md`` is the Langfuse text prompt ``simone/<x>``.
-At run time Simone reads prompts only from Langfuse (``simone.pipeline.prompt_store``); this
-module is for the people editing them: ``compare`` checks each file against the ``production``
-version, and ``push`` uploads the changed ones as new ``production`` versions.
+running app cannot read them). Each agent has its own prompts and its own Langfuse prefix:
+
+- files directly in ``prompts/`` are Simone's: ``prompts/<x>.md`` is ``simone/<x>``;
+- files in an agent's subfolder are that agent's: ``prompts/scriptwriter/<x>.md`` is
+  ``scriptwriter/<x>``.
+
+At run time the agents read prompts only from Langfuse (``simone.pipeline.prompt_store``); this
+module is for the people editing them. Before a run starts, the agent's run command checks only
+its own prompts (``list_agent_prompts_differing_from_production``), so an unpushed edit to one
+agent's prompt never blocks another agent. ``push`` uploads the changed ones as new
+``production`` versions, and the push command gathers every agent's prompts.
 
 Texts are compared exactly, byte for byte. Reads skip the SDK cache (``cache_ttl_seconds=0``).
 A prompt Langfuse does not have counts as changed; every other client error propagates.
@@ -20,7 +27,14 @@ from langfuse.model import ChatPromptClient, TextPromptClient
 
 from simone.pipeline.prompt_store import LABEL, PromptFetcher
 
-NAME_PREFIX = "simone/"
+# Simone's prompt files sit directly in ``prompts/`` because they were there before any other
+# agent existed; moving them into ``prompts/simone/`` was rejected (ADR 0020).
+SIMONE_AGENT_NAME = "simone"
+# The scriptwriter's prompt files are in ``prompts/scriptwriter/``, named ``scriptwriter/<x>``.
+SCRIPTWRITER_AGENT_NAME = "scriptwriter"
+
+# The command that pushes every agent's prompt files; each run command names it in its hint.
+PUSH_PROMPTS_COMMAND = "uv run python -m scripts.push_prompts"
 
 
 class PromptSyncError(Exception):
@@ -55,15 +69,66 @@ class PromptSyncClient(PromptFetcher, Protocol):
     ) -> TextPromptClient | ChatPromptClient: ...
 
 
-def local_prompts(folder: Path) -> dict[str, str]:
-    """Langfuse name -> exact file text, for every ``*.md`` file in ``folder``."""
-    found = {
-        NAME_PREFIX + path.stem: path.read_bytes().decode("utf-8")
-        for path in sorted(folder.glob("*.md"))
-    }
-    if not found:
-        raise PromptSyncError(f"no prompt files in {folder}")
-    return found
+def _agent_prompt_folder(prompts_folder: Path, agent_name: str) -> Path:
+    """The folder holding one agent's prompt files: ``prompts/`` for Simone, else its subfolder."""
+    if agent_name == SIMONE_AGENT_NAME:
+        return prompts_folder
+    return prompts_folder / agent_name
+
+
+def read_agent_prompt_files(prompts_folder: Path, agent_name: str) -> dict[str, str]:
+    """Langfuse name -> exact file text, for every ``*.md`` prompt file of one agent.
+
+    Raises ``PromptSyncError`` when the agent has no prompt files (its folder is missing or
+    holds no ``*.md`` file).
+    """
+    agent_folder = _agent_prompt_folder(prompts_folder, agent_name)
+    prompt_texts_by_name: dict[str, str] = {}
+    # A missing folder globs to nothing, so it gets the same error as an empty one.
+    for prompt_file in sorted(agent_folder.glob("*.md")):
+        langfuse_name = f"{agent_name}/{prompt_file.stem}"
+        # Read bytes, not text: text mode would turn \r\n into \n and hide a real difference.
+        prompt_texts_by_name[langfuse_name] = prompt_file.read_bytes().decode("utf-8")
+    if not prompt_texts_by_name:
+        raise PromptSyncError(f"no prompt files for {agent_name} in {agent_folder}")
+    return prompt_texts_by_name
+
+
+def list_agent_names(prompts_folder: Path) -> list[str]:
+    """Simone first, then one agent per subfolder of ``prompts/``, in name order."""
+    agent_names = [SIMONE_AGENT_NAME]
+    for subfolder in sorted(prompts_folder.iterdir()):
+        # Hidden folders are editor or system clutter (``.obsidian``, ``.vscode``), not agents.
+        if subfolder.is_dir() and not subfolder.name.startswith("."):
+            agent_names.append(subfolder.name)
+    return agent_names
+
+
+def read_prompt_files_of_every_agent(prompts_folder: Path) -> dict[str, str]:
+    """Langfuse name -> exact file text, for every agent's prompt files (what push uploads).
+
+    Raises ``PromptSyncError`` when any agent has no prompt files.
+    """
+    prompt_texts_by_name: dict[str, str] = {}
+    for agent_name in list_agent_names(prompts_folder):
+        prompt_texts_by_name.update(read_agent_prompt_files(prompts_folder, agent_name))
+    return prompt_texts_by_name
+
+
+def list_agent_prompts_differing_from_production(
+    prompts_folder: Path, agent_name: str, client: PromptFetcher
+) -> list[str]:
+    """Names of one agent's prompts whose file text differs from (or is missing in) production.
+
+    Other agents' prompt files are not read, so they can never block this agent's run.
+    """
+    agent_prompt_texts_by_name = read_agent_prompt_files(prompts_folder, agent_name)
+    prompt_statuses = compare(agent_prompt_texts_by_name, client)
+    differing_prompt_names: list[str] = []
+    for prompt_status in prompt_statuses:
+        if not prompt_status.local_version_text_matches:
+            differing_prompt_names.append(prompt_status.name)
+    return differing_prompt_names
 
 
 def _production(client: PromptFetcher, name: str) -> TextPromptClient | None:

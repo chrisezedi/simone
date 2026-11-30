@@ -9,7 +9,7 @@ import pytest
 from langfuse import Langfuse
 from pydantic import BaseModel, Field
 
-from simone.config import PINS, Settings
+from simone.config import PINS, SCRIPTWRITER_PINS, Settings
 from simone.costs import metered
 from simone.llm.client import LLMClient, StepName
 from simone.llm.errors import LLMCallError
@@ -155,6 +155,28 @@ def test_request_carries_pins_schema_limits_and_timeout(step: StepName, max_toke
     ]
     timeout = request.extensions["timeout"]
     assert timeout["read"] == 120.0
+
+
+def test_a_scriptwriter_client_sends_the_write_script_pin_and_a_16000_token_limit() -> None:
+    harness = Harness(replies=[ok(completion())])
+    fake_http_client = httpx2.Client(transport=httpx2.MockTransport(harness.handler))
+    scriptwriter_client = LLMClient(
+        settings(),
+        SCRIPTWRITER_PINS,
+        http_client=fake_http_client,
+        sleep=harness.sleeps.append,
+        tracing_enabled=False,
+    )
+    run(scriptwriter_client, "write_script")
+    request_body = harness.body()
+    assert request_body["model"] == "openai/gpt-6.2-sol"
+    assert request_body["provider"] == {
+        "order": ["openai"],
+        "allow_fallbacks": False,
+        "require_parameters": True,
+    }
+    assert request_body["reasoning_effort"] == "medium"
+    assert request_body["max_completion_tokens"] == 16000
 
 
 @pytest.mark.parametrize(

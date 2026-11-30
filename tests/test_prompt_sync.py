@@ -13,8 +13,11 @@ from simone.prompt_sync import (
     PromptSyncError,
     PushResult,
     compare,
-    local_prompts,
+    list_agent_names,
+    list_agent_prompts_differing_from_production,
     push,
+    read_agent_prompt_files,
+    read_prompt_files_of_every_agent,
 )
 
 REPO_PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
@@ -106,38 +109,132 @@ class FakeLangfuse:
         return text_client(name, version, stored)
 
 
+def make_agent_folder(prompts_folder: Path, agent_name: str) -> Path:
+    agent_folder = prompts_folder / agent_name
+    agent_folder.mkdir()
+    return agent_folder
+
+
 def write(folder: Path, files: dict[str, str]) -> Path:
     for filename, text in files.items():
         (folder / filename).write_bytes(text.encode("utf-8"))
     return folder
 
 
-# local_prompts
+# read_agent_prompt_files: one agent's prompt files
 
 
-def test_local_prompts_maps_each_md_file_to_a_simone_name(tmp_path: Path) -> None:
+def test_simone_reads_each_md_file_directly_in_the_folder_as_a_simone_name(
+    tmp_path: Path,
+) -> None:
     folder = write(tmp_path, {"extract.md": "E\n", "cross_check.md": "X", "notes.txt": "no"})
-    assert local_prompts(folder) == {"simone/cross_check": "X", "simone/extract": "E\n"}
+    assert read_agent_prompt_files(folder, "simone") == {
+        "simone/cross_check": "X",
+        "simone/extract": "E\n",
+    }
 
 
-def test_local_prompts_keeps_the_exact_bytes(tmp_path: Path) -> None:
+def test_prompt_files_keep_their_exact_bytes(tmp_path: Path) -> None:
     folder = write(tmp_path, {"reflect.md": "line one\r\nline two\n\n"})
-    assert local_prompts(folder) == {"simone/reflect": "line one\r\nline two\n\n"}
+    assert read_agent_prompt_files(folder, "simone") == {
+        "simone/reflect": "line one\r\nline two\n\n"
+    }
 
 
-def test_an_empty_folder_is_an_error(tmp_path: Path) -> None:
+def test_an_empty_folder_has_no_prompt_files_for_simone(tmp_path: Path) -> None:
     with pytest.raises(PromptSyncError, match="no prompt files"):
-        local_prompts(tmp_path)
+        read_agent_prompt_files(tmp_path, "simone")
 
 
-def test_the_repository_holds_the_five_langfuse_prompts() -> None:
-    assert set(local_prompts(REPO_PROMPTS)) == {
+def test_simone_ignores_the_prompt_files_of_other_agents(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E"})
+    write(make_agent_folder(tmp_path, "scriptwriter"), {"write_script.md": "W"})
+    assert read_agent_prompt_files(tmp_path, "simone") == {"simone/extract": "E"}
+
+
+def test_an_agent_subfolder_gives_its_prompts_the_agent_name_as_prefix(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E"})
+    write(make_agent_folder(tmp_path, "scriptwriter"), {"write_script.md": "W", "notes.txt": "no"})
+    assert read_agent_prompt_files(tmp_path, "scriptwriter") == {"scriptwriter/write_script": "W"}
+
+
+def test_a_missing_agent_folder_has_no_prompt_files(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E"})
+    with pytest.raises(PromptSyncError, match="no prompt files for scriptwriter"):
+        read_agent_prompt_files(tmp_path, "scriptwriter")
+
+
+def test_an_empty_agent_folder_has_no_prompt_files(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E"})
+    make_agent_folder(tmp_path, "scriptwriter")
+    with pytest.raises(PromptSyncError, match="no prompt files for scriptwriter"):
+        read_agent_prompt_files(tmp_path, "scriptwriter")
+
+
+def test_the_repository_holds_simones_five_langfuse_prompts() -> None:
+    assert set(read_agent_prompt_files(REPO_PROMPTS, "simone")) == {
         "simone/plan",
         "simone/extract",
         "simone/cross_check",
         "simone/reflect",
         "simone/revise",
     }
+
+
+# list_agent_names and read_prompt_files_of_every_agent: every agent's prompt files, for push
+
+
+def test_the_agents_are_simone_then_each_subfolder_in_name_order(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E"})
+    make_agent_folder(tmp_path, "scriptwriter")
+    make_agent_folder(tmp_path, "editor")
+    assert list_agent_names(tmp_path) == ["simone", "editor", "scriptwriter"]
+
+
+def test_hidden_folders_are_not_agents(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E"})
+    make_agent_folder(tmp_path, ".obsidian")
+    assert list_agent_names(tmp_path) == ["simone"]
+
+
+def test_every_agents_prompt_files_are_read_together(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E"})
+    write(make_agent_folder(tmp_path, "scriptwriter"), {"write_script.md": "W"})
+    assert read_prompt_files_of_every_agent(tmp_path) == {
+        "simone/extract": "E",
+        "scriptwriter/write_script": "W",
+    }
+
+
+def test_an_empty_prompts_folder_has_no_prompt_files_for_any_agent(tmp_path: Path) -> None:
+    with pytest.raises(PromptSyncError, match="no prompt files"):
+        read_prompt_files_of_every_agent(tmp_path)
+
+
+# list_agent_prompts_differing_from_production: the check a run makes before it starts
+
+
+def test_only_the_named_agents_prompts_are_checked_against_production(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E", "reflect.md": "R"})
+    write(make_agent_folder(tmp_path, "scriptwriter"), {"write_script.md": "never pushed"})
+    client = FakeLangfuse(live={"simone/extract": (1, "E"), "simone/reflect": (1, "older R")})
+
+    differing_prompt_names = list_agent_prompts_differing_from_production(
+        tmp_path, "simone", client
+    )
+
+    assert differing_prompt_names == ["simone/reflect"]
+    assert [fetch[0] for fetch in client.fetches] == ["simone/extract", "simone/reflect"]
+
+
+def test_an_unpushed_scriptwriter_prompt_differs_from_production(tmp_path: Path) -> None:
+    write(tmp_path, {"extract.md": "E"})
+    write(make_agent_folder(tmp_path, "scriptwriter"), {"write_script.md": "never pushed"})
+    client = FakeLangfuse(live={"simone/extract": (1, "E")})
+
+    assert list_agent_prompts_differing_from_production(tmp_path, "scriptwriter", client) == [
+        "scriptwriter/write_script"
+    ]
 
 
 # compare

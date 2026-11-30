@@ -1,0 +1,276 @@
+"""Run the scriptwriter over the test briefs as a Langfuse experiment, to read its scripts.
+
+    uv run --env-file .env python -m scripts.run_scriptwriter [--name baseline] [--limit 1]
+
+    --name    a label for the run (default: the date and time); Langfuse adds a timestamp
+    --limit   write scripts for only the first N briefs, for a cheap trial (default: all)
+
+Where it sits in the flow: brief → model input → script → storyboard markdown → **Langfuse**.
+Each brief in ``scriptwriter/v1/dev`` gets a script, saved as its dataset item's output with the
+STORYBOARD.md text written from it (see ``scriptwriter.run_on_dataset``).
+
+Before anything runs it checks, in this order: the settings; that
+``prompts/scriptwriter/write_script.md`` matches Langfuse ``production`` (if not, run
+``uv run python -m scripts.push_prompts`` first); it fetches that prompt once; and that the
+dataset exists and isn't empty (see ``scriptwriter.startup_checks``).
+
+Prints one line per finished brief (ok or error, its topic, and the reason if it failed), then
+the Langfuse experiment link, the full run name, and how many scripts were written or failed.
+Exit codes: 0 the run finished (failed briefs are results), 1 bad arguments, 2 couldn't start.
+"""
+
+import argparse
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+
+from scripts.push_prompts import PROMPTS_FOLDER
+from scriptwriter.run_on_dataset import (
+    BriefOutcome,
+    ScriptwriterLangfuseClient,
+    ScriptwriterRunSummary,
+    run_scriptwriter_on_dataset,
+)
+from scriptwriter.startup_checks import (
+    ScriptwriterStartupError,
+    check_scriptwriter_prompt_matches_production,
+    fetch_dataset_items_to_run,
+    fetch_write_script_prompt,
+)
+from scriptwriter.write_script import ScriptwriterLLMClient
+from simone.config import SCRIPTWRITER_PINS, ConfigError, load_settings_from_env
+from simone.llm.client import LLMClient
+from simone.pipeline.prompt_store import PromptFetcher
+
+
+@dataclass(frozen=True)
+class ScriptwriterConnections:
+    """Every service the run talks to. Tests build this from fakes.
+
+    In a real run, ``langfuse_client`` and ``prompt_fetcher`` are both ``llm_client.langfuse``:
+    the one Langfuse client, used both to run the experiment and to fetch prompts. Using the
+    LLM client's own Langfuse client makes each model call nest under its dataset item's trace.
+    """
+
+    llm_client: ScriptwriterLLMClient
+    langfuse_client: ScriptwriterLangfuseClient
+    prompt_fetcher: PromptFetcher
+    # The Langfuse client sends traces in the background; this sends any still waiting.
+    send_pending_traces_to_langfuse: Callable[[], None]
+
+
+class ArgumentsStopTheRunError(Exception):
+    """Raised while reading the arguments: stop with this exit code (0 after --help, 1 for
+    bad arguments) before anything is connected to."""
+
+    def __init__(self, exit_code: int) -> None:
+        super().__init__(f"stop with exit code {exit_code}")
+        self.exit_code = exit_code
+
+
+@dataclass(frozen=True)
+class CommandLineArguments:
+    """The arguments as typed, before they are checked; ``None`` when one is left out."""
+
+    run_name: str | None  # --name
+    max_briefs_to_write: int | None  # --limit
+
+
+@dataclass(frozen=True)
+class RunOptions:
+    """The checked options for one run.
+
+    ``run_name`` is the name we give Langfuse (``--name`` or the date and time); Langfuse adds
+    a timestamp to it. ``max_briefs_to_write`` is ``--limit``; ``None`` runs every brief.
+    """
+
+    run_name: str
+    max_briefs_to_write: int | None
+
+
+def default_run_name(now: datetime) -> str:
+    """The date and time, in the same form as Simone's ``run_experiment`` runs.
+
+    Not imported from there: that would load Simone's whole pipeline and database code.
+    """
+    return now.strftime("%Y-%m-%d %H:%M")
+
+
+def connect_to_services() -> ScriptwriterConnections:
+    """Read the settings and build the clients. Makes no network call."""
+    settings = load_settings_from_env()
+    # Tracing stays on, unlike calibrate_judge, so each model call shows under its dataset item.
+    llm_client = LLMClient(settings, SCRIPTWRITER_PINS, tracing_enabled=True)
+    return ScriptwriterConnections(
+        llm_client=llm_client,
+        langfuse_client=llm_client.langfuse,
+        prompt_fetcher=llm_client.langfuse,
+        send_pending_traces_to_langfuse=llm_client.flush,
+    )
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    connect: Callable[[], ScriptwriterConnections] = connect_to_services,
+    now: Callable[[], datetime] = datetime.now,
+) -> int:
+    """Run the command and return its exit code.
+
+    0: the run finished (a brief that failed is a result, not a failure), or --help was shown.
+    1: bad arguments; nothing was connected to.
+    2: couldn't start: missing settings, a failed startup check, or any unexpected error before
+       the first script is written. No model call has been made.
+    """
+    try:
+        run_options = read_run_options(argv, now)
+    except ArgumentsStopTheRunError as stop:
+        return stop.exit_code
+    try:
+        connections = connect()
+    except ConfigError as config_error:
+        print(f"Couldn't start: {config_error}")
+        return 2
+    except Exception as error:
+        print(f"Couldn't start: {describe_unexpected_startup_error(error)}")
+        return 2
+    try:
+        run_summary = check_then_run(connections, run_options)
+    except ScriptwriterStartupError as startup_error:
+        print(f"Couldn't start: {startup_error}")
+        return 2
+    finally:
+        connections.send_pending_traces_to_langfuse()  # after the run, so its traces are sent
+    print_run_summary(run_summary)
+    return 0
+
+
+def describe_unexpected_startup_error(error: Exception) -> str:
+    """Name an error no startup check expected, by its type only.
+
+    Its message could hold a key or a response body, so it isn't printed; the other startup
+    messages name an unexpected error the same way.
+    """
+    return f"unexpected error ({type(error).__name__})"
+
+
+# --- the arguments --------------------------------------------------------------------------------
+
+
+def read_run_options(argv: Sequence[str] | None, now: Callable[[], datetime]) -> RunOptions:
+    """The run's name and how many briefs to write.
+
+    Raises ``ArgumentsStopTheRunError`` after --help or for bad arguments.
+    """
+    command_line_arguments = parse_command_line(argv)
+    check_run_options(command_line_arguments)
+    max_briefs_to_write = command_line_arguments.max_briefs_to_write
+    if command_line_arguments.run_name is None:
+        return RunOptions(run_name=default_run_name(now()), max_briefs_to_write=max_briefs_to_write)
+    return RunOptions(
+        run_name=command_line_arguments.run_name.strip(), max_briefs_to_write=max_briefs_to_write
+    )
+
+
+def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
+    """Read --name and --limit as typed. Raises ``ArgumentsStopTheRunError`` after --help or
+    for an argument argparse can't read."""
+    parser = argparse.ArgumentParser(description="Run the scriptwriter on the test briefs.")
+    parser.add_argument("--name", help="label for the run (default: the date and time)")
+    parser.add_argument("--limit", type=int, help="only the first N briefs (default: all)")
+    try:
+        parsed_arguments = parser.parse_args(argv)
+    except SystemExit as argparse_stop:
+        # argparse ends the program itself (0 after printing --help, 2 for a bad argument).
+        # Catching it lets main return its own exit code instead, and lets tests call main.
+        if argparse_stop.code == 0:
+            raise ArgumentsStopTheRunError(0) from None
+        raise ArgumentsStopTheRunError(1) from None
+    run_name: str | None = parsed_arguments.name
+    max_briefs_to_write: int | None = parsed_arguments.limit
+    return CommandLineArguments(run_name=run_name, max_briefs_to_write=max_briefs_to_write)
+
+
+def check_run_options(command_line_arguments: CommandLineArguments) -> None:
+    """Refuse a blank --name or a --limit under 1, saying why."""
+    run_name = command_line_arguments.run_name
+    max_briefs_to_write = command_line_arguments.max_briefs_to_write
+    if run_name is not None and not run_name.strip():
+        print("--name must not be blank")
+        raise ArgumentsStopTheRunError(1)
+    if max_briefs_to_write is not None and max_briefs_to_write < 1:
+        print("--limit must be 1 or more")
+        raise ArgumentsStopTheRunError(1)
+
+
+# --- the run --------------------------------------------------------------------------------------
+
+
+def check_then_run(
+    connections: ScriptwriterConnections, run_options: RunOptions
+) -> ScriptwriterRunSummary:
+    """Make the startup checks, then write every brief's script as one Langfuse experiment.
+
+    Raises ``ScriptwriterStartupError`` when a check fails or anything unexpected goes wrong
+    during the checks. An error during the run itself is not turned into one: by then the run
+    has started.
+    """
+    try:
+        # The checks cost nothing and are the likeliest to fail, so they all come before any
+        # paid model call, and the prompt comes before the dataset, so a stale prompt never
+        # starts a paid run.
+        check_scriptwriter_prompt_matches_production(PROMPTS_FOLDER, connections.prompt_fetcher)
+        prompt = fetch_write_script_prompt(connections.prompt_fetcher)
+        dataset_items_to_run = fetch_dataset_items_to_run(
+            connections.langfuse_client, run_options.max_briefs_to_write
+        )
+    except ScriptwriterStartupError:
+        raise
+    except Exception as error:
+        raise ScriptwriterStartupError(describe_unexpected_startup_error(error)) from None
+    print(
+        f"Writing {len(dataset_items_to_run)} scripts as '{run_options.run_name}' "
+        f"with {prompt.name} v{prompt.version}",
+        flush=True,
+    )
+    return run_scriptwriter_on_dataset(
+        run_name=run_options.run_name,
+        dataset_items_to_run=dataset_items_to_run,
+        langfuse_client=connections.langfuse_client,
+        llm_client=connections.llm_client,
+        prompt=prompt,
+        on_brief_finished=print_brief_outcome,
+    )
+
+
+# --- what is printed ------------------------------------------------------------------------------
+
+
+def print_brief_outcome(brief_outcome: BriefOutcome) -> None:
+    """Print one finished brief: ``ok`` or ``error``, its topic, and the reason if it failed."""
+    if brief_outcome.error_detail is None:
+        print(f"{brief_outcome.status:<5}  {brief_outcome.topic}", flush=True)
+        return
+    print(
+        f"{brief_outcome.status:<5}  {brief_outcome.topic}  ({brief_outcome.error_detail})",
+        flush=True,
+    )
+
+
+def print_run_summary(run_summary: ScriptwriterRunSummary) -> None:
+    """Print the experiment link, the full run name and the counts.
+
+    When Langfuse skipped some briefs before our task ran, also say how many were reported.
+    """
+    experiment_link = run_summary.experiment_url or "link unavailable"
+    print(f"Langfuse experiment: {experiment_link}")
+    print(f"Run name: {run_summary.run_name}")
+    print(f"{run_summary.ok_count} ok, {run_summary.failed_count} failed")
+    if not run_summary.were_all_briefs_reported:
+        reported_count = len(run_summary.brief_outcomes)
+        print(f"{reported_count} of {run_summary.briefs_started_count} briefs reported")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

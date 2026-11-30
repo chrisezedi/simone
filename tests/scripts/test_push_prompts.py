@@ -8,7 +8,7 @@ import pytest
 from scripts.push_prompts import PROMPTS_FOLDER, git_commit_message, main
 from simone.config import ConfigError
 from simone.prompt_sync import PromptSyncClient
-from tests.test_prompt_sync import FakeLangfuse, write
+from tests.test_prompt_sync import FakeLangfuse, make_agent_folder, write
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -42,6 +42,26 @@ def test_pushes_changed_prompts_and_prints_one_line_each(
         "simone/reflect: unchanged v1",
     ]
     assert [(c.name, c.commit_message) for c in client.created] == [("simone/extract", "abc1234")]
+
+
+def test_pushes_the_prompts_of_every_agent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    prompts_folder = write(tmp_path, {"extract.md": "extract text"})
+    write(make_agent_folder(prompts_folder, "scriptwriter"), {"write_script.md": "script text"})
+    client = FakeLangfuse(live={"simone/extract": (4, "extract text")})
+
+    def factory() -> PromptSyncClient:
+        return client
+
+    exit_code = main([], folder=prompts_folder, client_factory=factory, message=lambda: "m")
+
+    assert exit_code == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "scriptwriter/write_script: pushed v1",
+        "simone/extract: unchanged v4",
+    ]
+    assert [created.name for created in client.created] == ["scriptwriter/write_script"]
 
 
 @pytest.mark.parametrize(
