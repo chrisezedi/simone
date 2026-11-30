@@ -49,3 +49,6 @@ docs/design/*.browser-check.json
 
 # Raw live API captures (scraped page text, account details); findings are in the feature briefs
 docs/research/live/
+
+# Playwright MCP browser checks (screenshots, page snapshots, console logs)
+.playwright-mcp/
