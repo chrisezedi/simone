@@ -3,29 +3,9 @@ import { memo } from "react"
 import type { BriefSummaryOut } from "@/api/generated"
 import { cn } from "@/lib/utils"
 
-import { badgeText, displayFor, type Tone } from "./cardDisplay"
-import { StateIcon } from "./StateIcon"
+import { badgeText, displayFor } from "./cardDisplay"
+import { StateBadge, TONE_CLASSES } from "./StateBadge"
 import { startedAgo } from "./time"
-
-const TONE_CLASSES: Record<Tone, { card: string; badge: string }> = {
-  orange: {
-    card: "border-l-orange-500",
-    badge:
-      "bg-orange-100 text-orange-900 dark:bg-orange-950 dark:text-orange-200",
-  },
-  red: {
-    card: "border-l-red-600",
-    badge: "bg-red-100 text-red-900 dark:bg-red-950 dark:text-red-200",
-  },
-  grey: {
-    card: "border-l-zinc-400",
-    badge: "bg-zinc-100 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200",
-  },
-  green: {
-    card: "border-l-green-600",
-    badge: "bg-green-100 text-green-900 dark:bg-green-950 dark:text-green-200",
-  },
-}
 
 type BoardCardProps = {
   item: BriefSummaryOut
@@ -56,15 +36,7 @@ export const BoardCard = memo(function BoardCard({
   const body = (
     <>
       <h3 className="leading-snug font-medium break-words">{item.topic}</h3>
-      <span
-        className={cn(
-          "inline-flex w-fit items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium",
-          tone.badge
-        )}
-      >
-        <StateIcon name={display.icon} />
-        {badge}
-      </span>
+      <StateBadge card={card} />
       {card.reason !== null && (
         <p className="text-sm text-muted-foreground">{card.reason}</p>
       )}

@@ -32,3 +32,42 @@ export function clockTime(at: number | Date): string {
   const date = new Date(at)
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
+
+const MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+]
+
+/** "29 Nov, 14:32", in the viewer's own time zone. */
+export function dayAndTime(at: string): string {
+  const date = new Date(at)
+  return `${date.getDate()} ${MONTHS[date.getMonth()] ?? ""}, ${clockTime(date)}`
+}
+
+/** "4 min", "under a minute" or "1 h 5 min": how long a run took. */
+export function duration(fromIso: string, toIso: string): string {
+  const minutes = Math.max(
+    0,
+    Math.round((Date.parse(toIso) - Date.parse(fromIso)) / 60_000)
+  )
+  if (minutes < 1) return "under a minute"
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  const rest = minutes % 60
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
+}
+
+/** "Finished 29 Nov, 14:36 (took 4 min)", from `finished_at` (never `updated_at`). */
+export function finishedLine(createdAt: string, finishedAt: string): string {
+  return `Finished ${dayAndTime(finishedAt)} (took ${duration(createdAt, finishedAt)})`
+}
