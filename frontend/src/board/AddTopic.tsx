@@ -102,10 +102,10 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
         onOpenChange(next)
       }}
     >
-      <DialogContent className="gap-5 p-5 motion-reduce:animate-none! sm:max-w-md">
-        <form onSubmit={send} className="grid gap-5">
-          <DialogHeader className="gap-1.5">
-            <DialogTitle className="text-[1.0625rem] leading-tight font-semibold tracking-[-0.005em] text-ink">
+      <DialogContent className="motion-reduce:animate-none!">
+        <form onSubmit={send} className="grid gap-4">
+          <DialogHeader>
+            <DialogTitle className="font-semibold text-ink">
               Add a topic
             </DialogTitle>
             <DialogDescription>
@@ -127,7 +127,7 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
               autoComplete="off"
               aria-invalid={failure !== null}
               aria-describedby={failure !== null ? failureId : undefined}
-              className="h-10 rounded-lg bg-surface px-3 text-sm placeholder:text-ink-soft/70"
+              className="bg-surface placeholder:text-ink-soft"
             />
             {failure !== null && (
               <p
@@ -145,8 +145,8 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
             )}
             <p className="text-xs text-ink-soft">{running} running now</p>
           </div>
-          <DialogFooter className="-mx-5 -mb-5 bg-paper px-5 py-3.5">
-            <Button type="submit" disabled={!canSend} className="h-9 px-4">
+          <DialogFooter className="bg-paper">
+            <Button type="submit" disabled={!canSend}>
               {sending ? (
                 <>
                   <LoaderCircle

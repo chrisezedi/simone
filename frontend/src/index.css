@@ -6,7 +6,7 @@
 
 /*
  * The research desk: cool paper, white cards, ink text, and one deep colour per state.
- * Newsreader is for topic titles only; everything else is Instrument Sans. Both come from
+ * Newsreader is for topic titles and the Simone wordmark; everything else is Instrument Sans. Both come from
  * Google Fonts (index.html), with system fallbacks for when the board runs offline.
  */
 @theme inline {

@@ -199,9 +199,7 @@ function FirstLoadOffline() {
       role="alert"
       className="flex flex-col items-center gap-1.5 rounded-2xl border border-hairline bg-surface px-6 py-12 text-center"
     >
-      <p className="font-serif text-lg font-medium text-ink">
-        Couldn't reach Simone
-      </p>
+      <p className="font-medium text-ink">Couldn't reach Simone</p>
       <p className="text-sm text-ink-soft">
         Is the API running? The board keeps retrying on its own.
       </p>
