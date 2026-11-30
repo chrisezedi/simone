@@ -1,6 +1,7 @@
 import { delay, http, HttpResponse, type JsonBodyType } from "msw"
 
 import type {
+  BriefOut,
   BriefSummaryOut,
   CardOut,
   CreateBriefResponse,
@@ -10,9 +11,11 @@ import type {
 import {
   API_ERRORS,
   REASONS,
+  briefDetail,
   briefItem,
   couldntFinishCard,
   failedChecksCard,
+  octopusBrief,
   readyCard,
   runningCard,
   TOTAL_STEPS,
@@ -57,7 +60,8 @@ type RawItem = Omit<BriefSummaryOut, "card"> & {
   }
 }
 
-function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
+/** The flow's item, or `null` once it has ended in a state the board doesn't know. */
+function typedFlowItem(flow: Flow, now: number): BriefSummaryOut | null {
   const elapsed = now - flow.startedAt
   const createdAt = new Date(flow.startedAt)
   const base = { id: flow.id, topic: flow.topic, createdAt }
@@ -71,7 +75,22 @@ function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
   )
   if (flow.ending.kind === "card")
     return briefItem({ ...base, card: flow.ending.card, finishedAt })
-  const typed = briefItem({ ...base, card: readyCard(0), finishedAt })
+  return null
+}
+
+function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
+  const item = typedFlowItem(flow, now)
+  if (item !== null) return item
+  const finishedAt = new Date(
+    flow.startedAt + WAIT_MS + flow.lastStep * STEP_MS
+  )
+  const typed = briefItem({
+    id: flow.id,
+    topic: flow.topic,
+    createdAt: new Date(flow.startedAt),
+    card: readyCard(0),
+    finishedAt,
+  })
   return {
     ...typed,
     card: {
@@ -84,10 +103,86 @@ function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
   }
 }
 
+/**
+ * The brief behind a ready card. The seeded octopus brief is written out in full; every other
+ * ready topic gets a short sample that says it is one, with the same parts (an unsure fact and a
+ * removed one), so mock mode never passes off made-up research as real.
+ */
+function mockBrief(item: BriefSummaryOut): BriefOut {
+  if (item.topic.toLowerCase().includes("octopus")) {
+    const { brief, removedFacts } = octopusBrief(item.topic)
+    return briefDetail(item, brief, removedFacts)
+  }
+  return briefDetail(
+    item,
+    {
+      topic: item.topic,
+      topic_type: "evergreen",
+      researched_at: item.finished_at ?? item.created_at,
+      summary: {
+        text: `A sample brief for “${item.topic}”: in mock mode every new topic gets this one.`,
+        claim_ids: ["c1"],
+      },
+      angle: null,
+      key_points: [],
+      claims: [
+        {
+          id: "c1",
+          text: "This fact passed every check.",
+          quotes: [{ source_id: "s1", text: "A quote from the source page." }],
+          source_ids: ["s1"],
+          support: "corroborated",
+          disputed: false,
+          hook_potential: false,
+          checked: "pass",
+          unsure_reason: null,
+        },
+        {
+          id: "c2",
+          text: "This fact is marked unsure.",
+          quotes: [
+            { source_id: "s1", text: "A quote that only half supports it." },
+          ],
+          source_ids: ["s1"],
+          support: "single_source",
+          disputed: false,
+          hook_potential: false,
+          checked: "unsure",
+          unsure_reason:
+            "The judges couldn't agree that the quote supports it.",
+        },
+      ],
+      caveats: [],
+      sources: [
+        {
+          id: "s1",
+          title: "Example source",
+          url: "https://www.example.org/",
+          publisher: "Example",
+          author: null,
+          published_date: null,
+        },
+      ],
+    },
+    [
+      {
+        id: "c3",
+        fact: "This fact was removed by the gate.",
+        quotes: [],
+        removed_by: "Quote check",
+        reason: "Its quote wasn't on the source page.",
+        sources: ["https://www.example.org/"],
+      },
+    ]
+  )
+}
+
 export type MockApi = {
   /** `GET /briefs`; `status` is the `?status=` filter, as the API applies it. */
   listBody: (now: number, status: string | null) => JsonBodyType
   addTopic: (topic: string, now: number) => string
+  /** `GET /briefs/{id}`: the brief of a ready card, or `undefined` (the API's 404) otherwise. */
+  briefBody: (id: string, now: number) => BriefOut | undefined
 }
 
 export function createMockApi(loadedAt: number): MockApi {
@@ -169,6 +264,12 @@ export function createMockApi(loadedAt: number): MockApi {
     },
     addTopic: (topic, now) =>
       startFlow(topic, now, TOTAL_STEPS, { kind: "card", card: readyCard(10) }),
+    briefBody: (id, now) => {
+      const item = [...flows.map((flow) => typedFlowItem(flow, now)), ...seeded]
+        .filter((candidate) => candidate !== null)
+        .find((candidate) => candidate.id === id)
+      return item?.card.state === "ready" ? mockBrief(item) : undefined
+    },
   }
 }
 
@@ -228,6 +329,16 @@ export function mockHandlers({
             api.listBody(now(), new URL(request.url).searchParams.get("status"))
           )
     ),
+    http.get("*/briefs/:id", ({ params }) => {
+      if (isDown()) return HttpResponse.error()
+      const brief = api.briefBody(
+        typeof params.id === "string" ? params.id : "",
+        now()
+      )
+      return brief === undefined
+        ? HttpResponse.json({ error: "not found" }, { status: 404 })
+        : HttpResponse.json(brief)
+    }),
     http.post("*/briefs", async ({ request }) => {
       if (postDelayMs > 0) await delay(postDelayMs)
       if (isDown()) return HttpResponse.error()

@@ -3,13 +3,15 @@ import userEvent from "@testing-library/user-event"
 import { http, HttpResponse } from "msw"
 import { describe, expect, it } from "vitest"
 
-import { listHandler, rawListHandler } from "@/mocks/handlers"
+import { briefHandler, listHandler, rawListHandler } from "@/mocks/handlers"
 import {
   REASONS,
+  briefDetail,
   briefItem,
   briefList,
   couldntFinishCard,
   failedChecksCard,
+  octopusBrief,
   readyCard,
   runningCard,
 } from "@/mocks/fixtures"
@@ -146,12 +148,11 @@ describe("reduced motion", () => {
   })
 
   it("turns off the box and panel animations for viewers who asked for reduced motion", async () => {
+    const tides = briefItem({ id: "b_1", topic: "Tides", card: readyCard(2) })
     server.use(
-      listHandler(
-        briefList([
-          briefItem({ id: "b_1", topic: "Tides", card: readyCard(2) }),
-        ])
-      )
+      listHandler(briefList([tides])),
+      briefHandler(() => briefDetail(tides, octopusBrief("Tides").brief))
+        .handler
     )
     renderWithQuery(<BoardPage />)
     const user = userEvent.setup()

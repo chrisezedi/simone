@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 
 import type { BriefSummaryOut } from "@/api/generated"
+import { cn } from "@/lib/utils"
 import {
   Sheet,
   SheetContent,
@@ -10,6 +11,7 @@ import {
 } from "@/components/ui/sheet"
 
 import { useBoardSnapshot } from "./boardQuery"
+import { BriefDetail } from "./BriefDetail"
 import { displayFor } from "./cardDisplay"
 import { StateBadge } from "./StateBadge"
 import { dayAndTime, finishedLine, startedAgo, useNow } from "./time"
@@ -23,16 +25,32 @@ type SummaryPanelProps = {
 
 /**
  * The side panel for one card (spec, "Summary panel"). It reads the card from the same cached
- * list as the board, so every refresh updates it; if the card leaves the list, it says so.
+ * list as the board, so every refresh updates it; if the card leaves the list, it says so. A
+ * ready card's panel is wider and shows the brief itself below the summary.
  */
 export function SummaryPanel({ id, open, onOpenChange }: SummaryPanelProps) {
   const board = useBoardSnapshot()
   const item = board.data?.items.find((candidate) => candidate.id === id)
+  const ready = item?.card.state === "ready"
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="shadow-[-8px_0_32px_rgb(27_36_48/0.08)] data-[side=right]:w-full motion-reduce:transition-none data-[side=right]:sm:w-3/4 data-[side=right]:sm:max-w-md">
-        {item === undefined ? <NotOnBoard /> : <Summary item={item} />}
+      <SheetContent
+        className={cn(
+          "overflow-y-auto shadow-[-8px_0_32px_rgb(27_36_48/0.08)] data-[side=right]:w-full motion-reduce:transition-none data-[side=right]:sm:w-3/4",
+          ready
+            ? "data-[side=right]:sm:max-w-2xl"
+            : "data-[side=right]:sm:max-w-md"
+        )}
+      >
+        {item === undefined ? (
+          <NotOnBoard />
+        ) : (
+          <>
+            <Summary item={item} />
+            {ready && <BriefDetail id={item.id} />}
+          </>
+        )}
       </SheetContent>
     </Sheet>
   )

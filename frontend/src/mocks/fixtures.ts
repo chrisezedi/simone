@@ -1,4 +1,11 @@
-import type { BriefListOut, BriefSummaryOut, CardOut } from "@/api/generated"
+import type {
+  BriefDocOut,
+  BriefListOut,
+  BriefOut,
+  BriefSummaryOut,
+  CardOut,
+  RemovedFactOut,
+} from "@/api/generated"
 
 /**
  * The plain-words reasons the backend writes on a card, copied from `src/simone/api/card.py`
@@ -144,4 +151,144 @@ export function briefList(
   nextCursor: string | null = null
 ): BriefListOut {
   return { items, next_cursor: nextCursor }
+}
+
+/**
+ * `GET /briefs/{id}` for a list item: the item plus its brief document and removed facts. The
+ * verdict rows are left empty; the board doesn't show them.
+ */
+export function briefDetail(
+  item: BriefSummaryOut,
+  brief: BriefDocOut | null,
+  removedFacts: RemovedFactOut[] = []
+): BriefOut {
+  return { ...item, brief, verdicts: [], removed_facts: removedFacts }
+}
+
+/**
+ * A ready brief as the gate leaves it: a summary and angle, key points, facts with their quotes
+ * and sources (one marked unsure), a caveat, and one fact the gate removed.
+ */
+export function octopusBrief(topic: string): {
+  brief: BriefDocOut
+  removedFacts: RemovedFactOut[]
+} {
+  return {
+    brief: {
+      topic,
+      topic_type: "evergreen",
+      researched_at: "2026-11-27T11:04:00Z",
+      summary: {
+        text: "Octopuses have two hearts that pump blood through the gills and a third that pumps it round the body. Their copper-based blood carries oxygen less well than ours, so the extra pumping helps.",
+        claim_ids: ["c1", "c2"],
+      },
+      angle: {
+        text: "The systemic heart stops while an octopus swims, which is why they would rather crawl.",
+        claim_ids: ["c3"],
+      },
+      key_points: [
+        {
+          id: "k1",
+          text: "Two branchial hearts serve the gills; one systemic heart serves the body.",
+          claim_ids: ["c1"],
+        },
+        {
+          id: "k2",
+          text: "Haemocyanin, a copper protein, turns their blood blue.",
+          claim_ids: ["c2"],
+        },
+      ],
+      claims: [
+        {
+          id: "c1",
+          text: "An octopus has three hearts: two pump blood through the gills and one pumps it to the rest of the body.",
+          quotes: [
+            {
+              source_id: "s1",
+              text: "Two of the hearts work exclusively to move blood beyond the animal's gills, while the third keeps circulation flowing for the organs.",
+            },
+          ],
+          source_ids: ["s1", "s2"],
+          support: "corroborated",
+          disputed: false,
+          hook_potential: true,
+          checked: "pass",
+          unsure_reason: null,
+        },
+        {
+          id: "c2",
+          text: "Octopus blood is blue because it carries oxygen with haemocyanin, which contains copper.",
+          quotes: [
+            {
+              source_id: "s2",
+              text: "Their blood is copper-based haemocyanin, which is more efficient than haemoglobin at transporting oxygen in cold temperatures with low oxygen.",
+            },
+          ],
+          source_ids: ["s2"],
+          support: "single_source",
+          disputed: false,
+          hook_potential: false,
+          checked: "pass",
+          unsure_reason: null,
+        },
+        {
+          id: "c3",
+          text: "The heart that serves the body stops beating while an octopus swims.",
+          quotes: [
+            {
+              source_id: "s1",
+              text: "The organ heart actually stops beating when the octopus swims.",
+            },
+          ],
+          source_ids: ["s1"],
+          support: "single_source",
+          disputed: false,
+          hook_potential: true,
+          checked: "unsure",
+          unsure_reason:
+            "The quote says the heart stops, but the source doesn't say for how long or whether this holds for every species.",
+        },
+      ],
+      caveats: [
+        {
+          text: "Most studies cover the common octopus; other species may differ.",
+          claim_ids: ["c3"],
+        },
+      ],
+      sources: [
+        {
+          id: "s1",
+          title: "Why do octopuses have three hearts?",
+          url: "https://ocean.si.edu/ocean-life/invertebrates/octopuses-three-hearts",
+          publisher: "Smithsonian Ocean",
+          author: null,
+          published_date: null,
+        },
+        {
+          id: "s2",
+          title: "Octopus blood and the cold",
+          url: "https://www.example.org/octopus-blood",
+          publisher: "Example Marine Lab",
+          author: null,
+          published_date: "2024-03-02",
+        },
+      ],
+    },
+    removedFacts: [
+      {
+        id: "c4",
+        fact: "An octopus can live for a day out of water.",
+        quotes: [
+          {
+            source_id: "s3",
+            text: "Octopuses can survive for a short time out of water.",
+          },
+        ],
+        removed_by: "Accuracy check",
+        reason:
+          "The source says a short time, not a day; the fact overstates it.",
+        sources: ["https://www.example.org/octopus-out-of-water"],
+      },
+    ],
+  }
 }

@@ -4,12 +4,14 @@ import { focusManager } from "@tanstack/react-query"
 import { afterEach, describe, expect, it } from "vitest"
 
 import type { BriefListOut } from "@/api/generated"
-import { listHandler } from "@/mocks/handlers"
+import { briefHandler, listHandler } from "@/mocks/handlers"
 import {
   REASONS,
+  briefDetail,
   briefItem,
   briefList,
   failedChecksCard,
+  octopusBrief,
   readyCard,
   runningCard,
 } from "@/mocks/fixtures"
@@ -40,8 +42,18 @@ async function openPanel(topic: string) {
   return { user, panel: await screen.findByRole("dialog") }
 }
 
+/** Serves the list, and a brief for each of its items (a ready card's panel asks for one). */
 function serve(list: BriefListOut | (() => BriefListOut)) {
-  server.use(listHandler(list))
+  const current = () => (typeof list === "function" ? list() : list)
+  server.use(
+    listHandler(list),
+    briefHandler((id) => {
+      const item = current().items.find((candidate) => candidate.id === id)
+      return item === undefined
+        ? undefined
+        : briefDetail(item, octopusBrief(item.topic).brief)
+    }).handler
+  )
 }
 
 describe("the summary panel", () => {

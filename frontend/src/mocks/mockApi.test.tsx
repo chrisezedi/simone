@@ -81,6 +81,31 @@ describe("mock mode's fake API", () => {
     expect(await running()).toEqual({ items: [], next_cursor: null })
   })
 
+  it("serves the brief of a ready card, with an unsure fact and a removed one, and 404 for any other card", async () => {
+    server.use(
+      ...mockHandlers({ mode: null, loadedAt: LOADED_AT, now: () => LOADED_AT })
+    )
+    const get = (id: string) => fetch(`${TEST_API_URL}/briefs/${id}`)
+
+    const ready = await get("b_mock_0003") // Why octopuses have three hearts
+    expect(ready.status).toBe(200)
+    expect(await ready.json()).toMatchObject({
+      topic: "Why octopuses have three hearts",
+      brief: {
+        claims: expect.arrayContaining([
+          expect.objectContaining({ checked: "unsure" }),
+        ]),
+      },
+      removed_facts: [
+        expect.objectContaining({ removed_by: "Accuracy check" }),
+      ],
+    })
+
+    const running = await get("b_mock_0100") // How bees choose a new home, still running
+    expect(running.status).toBe(404)
+    expect(await running.json()).toEqual({ error: "not found" })
+  })
+
   it("is unreachable in down mode", async () => {
     server.use(
       ...mockHandlers({

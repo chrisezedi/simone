@@ -1,0 +1,282 @@
+import { useQuery } from "@tanstack/react-query"
+import { useId, type ReactNode } from "react"
+
+import type {
+  BriefDocOut,
+  ClaimOut,
+  RemovedFactOut,
+  Source,
+} from "@/api/generated"
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+
+import { briefQueryOptions } from "./briefQuery"
+
+/**
+ * Whether a URL from the API may become a link: only http(s). Anything else (`javascript:`,
+ * `data:`, a bare word) is shown as text.
+ */
+export function isWebUrl(url: string): boolean {
+  try {
+    const { protocol } = new URL(url)
+    return protocol === "http:" || protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A ready brief, read from `GET /briefs/{id}` once. Every string from the API is rendered as
+ * text by React; none of it is markup.
+ */
+export function BriefDetail({ id }: { id: string }) {
+  const brief = useQuery(briefQueryOptions(id))
+
+  if (brief.data !== undefined) {
+    return brief.data.brief === null ? (
+      <p className="px-4 pb-6 text-sm text-ink-soft">
+        This brief has no content to show
+      </p>
+    ) : (
+      <BriefBody
+        doc={brief.data.brief}
+        removedFacts={brief.data.removed_facts}
+      />
+    )
+  }
+  if (brief.isError && !brief.isFetching) {
+    return (
+      <div
+        role="alert"
+        className="mx-4 mb-6 flex flex-col items-start gap-3 rounded-lg border border-hairline bg-surface px-4 py-3.5"
+      >
+        <p className="text-sm text-ink">Couldn't load the brief</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void brief.refetch()}
+        >
+          Retry
+        </Button>
+      </div>
+    )
+  }
+  return <BriefSkeleton />
+}
+
+function BriefSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Loading the brief"
+      className="flex flex-col gap-3 px-4 pb-6"
+    >
+      <Skeleton className="h-4 w-24 bg-hairline motion-reduce:animate-none" />
+      <Skeleton className="h-16 w-full bg-surface motion-reduce:animate-none" />
+      <Skeleton className="h-4 w-20 bg-hairline motion-reduce:animate-none" />
+      <Skeleton className="h-24 w-full bg-surface motion-reduce:animate-none" />
+      <Skeleton className="h-24 w-full bg-surface motion-reduce:animate-none" />
+    </div>
+  )
+}
+
+function BriefBody({
+  doc,
+  removedFacts,
+}: {
+  doc: BriefDocOut
+  removedFacts: RemovedFactOut[]
+}) {
+  const sources = new Map(doc.sources.map((source) => [source.id, source]))
+
+  return (
+    <div className="flex flex-col gap-7 border-t border-hairline px-4 pt-5 pb-8">
+      {doc.summary !== null && (
+        <Section title="Summary">
+          <p className="text-[0.9375rem] leading-relaxed text-ink">
+            {doc.summary.text}
+          </p>
+        </Section>
+      )}
+      {doc.angle !== null && (
+        <Section title="Angle">
+          <p className="text-[0.9375rem] leading-relaxed text-ink">
+            {doc.angle.text}
+          </p>
+        </Section>
+      )}
+      {doc.key_points.length > 0 && (
+        <Section title="Key points">
+          {(labelId) => (
+            <ul
+              aria-labelledby={labelId}
+              className="flex list-disc flex-col gap-1.5 pl-5 text-sm text-ink marker:text-ink-soft"
+            >
+              {doc.key_points.map((point) => (
+                <li key={point.id}>{point.text}</li>
+              ))}
+            </ul>
+          )}
+        </Section>
+      )}
+      {doc.claims.length > 0 && (
+        <Section title="Facts">
+          {(labelId) => (
+            <ol aria-labelledby={labelId} className="flex flex-col gap-3">
+              {doc.claims.map((claim) => (
+                <Fact key={claim.id} claim={claim} sources={sources} />
+              ))}
+            </ol>
+          )}
+        </Section>
+      )}
+      {doc.caveats.length > 0 && (
+        <Section title="Caveats">
+          {(labelId) => (
+            <ul
+              aria-labelledby={labelId}
+              className="flex list-disc flex-col gap-1.5 pl-5 text-sm text-ink marker:text-ink-soft"
+            >
+              {doc.caveats.map((caveat, index) => (
+                <li key={index}>{caveat.text}</li>
+              ))}
+            </ul>
+          )}
+        </Section>
+      )}
+      {removedFacts.length > 0 && (
+        <Section title="Removed facts">
+          {(labelId) => (
+            <ul aria-labelledby={labelId} className="flex flex-col gap-3">
+              {removedFacts.map((removed) => (
+                <RemovedFact key={removed.id} removed={removed} />
+              ))}
+            </ul>
+          )}
+        </Section>
+      )}
+    </div>
+  )
+}
+
+function Section({
+  title,
+  children,
+}: {
+  title: string
+  /** The content, or a function given the heading's id (for a list labelled by it). */
+  children: ReactNode | ((labelId: string) => ReactNode)
+}) {
+  const labelId = useId()
+  return (
+    <section className="flex flex-col gap-2.5">
+      <h3
+        id={labelId}
+        className="font-serif text-base leading-snug font-medium text-ink"
+      >
+        {title}
+      </h3>
+      {typeof children === "function" ? children(labelId) : children}
+    </section>
+  )
+}
+
+function Fact({
+  claim,
+  sources,
+}: {
+  claim: ClaimOut
+  sources: Map<string, Source>
+}) {
+  const ids = [
+    ...new Set([
+      ...claim.quotes.map((quote) => quote.source_id),
+      ...claim.source_ids,
+    ]),
+  ]
+  const cited = ids.flatMap((sourceId) => {
+    const source = sources.get(sourceId)
+    return source === undefined ? [] : [source]
+  })
+
+  return (
+    <li className="flex flex-col gap-2.5 rounded-lg border border-hairline bg-surface px-3.5 py-3">
+      <p className="text-sm text-ink">{claim.text}</p>
+      {claim.checked === "unsure" && (
+        <div className="flex flex-col items-start gap-1">
+          <span className="rounded-md bg-running-tint px-1.5 py-0.5 text-xs font-medium text-running-ink">
+            Unsure
+          </span>
+          {claim.unsure_reason !== null && (
+            <p className="text-xs whitespace-pre-line text-ink-soft">
+              {claim.unsure_reason}
+            </p>
+          )}
+        </div>
+      )}
+      {claim.quotes.map((quote, index) => (
+        <blockquote
+          key={index}
+          className="border-l-2 border-hairline-strong pl-3 font-serif text-sm text-ink-soft italic"
+        >
+          “{quote.text}”
+        </blockquote>
+      ))}
+      {cited.length > 0 && (
+        <div className="flex flex-col gap-1 text-xs text-ink-soft">
+          <span>{cited.length === 1 ? "Source" : "Sources"}</span>
+          <ul className="flex flex-col gap-1">
+            {cited.map((source) => (
+              <li key={source.id}>
+                <SourceLink source={source} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </li>
+  )
+}
+
+function SourceLink({ source }: { source: Source }) {
+  const title = source.title.trim() === "" ? source.url : source.title
+  const showPublisher =
+    source.publisher.trim() !== "" && source.publisher !== title
+  return (
+    <span className="flex flex-wrap gap-x-1.5">
+      {isWebUrl(source.url) ? (
+        <a
+          href={source.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium break-words text-ink underline decoration-hairline-strong underline-offset-2 hover:decoration-ink"
+        >
+          {title}
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      ) : (
+        <span className="font-medium break-words text-ink">{title}</span>
+      )}
+      {showPublisher && <span>{source.publisher}</span>}
+    </span>
+  )
+}
+
+function RemovedFact({ removed }: { removed: RemovedFactOut }) {
+  return (
+    <li className="flex flex-col gap-1.5 rounded-lg border border-hairline bg-surface/70 px-3.5 py-3">
+      <p className="text-sm text-ink-muted">
+        {removed.fact ?? "The fact's text wasn't kept"}
+      </p>
+      <p className="text-xs font-medium text-failed-ink">
+        Removed by {removed.removed_by}
+      </p>
+      {removed.reason !== null && (
+        <p className="text-xs whitespace-pre-line text-ink-soft">
+          {removed.reason}
+        </p>
+      )}
+    </li>
+  )
+}

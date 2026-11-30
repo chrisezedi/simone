@@ -1,6 +1,6 @@
 import { http, HttpResponse, type JsonBodyType } from "msw"
 
-import type { BriefListOut } from "@/api/generated"
+import type { BriefListOut, BriefOut } from "@/api/generated"
 
 // Handlers match `*/briefs`, so they answer whatever API address the client is pointed at.
 
@@ -38,4 +38,21 @@ export function rawListHandler(body: JsonBodyType | (() => JsonBodyType)) {
 /** `GET /briefs` failing as if the API were down. */
 export function listDownHandler() {
   return http.get("*/briefs", () => HttpResponse.error())
+}
+
+/**
+ * `GET /briefs/{id}` answering from `find` (by id), or with the API's 404 when it returns
+ * `undefined`. `requests` counts every call, so a test can check the brief is asked for once.
+ */
+export function briefHandler(find: (id: string) => BriefOut | undefined) {
+  const requests: string[] = []
+  const handler = http.get("*/briefs/:id", ({ params }) => {
+    const id = typeof params.id === "string" ? params.id : ""
+    requests.push(id)
+    const brief = find(id)
+    return brief === undefined
+      ? HttpResponse.json({ error: "not found" }, { status: 404 })
+      : HttpResponse.json(brief)
+  })
+  return { handler, requests }
 }
