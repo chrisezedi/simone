@@ -122,3 +122,11 @@ export function passesFilter(
 ): boolean {
   return filter === "all" || state === filter
 }
+
+/** The header's plain-words summary, e.g. "2 researching, 1 brief ready". */
+export function boardSummary(researching: number, briefsReady: number): string {
+  if (researching === 0 && briefsReady === 0) return "Nothing on the board yet"
+  const ready =
+    briefsReady === 1 ? "1 brief ready" : `${briefsReady} briefs ready`
+  return `${researching} researching, ${ready}`
+}

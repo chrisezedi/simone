@@ -88,7 +88,7 @@ describe("Board", () => {
     const ready = card(briefReady, "Honey bees")
     expect(ready.dataset.tone).toBe("green")
     expect(within(ready).getByTestId("icon-check")).toBeTruthy()
-    expect(within(ready).getByText("Ready")).toBeTruthy()
+    expect(within(ready).getByText("Verified")).toBeTruthy()
     expect(within(ready).getByText("14 facts")).toBeTruthy()
 
     expect(within(briefReady).queryByText("Octopus brains")).toBeNull()

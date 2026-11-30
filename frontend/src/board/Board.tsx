@@ -10,6 +10,7 @@ import { BoardColumn } from "./BoardColumn"
 import { isConnectionLost, useBoardQuery } from "./boardQuery"
 import {
   RESEARCHING_FILTERS,
+  boardSummary,
   columnFor,
   isCardState,
   passesFilter,
@@ -67,9 +68,22 @@ export function Board({
   )
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 sm:p-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-heading text-xl font-semibold">Simone</h1>
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-8 sm:py-8">
+      <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 border-b border-hairline pb-5">
+        <div className="flex flex-col gap-1">
+          <h1 className="font-serif text-[1.75rem] leading-none font-medium tracking-[-0.015em] text-ink">
+            Simone
+          </h1>
+          {/* Plain text, not a live region: it changes on every poll. */}
+          {board.data !== undefined && (
+            <p className="text-sm text-ink-soft">
+              {boardSummary(
+                columns.researching.length,
+                columns.briefReady.length
+              )}
+            </p>
+          )}
+        </div>
         {headerActions}
       </header>
       {board.data === undefined ? (
@@ -83,7 +97,7 @@ export function Board({
           {isConnectionLost(board) && (
             <ConnectionLostBar updatedAt={board.dataUpdatedAt} />
           )}
-          <div className="flex flex-col gap-4 md:flex-row md:items-start">
+          <div className="flex flex-col gap-4 md:flex-row md:items-start md:gap-5">
             <BoardColumn
               id="researching"
               title="Researching"
@@ -133,7 +147,7 @@ export function Board({
             </BoardColumn>
           </div>
           {board.data.next_cursor !== null && (
-            <p className="text-center text-sm text-muted-foreground">
+            <p className="text-center text-xs text-ink-soft">
               Showing the latest 100 topics
             </p>
           )}
@@ -155,7 +169,7 @@ function FilterMatchesNothing({
     RESEARCHING_FILTERS.find((option) => option.value === filter)?.label ??
     filter
   return (
-    <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed border-hairline-strong px-6 py-8 text-center text-sm text-ink-soft">
       <p>No topics match “{label}”</p>
       <Button type="button" variant="outline" size="sm" onClick={onShowAll}>
         Show all
@@ -169,9 +183,9 @@ function ConnectionLostBar({ updatedAt }: { updatedAt: number }) {
   return (
     <div
       role="status"
-      className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
+      className="flex items-center gap-2.5 rounded-lg border border-running/25 bg-running-tint px-3.5 py-2.5 text-sm text-running-ink"
     >
-      <WifiOff aria-hidden="true" className="size-4 shrink-0" />
+      <WifiOff aria-hidden="true" className="size-4 shrink-0 text-running" />
       <p>
         Connection lost, showing results from {clockTime(updatedAt)}. Retrying…
       </p>
@@ -183,10 +197,12 @@ function FirstLoadOffline() {
   return (
     <div
       role="alert"
-      className="flex flex-col items-center gap-1 rounded-xl border p-10 text-center"
+      className="flex flex-col items-center gap-1.5 rounded-2xl border border-hairline bg-surface px-6 py-12 text-center"
     >
-      <p className="font-medium">Couldn't reach Simone</p>
-      <p className="text-sm text-muted-foreground">
+      <p className="font-serif text-lg font-medium text-ink">
+        Couldn't reach Simone
+      </p>
+      <p className="text-sm text-ink-soft">
         Is the API running? The board keeps retrying on its own.
       </p>
     </div>
@@ -198,16 +214,16 @@ function BoardSkeleton() {
     <div
       aria-busy="true"
       aria-label="Loading the board"
-      className="flex flex-col gap-4 md:flex-row"
+      className="flex flex-col gap-4 md:flex-row md:gap-5"
     >
       {[0, 1].map((column) => (
         <div
           key={column}
-          className="flex flex-1 flex-col gap-2 rounded-xl bg-muted/50 p-3"
+          className="flex flex-1 flex-col gap-3 rounded-2xl border border-hairline p-4"
         >
-          <Skeleton className="h-5 w-32" />
-          <Skeleton className="h-20 w-full" />
-          <Skeleton className="h-20 w-full" />
+          <Skeleton className="h-5 w-32 bg-hairline motion-reduce:animate-none" />
+          <Skeleton className="h-24 w-full rounded-lg bg-surface motion-reduce:animate-none" />
+          <Skeleton className="h-24 w-full rounded-lg bg-surface motion-reduce:animate-none" />
         </div>
       ))}
     </div>

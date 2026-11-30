@@ -31,7 +31,7 @@ export function SummaryPanel({ id, open, onOpenChange }: SummaryPanelProps) {
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="data-[side=right]:w-full motion-reduce:transition-none data-[side=right]:sm:w-3/4 data-[side=right]:sm:max-w-md">
+      <SheetContent className="gap-0 shadow-[-8px_0_32px_rgb(27_36_48/0.08)] data-[side=right]:w-full motion-reduce:transition-none data-[side=right]:sm:w-3/4 data-[side=right]:sm:max-w-md">
         {item === undefined ? <NotOnBoard /> : <Summary item={item} />}
       </SheetContent>
     </Sheet>
@@ -40,8 +40,10 @@ export function SummaryPanel({ id, open, onOpenChange }: SummaryPanelProps) {
 
 function NotOnBoard() {
   return (
-    <SheetHeader className="pr-12">
-      <SheetTitle>Not on the board</SheetTitle>
+    <SheetHeader className="px-6 pt-6 pr-14">
+      <SheetTitle className="font-serif text-[1.375rem] leading-tight font-medium text-ink">
+        Not on the board
+      </SheetTitle>
       <SheetDescription>This topic is no longer on the board</SheetDescription>
     </SheetHeader>
   )
@@ -55,8 +57,8 @@ function Summary({ item }: { item: BriefSummaryOut }) {
 
   return (
     <>
-      <SheetHeader className="gap-3 pr-12">
-        <SheetTitle className="text-lg leading-snug break-words">
+      <SheetHeader className="gap-3 border-b border-hairline px-6 pt-6 pr-14 pb-5">
+        <SheetTitle className="font-serif text-[1.375rem] leading-tight font-medium tracking-[-0.01em] break-words text-ink">
           {item.topic}
         </SheetTitle>
         <SheetDescription className="sr-only">
@@ -64,7 +66,7 @@ function Summary({ item }: { item: BriefSummaryOut }) {
         </SheetDescription>
         <StateBadge card={card} />
       </SheetHeader>
-      <dl className="grid gap-4 px-4 pb-4">
+      <dl className="grid gap-5 px-6 pt-5 pb-6">
         {running && <Row term="Status">{display.word}</Row>}
         {card.reason !== null && <Row term="Reason">{card.reason}</Row>}
         <Row term="Time">
@@ -90,10 +92,8 @@ function Summary({ item }: { item: BriefSummaryOut }) {
 function Row({ term, children }: { term: string; children: ReactNode }) {
   return (
     <div className="grid gap-1">
-      <dt className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        {term}
-      </dt>
-      <dd>{children}</dd>
+      <dt className="text-xs font-medium text-ink-soft">{term}</dt>
+      <dd className="text-sm text-ink">{children}</dd>
     </div>
   )
 }

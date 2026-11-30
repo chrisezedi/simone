@@ -33,6 +33,7 @@ export function AddTopicButton({
       variant={variant}
       onClick={onClick}
       disabled={!canAddTopic(board)}
+      className="h-9 gap-1.5 px-3.5"
     >
       <Plus aria-hidden="true" />
       Add topic
@@ -101,16 +102,18 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
         onOpenChange(next)
       }}
     >
-      <DialogContent className="motion-reduce:animate-none!">
-        <form onSubmit={send} className="grid gap-4">
-          <DialogHeader>
-            <DialogTitle>Add a topic</DialogTitle>
+      <DialogContent className="gap-5 p-5 motion-reduce:animate-none! sm:max-w-md">
+        <form onSubmit={send} className="grid gap-5">
+          <DialogHeader className="gap-1.5">
+            <DialogTitle className="text-[1.0625rem] leading-tight font-semibold tracking-[-0.005em] text-ink">
+              Add a topic
+            </DialogTitle>
             <DialogDescription>
               Simone researches it and writes a brief.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
-            <label htmlFor={inputId} className="text-sm font-medium">
+            <label htmlFor={inputId} className="text-xs font-medium text-ink">
               Topic
             </label>
             <Input
@@ -124,27 +127,26 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
               autoComplete="off"
               aria-invalid={failure !== null}
               aria-describedby={failure !== null ? failureId : undefined}
+              className="h-10 rounded-lg bg-surface px-3 text-sm placeholder:text-ink-soft/70"
             />
             {failure !== null && (
               <p
                 id={failureId}
                 role="alert"
-                className="text-sm text-destructive"
+                className="text-xs text-failed-ink"
               >
                 {failure}
               </p>
             )}
             {!reachable && (
-              <p className="text-sm text-muted-foreground">
+              <p className="text-xs text-ink-soft">
                 Topics can't be added while the board can't reach Simone.
               </p>
             )}
-            <p className="text-sm text-muted-foreground">
-              {running} running now
-            </p>
+            <p className="text-xs text-ink-soft">{running} running now</p>
           </div>
-          <DialogFooter>
-            <Button type="submit" disabled={!canSend}>
+          <DialogFooter className="-mx-5 -mb-5 bg-paper px-5 py-3.5">
+            <Button type="submit" disabled={!canSend} className="h-9 px-4">
               {sending ? (
                 <>
                   <LoaderCircle

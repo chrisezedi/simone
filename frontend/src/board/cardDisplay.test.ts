@@ -4,6 +4,7 @@ import { runningCard } from "@/mocks/fixtures"
 
 import {
   badgeText,
+  boardSummary,
   cardLabel,
   columnFor,
   displayFor,
@@ -102,5 +103,14 @@ describe("cardLabel", () => {
     expect(cardLabel("Tides", { state: "scripting", step: null })).toBe(
       "Tides: unknown status"
     )
+  })
+})
+
+describe("boardSummary", () => {
+  it("says what's on the board in plain words, plural only when needed", () => {
+    expect(boardSummary(2, 1)).toBe("2 researching, 1 brief ready")
+    expect(boardSummary(1, 3)).toBe("1 researching, 3 briefs ready")
+    expect(boardSummary(4, 0)).toBe("4 researching, 0 briefs ready")
+    expect(boardSummary(0, 0)).toBe("Nothing on the board yet")
   })
 })

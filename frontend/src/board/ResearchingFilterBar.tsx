@@ -16,22 +16,21 @@ export function ResearchingFilterBar({ value, onChange }: Props) {
   return (
     <ToggleGroup
       aria-label="Filter Researching"
-      variant="outline"
       size="sm"
-      spacing={0}
+      spacing={0.5}
       value={[value]}
       onValueChange={(values) => {
         // Pressing the selected item again would leave nothing chosen; keep the current filter.
         const next = values[0]
         if (next !== undefined && isResearchingFilter(next)) onChange(next)
       }}
-      className="flex-wrap"
+      className="flex-wrap rounded-lg border border-hairline bg-surface p-0.5"
     >
       {RESEARCHING_FILTERS.map((filter) => (
         <ToggleGroupItem
           key={filter.value}
           value={filter.value}
-          className="aria-pressed:bg-primary aria-pressed:text-primary-foreground aria-pressed:hover:bg-primary/90"
+          className="h-7 rounded-md px-2 text-xs text-ink-soft hover:bg-paper hover:text-ink aria-pressed:bg-ink aria-pressed:text-white aria-pressed:hover:bg-ink aria-pressed:hover:text-white sm:px-2.5"
         >
           {filter.label}
         </ToggleGroupItem>
