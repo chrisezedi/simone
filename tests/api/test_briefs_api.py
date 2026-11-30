@@ -968,3 +968,41 @@ def test_unknown_route_uses_error_shape(client: TestClient) -> None:
     response = client.get("/nope")
     assert response.status_code == 404
     assert set(response.json()) == {"error"}
+
+
+ERROR_BODY = {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorOut"}}}
+
+
+class TestOpenApi:
+    """The published OpenAPI document lists the error responses the server really sends."""
+
+    def responses(self, client: TestClient, path: str, method: str) -> dict[str, JsonValue]:
+        operation = client.get("/openapi.json").json()["paths"][path][method]
+        responses: dict[str, JsonValue] = operation["responses"]
+        return responses
+
+    def test_post_briefs_declares_400_and_503_as_error_bodies(self, client: TestClient) -> None:
+        responses = self.responses(client, "/briefs", "post")
+        assert set(responses) == {"202", "400", "503"}
+        for code in ("400", "503"):
+            error = responses[code]
+            assert isinstance(error, dict)
+            assert error["content"] == ERROR_BODY
+
+    def test_get_briefs_declares_400_as_an_error_body(self, client: TestClient) -> None:
+        responses = self.responses(client, "/briefs", "get")
+        assert set(responses) == {"200", "400"}
+        error = responses["400"]
+        assert isinstance(error, dict)
+        assert error["content"] == ERROR_BODY
+
+    def test_get_one_brief_declares_404(self, client: TestClient) -> None:
+        assert set(self.responses(client, "/briefs/{brief_id}", "get")) == {"200", "404"}
+
+    def test_the_never_sent_422_and_its_schemas_are_gone(self, client: TestClient) -> None:
+        response = client.get("/openapi.json")
+        document = response.json()
+        assert '"422"' not in response.text
+        assert "HTTPValidationError" not in response.text
+        assert "ValidationError" not in document["components"]["schemas"]
+        assert "ErrorOut" in document["components"]["schemas"]

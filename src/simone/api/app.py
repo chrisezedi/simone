@@ -100,6 +100,38 @@ async def _on_unexpected_error(request: Request, exc: Exception) -> JSONResponse
     return _error(500, "internal error")  # never the exception text
 
 
+# FastAPI documents a 422 on every route that takes input, but this server never sends one: every
+# validation failure is a 400 ``{"error": ...}`` (``_on_validation_error``).
+_UNUSED_SCHEMAS = ("HTTPValidationError", "ValidationError")
+
+
+def _drop_validation_422(document: dict[str, object]) -> None:
+    """Remove the never-sent 422 from every operation, and the schemas only it referenced."""
+    paths = document.get("paths")
+    if isinstance(paths, dict):
+        for operations in paths.values():
+            if not isinstance(operations, dict):
+                continue
+            for operation in operations.values():
+                responses = operation.get("responses") if isinstance(operation, dict) else None
+                if isinstance(responses, dict):
+                    responses.pop("422", None)
+    components = document.get("components")
+    schemas = components.get("schemas") if isinstance(components, dict) else None
+    if isinstance(schemas, dict):
+        for name in _UNUSED_SCHEMAS:
+            schemas.pop(name, None)
+
+
+class _SimoneAPI(FastAPI):
+    """FastAPI whose OpenAPI document lists only the responses the server sends."""
+
+    def openapi(self) -> dict[str, object]:
+        document: dict[str, object] = super().openapi()  # generated once, then cached
+        _drop_validation_422(document)  # idempotent, so the cached copy is safe to edit
+        return document
+
+
 def _run_guarded(runner: PipelineRunner, brief_id: str, topic: str) -> None:
     """Run one pipeline; whatever happens, never let it escape the worker thread."""
     try:
@@ -200,7 +232,7 @@ def create_app(
             if on_shutdown is not None:
                 on_shutdown()  # after the runs finish, so their Langfuse data is sent
 
-    app = FastAPI(title="Simone", lifespan=lifespan)
+    app = _SimoneAPI(title="Simone", lifespan=lifespan)
     # The board runs on another address; browsers need the API to allow it. Only the configured
     # origins, and only what the board uses (a JSON POST is preflighted for Content-Type).
     app.add_middleware(
@@ -213,7 +245,12 @@ def create_app(
     app.add_exception_handler(StarletteHTTPException, _on_http_error)
     app.add_exception_handler(Exception, _on_unexpected_error)
 
-    @app.post("/briefs", status_code=202, response_model=CreateBriefResponse)
+    @app.post(
+        "/briefs",
+        status_code=202,
+        response_model=CreateBriefResponse,
+        responses={400: {"model": ErrorOut}, 503: {"model": ErrorOut}},
+    )
     def post_brief(body: CreateBriefRequest) -> CreateBriefResponse:
         executor = pool.executor
         if executor is None:
@@ -242,7 +279,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="not found")
         return BriefOut.from_record(record, source_urls)
 
-    @app.get("/briefs", response_model=BriefListOut)
+    @app.get("/briefs", response_model=BriefListOut, responses={400: {"model": ErrorOut}})
     def list_all(
         status: Status | None = None,
         passed: bool | None = None,
