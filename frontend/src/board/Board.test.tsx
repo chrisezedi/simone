@@ -349,9 +349,10 @@ describe("Board", () => {
 })
 
 describe("the board's queries", () => {
-  it("fetches the full list without polling, retrying once at once", () => {
+  it("fetches the full list, polling only while broken, retrying once at once", () => {
     const options = boardQueryOptions()
-    expect(options.refetchInterval).toBeUndefined()
+    // A function: every 3 s after a failed fetch, never otherwise (see polling.test.tsx).
+    expect(typeof options.refetchInterval).toBe("function")
     expect(options.retry).toBe(1)
     expect(options.retryDelay).toBe(0)
   })

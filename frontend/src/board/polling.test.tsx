@@ -153,6 +153,56 @@ describe("polling only what runs", { timeout: 30_000 }, () => {
     expect(gets).toEqual([FULL, RUNNING, FULL, RUNNING])
   })
 
+  it("keeps checking every 3 s while Simone can't be reached on open, and stops once it can", async () => {
+    let down = true
+    const gets: string[] = []
+    server.events.on("request:start", ({ request }) => {
+      if (request.method === "GET")
+        gets.push(new URL(request.url).search.slice(1))
+    })
+    server.use(
+      http.get("*/briefs", () =>
+        down
+          ? HttpResponse.error()
+          : HttpResponse.json(briefList(finishedCards))
+      )
+    )
+    renderWithQuery(<Board />)
+    await advance(SLACK_MS)
+    expect(screen.getByText(/Couldn't reach Simone/)).toBeTruthy()
+
+    down = false
+    await advance(BOARD_POLL_MS + SLACK_MS)
+    expect(screen.getByText("Honey bees")).toBeTruthy()
+
+    const settled = gets.length
+    await advance(4 * BOARD_POLL_MS)
+    expect(gets).toHaveLength(settled)
+  })
+
+  it("keeps checking every 3 s after a failed refresh with nothing running, and clears the bar once Simone is back", async () => {
+    let down = false
+    server.use(
+      http.get("*/briefs", () =>
+        down
+          ? HttpResponse.error()
+          : HttpResponse.json(briefList(finishedCards))
+      )
+    )
+    renderWithQuery(<Board />)
+    await advance(SLACK_MS)
+    expect(screen.getByText("Honey bees")).toBeTruthy()
+
+    down = true
+    refocus()
+    await advance(SLACK_MS)
+    expect(screen.getByText(/Connection lost/)).toBeTruthy()
+
+    down = false
+    await advance(BOARD_POLL_MS + SLACK_MS)
+    expect(screen.queryByText(/Connection lost/)).toBeNull()
+  })
+
   it("fetches the full list again when the window regains focus", async () => {
     const gets = serveList(() => finishedCards)
     renderWithQuery(<Board />)

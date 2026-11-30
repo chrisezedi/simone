@@ -54,7 +54,8 @@ function onlyRunning(list: BriefListOut): BriefListOut {
 /**
  * The full list (ADR 0016, revised): fetched when the board opens, when the window regains focus
  * or the tab becomes visible again (the library's `refetchOnWindowFocus`), and after Add topic.
- * It never polls on its own. One retry, straight away, and every request times out after 5 s.
+ * It polls on its own only while its last fetch failed (every 3 s, until Simone answers). One
+ * retry, straight away, and every request times out after 5 s.
  * When a refetch fails TanStack Query keeps the last good `data`.
  *
  * Each good answer also fills the running poll's cache with the cards it shows running, so the
@@ -72,6 +73,10 @@ export function boardQueryOptions() {
       client.setQueryData(runningQueryKey, onlyRunning(data))
       return data
     },
+    // Only while broken: when the last fetch failed (first load or a refresh), check again every
+    // 3 s until Simone answers, so "keeps retrying" stays true; healthy and idle, no requests.
+    refetchInterval: (query) =>
+      query.state.status === "error" ? BOARD_POLL_MS : false,
     retry: 1,
     retryDelay: 0,
   })
