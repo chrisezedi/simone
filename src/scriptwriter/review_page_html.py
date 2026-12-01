@@ -9,9 +9,11 @@ the header with the run's details and totals, the list of topics, then one secti
 with the script on the left and the brief on the right (stacked on a narrow screen). Fact tags
 in the script link to their facts, and each fact links back to the frames that use it.
 
-A script from version 2 of the scriptwriter also shows its hook options, its chosen hook, its
-answer and its whole narration above its frames. A script written before version 2 has none of
-them, and the page then shows no trace of them (no empty headings).
+Above its frames, a script also shows how the model planned it, in the order the model wrote
+it: its hook options, why it chose its hook, its chosen hook, its answer, its closing line, its
+hard words and its whole narration. Version 2 of the scriptwriter added the hook options, the
+answer and the narration; version 3 added the rest. An older script lacks some or all of them,
+and the page then shows no trace of the missing ones (no empty headings).
 
 The brief column shows only what the model was given (ADR 0019): no summary, angle or key
 points. Source links are added because they help the owner check a fact.
@@ -295,8 +297,8 @@ def render_brief_footer(
 
 
 def render_script_column(layout: ReviewedBriefLayout) -> str:
-    """The script: its message and arc, its hook options, chosen hook, answer and narration
-    (version 2 only), its frames, its length, and any unknown tags."""
+    """The script: its message and arc, how the model planned it (version 2 on), its frames,
+    its length, and any unknown tags."""
     script = layout.reviewed_brief.script
     timed_script = layout.timed_script
     # Both are checked, though they are None together, so the type checker knows neither is.
@@ -307,7 +309,7 @@ def render_script_column(layout: ReviewedBriefLayout) -> str:
         render_voiceover_only(script),
         render_column_intro_line("Message", script.message),
         render_column_intro_line("Arc", script.arc),
-        *list_version_2_parts(script),
+        *list_planning_parts(script),
     ]
     for timed_frame in timed_script.timed_frames:
         column_parts.append(render_frame(layout.brief_number, timed_frame))
@@ -345,22 +347,25 @@ def render_column_intro_line(label: str, text: str, *, extra_class_name: str | N
     return wrap_in("p", f"<b>{escape(label)}</b> {escape(text)}", class_name=class_name)
 
 
-# --- the script's hook options, answer and narration (version 2 only) -----------------------------
-# Each part is left out, with no empty heading, for a script written before version 2. None of
-# them is a heading element: the voiceover-only view keeps the script column's headings, and
-# these parts must hide there.
+# --- how the model planned the script (version 2 on) ----------------------------------------------
+# Each part is left out, with no empty heading, for a script written before the version that
+# added it. None of them is a heading element: the voiceover-only view keeps the script column's
+# headings, and these parts must hide there.
 
 
-def list_version_2_parts(script: SavedScript) -> list[str]:
-    """The script's hook options, chosen hook, answer and narration, leaving out each one the
-    script doesn't have, so a script from before version 2 gets nothing, not even blank lines."""
-    version_2_parts = [
+def list_planning_parts(script: SavedScript) -> list[str]:
+    """The parts the model filled in before the frames, in the order it wrote them, leaving out
+    each one the script doesn't have, so an older script gets no blank lines for them."""
+    planning_parts = [
         render_hook_options(script),
+        render_hook_choice_reason(script),
         render_chosen_hook(script),
         render_answer(script),
+        render_closing_line(script),
+        render_hard_words(script),
         render_narration(script),
     ]
-    return [part for part in version_2_parts if part]
+    return [part for part in planning_parts if part]
 
 
 def render_hook_options(script: SavedScript) -> str:
@@ -389,6 +394,15 @@ def render_hook_option(hook_option: str, chosen_hook: str | None) -> str:
     )
 
 
+def render_hook_choice_reason(script: SavedScript) -> str:
+    """The line "Why this hook  …": how the model compared its three options (version 3 on)."""
+    if script.hook_choice_reason is None:
+        return ""
+    return render_column_intro_line(
+        "Why this hook", script.hook_choice_reason, extra_class_name="hook-choice-reason"
+    )
+
+
 def render_chosen_hook(script: SavedScript) -> str:
     """The line "Chosen hook  …": the opening line the script uses."""
     if script.chosen_hook is None:
@@ -403,6 +417,37 @@ def render_answer(script: SavedScript) -> str:
     if script.answer is None:
         return ""
     return render_column_intro_line("Answer", script.answer, extra_class_name="script-answer")
+
+
+def render_closing_line(script: SavedScript) -> str:
+    """The line "Closing line  …": the last sentence the model planned before the narration
+    (version 3 on)."""
+    if script.closing_line is None:
+        return ""
+    return render_column_intro_line(
+        "Closing line", script.closing_line, extra_class_name="closing-line"
+    )
+
+
+def render_hard_words(script: SavedScript) -> str:
+    """The hard words the model planned, each as "word: how it is said", or "none" when it
+    listed none (version 3 on)."""
+    if script.hard_words is None:
+        return ""
+    if not script.hard_words:
+        return wrap_in("p", "<b>Hard words</b> none", class_name="column-intro hard-words")
+    hard_word_items: list[str] = []
+    for hard_word in script.hard_words:
+        hard_word_items.append(
+            wrap_in(
+                "li",
+                f"{escape(hard_word.word)}: {escape(hard_word.how_it_is_said)}",
+                class_name="hard-word",
+            )
+        )
+    label_line = wrap_in("p", "<b>Hard words</b>", class_name="column-intro")
+    hard_word_list = wrap_in("ul", "\n".join(hard_word_items))
+    return wrap_in("div", f"{label_line}\n{hard_word_list}", class_name="hard-words")
 
 
 def render_narration(script: SavedScript) -> str:

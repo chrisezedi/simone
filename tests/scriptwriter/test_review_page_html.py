@@ -6,14 +6,14 @@ Pure functions, so these tests build reviewed briefs by hand (the real airplane 
 the tests check the page's structure and its text as a browser would read it.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 
-from scriptwriter.review_page_data import ReviewedBrief, ScriptwriterRunDetails
+from scriptwriter.review_page_data import ReviewedBrief, SavedScript, ScriptwriterRunDetails
 from scriptwriter.review_page_html import render_review_page
 from scriptwriter.review_page_layout import add_up_run_totals, lay_out_reviewed_briefs
-from scriptwriter.script_form import ScriptForm, ScriptFrame
+from scriptwriter.script_form import HardWord, ScriptForm, ScriptFrame
 from simone.pipeline.schemas import GatedBrief, Source
 from tests.scriptwriter.test_review_page_data import (
     marathon_failed_experiment_item,
@@ -24,7 +24,12 @@ from tests.scriptwriter.test_review_page_layout import (
     airplane_mode_gated_brief,
     make_reviewed_brief,
 )
-from tests.scriptwriter.test_script_form import AIRPLANE_MODE_HOOK_OPTIONS, make_script_form
+from tests.scriptwriter.test_script_form import (
+    AIRPLANE_MODE_CLOSING_LINE,
+    AIRPLANE_MODE_HOOK_CHOICE_REASON,
+    AIRPLANE_MODE_HOOK_OPTIONS,
+    make_script_form,
+)
 
 LANGFUSE_PROJECT_URL = "https://langfuse.example/project/project-1"
 RUN_DETAILS = ScriptwriterRunDetails(
@@ -719,3 +724,100 @@ def test_hook_options_the_answer_and_the_narration_are_escaped() -> None:
     # Four times: the hook option, the chosen hook, the answer and the narration.
     assert page_html.count("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; more") == 4
     assert not any(element.tag == "script" for element in page.elements)
+
+
+# --- the hook choice reason, the closing line and the hard words (version 3) -------------------
+
+
+def reviewed_brief_with_a_version_2_script() -> ReviewedBrief:
+    """A reviewed brief whose script was saved by version 2: no hook choice reason, closing
+    line or hard words."""
+    version_2_saved_script = SavedScript.model_validate(
+        version_2_script().model_dump(exclude={"hook_choice_reason", "closing_line", "hard_words"})
+    )
+    reviewed_brief = make_reviewed_brief(script=version_2_script())
+    return replace(reviewed_brief, script=version_2_saved_script)
+
+
+def test_a_version_3_script_shows_why_it_chose_its_hook() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    [hook_choice_reason_line] = page.elements_with_class("hook-choice-reason")
+    assert squash_spaces(hook_choice_reason_line.text) == (
+        f"Why this hook {AIRPLANE_MODE_HOOK_CHOICE_REASON}"
+    )
+
+
+def test_a_version_3_script_shows_its_closing_line() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    [closing_line] = page.elements_with_class("closing-line")
+    assert squash_spaces(closing_line.text) == f"Closing line {AIRPLANE_MODE_CLOSING_LINE}"
+
+
+def test_a_version_3_script_lists_its_hard_words_and_how_each_is_said() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    [hard_words_block] = page.elements_with_class("hard-words")
+    assert "Hard words" in hard_words_block.text
+    hard_word_items = [
+        squash_spaces(element.text)
+        for element in page.elements
+        if element.tag == "li" and "hard-word" in element.attributes.get("class", "").split()
+    ]
+    assert hard_word_items == ["cellular radio: the part that talks to cell towers"]
+
+
+def test_a_script_with_no_hard_words_says_so() -> None:
+    script = version_2_script().model_copy(update={"hard_words": []})
+
+    page = parse_page(render_page_for([make_reviewed_brief(script=script)]))
+
+    [hard_words_block] = page.elements_with_class("hard-words")
+    assert squash_spaces(hard_words_block.text) == "Hard words none"
+
+
+def test_the_version_3_parts_come_in_the_order_the_model_writes_them() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    part_indexes = [
+        index_of_first_element_with_class(page, class_name)
+        for class_name in (
+            "hook-options",
+            "hook-choice-reason",
+            "chosen-hook",
+            "script-answer",
+            "closing-line",
+            "hard-words",
+            "narration",
+            "frame",
+        )
+    ]
+    assert part_indexes == sorted(part_indexes)
+
+
+def test_a_version_2_script_shows_no_hook_reason_closing_line_or_hard_words() -> None:
+    page = parse_page(render_page_for([reviewed_brief_with_a_version_2_script()]))
+
+    assert page.elements_with_class("hook-options") != []
+    for version_3_class in ("hook-choice-reason", "closing-line", "hard-words"):
+        assert page.elements_with_class(version_3_class) == [], version_3_class
+    for version_3_label in ("Why this hook", "Closing line", "Hard words"):
+        assert version_3_label not in page.text
+
+
+def test_the_hook_reason_closing_line_and_hard_words_are_escaped() -> None:
+    dangerous_text = '<script>alert("x")</script> & more'
+    script = version_2_script().model_copy(
+        update={
+            "hook_choice_reason": dangerous_text,
+            "closing_line": dangerous_text,
+            "hard_words": [HardWord(word=dangerous_text, how_it_is_said=dangerous_text)],
+        }
+    )
+
+    page_html = render_page_for([make_reviewed_brief(script=script)])
+
+    assert "<script" not in page_html
+    # Four times: the reason, the closing line, the hard word and how it is said.
+    assert page_html.count("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; more") == 4

@@ -22,9 +22,10 @@ What Langfuse sends back, and why this module reads it the way it does:
   ``facts_removed_by_judges`` or ``facts_graded_false_by_owner`` keys at all.
 - A broken experiment item must never stop the page, so it becomes a ``ReviewedBrief`` that says
   what couldn't be read.
-- Scripts written before version 2 of the scriptwriter have no hook options, answer or
-  narration, so a saved script is read with ``SavedScript``, not the ``ScriptForm`` the model
-  fills in (see ``SavedScript`` for why).
+- Older scripts lack the fields added later (version 2 added hook options, an answer and a
+  narration; version 3 a hook choice reason, a closing line and hard words), so a saved
+  script is read with ``SavedScript``, not the ``ScriptForm`` the model fills in (see
+  ``SavedScript`` for why).
 """
 
 import math
@@ -49,7 +50,7 @@ from scriptwriter.brief_to_model_input import (
     validate_brief,
 )
 from scriptwriter.run_on_dataset import SCRIPTWRITER_DATASET_NAME
-from scriptwriter.script_form import ScriptFrame
+from scriptwriter.script_form import HardWord, ScriptFrame
 from scriptwriter.write_script import FailedScriptOutput
 from simone.pipeline.schemas import GatedBrief
 
@@ -89,9 +90,10 @@ class SavedScript(BaseModel):
     Why not read it as a ``ScriptForm``: OpenAI strict mode needs every field of the form the
     model fills in to be required, so ``ScriptForm`` must require the hook options, answer and
     narration that version 2 added. Scripts written before version 2 have none of them, and
-    would then fail to read. So the review page reads saved scripts with this model instead:
-    the same fields, but the version-2 ones are None for an older script, and the page leaves
-    them out. The frames are read with the same ``ScriptFrame`` the model fills in.
+    would then fail to read. Version 3 added the hook choice reason, the closing line and the
+    hard words, with the same problem. So the review page reads saved scripts with this model
+    instead: the same fields, but any field added after a script was written is None, and the
+    page leaves it out. The frames are read with the same ``ScriptFrame`` the model fills in.
 
     Unknown fields are still refused, as ``ScriptForm`` refuses them, so a script saved by a
     newer version whose fields this page doesn't know is shown as unreadable, not half-shown.
@@ -105,6 +107,10 @@ class SavedScript(BaseModel):
     chosen_hook: str | None = None
     answer: str | None = None
     narration: str | None = None
+    # Added in version 3; None for a script written before it.
+    hook_choice_reason: str | None = None
+    closing_line: str | None = None
+    hard_words: list[HardWord] | None = None
     # In every version.
     message: str
     arc: str

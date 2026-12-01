@@ -79,13 +79,13 @@ a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-ra
 .column-intro b { color: var(--soft); font-weight: 600; margin-right: 6px; }
 
 /* the script */
-/* Version 2 only: the hook options, chosen hook, answer and narration, above the frames. */
-.hook-options, .narration { margin: 12px 0 0; }
-.hook-options ol { margin: 0; padding-left: 1.6em; }
-.hook-options li { margin: 2px 0; }
+/* How the model planned the script (version 2 on), above the frames. */
+.hook-options, .hard-words, .narration { margin: 12px 0 0; }
+.hook-options ol, .hard-words ul { margin: 0; padding-left: 1.6em; }
+.hook-options li, .hard-words li { margin: 2px 0; }
 .hook-option-chosen { font-weight: 600; }
 .chosen-label { font-size: 12px; font-weight: 600; color: var(--pass); background: var(--pass-bg); padding: 1px 7px; border-radius: 4px; }
-.chosen-hook, .script-answer { margin-top: 8px; }
+.hook-choice-reason, .chosen-hook, .script-answer, .closing-line { margin-top: 8px; }
 .narration { margin-bottom: 12px; }
 .narration-paragraph { font: 16px/1.6 var(--serif); margin: 0 0 8px; }
 .frame { border-top: 1px solid var(--hair); padding: 14px 8px; margin: 0 -8px; border-radius: 8px; }

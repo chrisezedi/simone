@@ -38,7 +38,13 @@ from scriptwriter.review_page_data import (
 from scriptwriter.script_form import ScriptFrame
 from scriptwriter.storyboard_markdown import build_storyboard_markdown
 from scriptwriter.write_script import ScriptOutput
-from tests.scriptwriter.test_script_form import AIRPLANE_MODE_HOOK_OPTIONS, make_script_form
+from tests.scriptwriter.test_script_form import (
+    AIRPLANE_MODE_CLOSING_LINE,
+    AIRPLANE_MODE_HARD_WORDS,
+    AIRPLANE_MODE_HOOK_CHOICE_REASON,
+    AIRPLANE_MODE_HOOK_OPTIONS,
+    make_script_form,
+)
 
 FIXTURES_FOLDER = Path(__file__).parent / "fixtures"
 SCRIPTWRITER_DATASET_ID = "scriptwriter-dataset-id"
@@ -94,9 +100,9 @@ def marathon_failed_experiment_item() -> ExperimentItem:
     return load_experiment_item("experiment_item_credits_failed.json")
 
 
-def version_2_script_output_json() -> str:
-    """A version-2 output, saved the way ``run_on_dataset`` saves it: with hook options, an
-    answer and a narration."""
+def version_3_script_output_json() -> str:
+    """A version-3 output, saved the way ``run_on_dataset`` saves it: with hook options, the
+    reason for the chosen hook, an answer, a closing line, hard words and a narration."""
     frame = ScriptFrame(
         title="Hook",
         duration_seconds=3,
@@ -115,6 +121,20 @@ def version_2_script_output_json() -> str:
         script=script, storyboard_markdown=build_storyboard_markdown(script)
     )
     return json.dumps(script_output.model_dump(mode="json"))
+
+
+def version_2_script_output_json() -> str:
+    """A version-2 output: like version 3, but without the three fields version 3 added."""
+    saved_output = json.loads(version_3_script_output_json())
+    for field_added_in_version_3 in ("hook_choice_reason", "closing_line", "hard_words"):
+        del saved_output["script"][field_added_in_version_3]
+    return json.dumps(saved_output)
+
+
+def weathernext_experiment_item_with_version_3_output() -> ExperimentItem:
+    return change_experiment_item(
+        weathernext_experiment_item(), {"output": version_3_script_output_json()}
+    )
 
 
 def weathernext_experiment_item_with_version_2_output() -> ExperimentItem:
@@ -482,6 +502,9 @@ def test_a_script_written_before_version_2_is_read_with_no_hook_options_answer_o
     assert reviewed_brief.script.chosen_hook is None
     assert reviewed_brief.script.answer is None
     assert reviewed_brief.script.narration is None
+    assert reviewed_brief.script.hook_choice_reason is None
+    assert reviewed_brief.script.closing_line is None
+    assert reviewed_brief.script.hard_words is None
     assert len(reviewed_brief.script.frames) > 0
 
 
@@ -498,6 +521,20 @@ def test_a_version_2_script_is_read_with_its_hook_options_answer_and_narration()
         "Airplane mode doesn't always turn off Bluetooth.\nHere's why."
     )
     assert reviewed_brief.script.message == "Airplane mode turns off fewer radios than you think."
+    # Version 2 had no hook choice reason, closing line or hard words.
+    assert reviewed_brief.script.hook_choice_reason is None
+    assert reviewed_brief.script.closing_line is None
+    assert reviewed_brief.script.hard_words is None
+
+
+def test_a_version_3_script_is_read_with_its_hook_reason_closing_line_and_hard_words() -> None:
+    reviewed_brief = read_one_brief(weathernext_experiment_item_with_version_3_output())
+
+    assert reviewed_brief.error_detail is None
+    assert reviewed_brief.script is not None
+    assert reviewed_brief.script.hook_choice_reason == AIRPLANE_MODE_HOOK_CHOICE_REASON
+    assert reviewed_brief.script.closing_line == AIRPLANE_MODE_CLOSING_LINE
+    assert reviewed_brief.script.hard_words == AIRPLANE_MODE_HARD_WORDS
 
 
 def test_fact_id_lists_written_as_json_text_in_the_metadata_are_read_as_lists() -> None:

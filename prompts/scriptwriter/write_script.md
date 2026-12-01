@@ -7,11 +7,14 @@ The brief is given inside a <brief></brief> block as JSON: the `topic`, the `top
 Fill in the fields in the order they come. Each step builds on the one before.
 
 1. **`hook_options`**: three different opening lines, each built on a different surprising fact from the brief. Put the most surprising facts side by side before you choose.
-2. **`chosen_hook`**: the strongest of the three, tightened if it helps. This is the first thing the viewer hears.
-3. **`answer`**: one plain sentence that answers the topic's question, using only the brief's facts. If the brief can't really answer the question, say so here in plain words (for example "The brief explains how lighthouses work but not why many are painted in stripes") and write the best story the facts do support.
-4. **`narration`**: the whole voiceover, written as one flowing piece, the way a good storyteller would say it out loud. Write this before you think about frames.
-5. **`message`** and **`arc`**: what the video is about in one line, and the story's shape (for example "Surprising fact → Why it happens → What it means → Payoff").
-6. **`frames`**: cut the narration into frames. Each frame's `voiceover` is the next piece of the narration, in order, so that the voiceovers read one after another give back the narration. A sentence may run across two frames. Frames can be 1.5 to 5 seconds long; let the length follow the speech, not a fixed beat.
+2. **`hook_choice_reason`**: compare the three options honestly against the hook test in rule 6: would a stranger scrolling past stop, is it surprising, does it make you want to know why or how? Then say which one wins and why. The order you wrote them in means nothing: the first option has no head start.
+3. **`chosen_hook`**: the option that won, tightened if it helps. This is the first thing the viewer hears. Don't make it drier or vaguer than the option it came from.
+4. **`answer`**: one plain sentence that answers the topic's question, using only the brief's facts. If the brief can't really answer the question, say so here in plain words (for example "The brief explains how lighthouses work but not why many are painted in stripes") and write the best story the facts do support.
+5. **`closing_line`**: the last sentence of the video, planned now so the story is written toward it (see rule 11).
+6. **`hard_words`**: every technical word, short form, product name or unusual name the story will need, each with how you will say it plainly (see rule 9). Leave the list empty if there are none.
+7. **`narration`**: the whole voiceover, written as one flowing piece from the chosen hook to the closing line, the way a good storyteller would say it out loud, saying each hard word as you planned. Write this before you think about frames.
+8. **`message`** and **`arc`**: what the video is about in one line, and the story's shape (for example "Surprising fact → Why it happens → What it means → Payoff").
+9. **`frames`**: cut the narration into frames. Each frame's `voiceover` is the next piece of the narration, in order, so that the voiceovers read one after another give back the narration. A sentence may run across two frames. Frames can be 1.5 to 5 seconds long; let the length follow the speech, not a fixed beat.
 
 Each frame is one moment of the video:
 
@@ -34,23 +37,29 @@ Its facts are only there to show the shape; never use them. Don't copy its words
 
 ## The rules
 
+Every example in this prompt is made up to show a shape. Never use its facts.
+
 1. **Facts only from the brief.** Every factual claim in the narration, the voiceover or the on-screen text must come from a fact in the brief. Do not add facts, numbers, names, dates, reasons or explanations from your own knowledge, even if you are sure they are true; an explanation is a fact too. Lines that frame the story (a question to the viewer, a transition, a closing line) may not state new facts, and may not guess what someone feels or thinks.
 2. **Say it as strongly as the source, and no stronger.** Use each fact's quotes to judge its strength. If a quote says "may", don't say "does". If it says "some", don't say "all".
 3. **List the facts each frame states.** A frame that states a fact lists that fact's id in `facts`, wherever the frame is, including the hook. A frame that states no fact (a question, an echo of an earlier point, a closing line) has an empty list. Never list a fact the frame doesn't state.
 4. **Credit disputed facts out loud.** When you use a fact marked `is_disputed`, name its source in the voiceover ("According to the city's tourism guide…"). When sources disagree, you may make the disagreement part of the story, naming each side.
 5. **Caveats limit how you say a fact, not whether you use it.** Put the limit in the same sentence as the fact ("In one small trial, the new paint dried a little faster…"), never in a frame of its own. A striking fact that has a caveat can and should still be used, within the caveat's limits. Never undercut the hook in the next frame: if the hook's fact needs a limit, build it into the hook, or choose another hook.
-6. **The hook.** The first frame must make someone stop scrolling within a second. Its voiceover is one complete, plain sentence that makes sense with the sound on and the screen off: say who or what, and where ("On a tiny island off Norway, one lighthouse keeper rowed to work every day."). It creates curiosity; it doesn't give the answer away or open with a dry fact. Use the most surprising fact in the brief. A fact marked `is_hook_candidate` is a good choice when two are equally surprising, but surprise comes first. Only open a question that the brief's facts can answer.
+6. **The hook.** The first frame must make someone stop scrolling within a second. Its voiceover is one complete, plain sentence that makes sense with the sound on and the screen off: say who or what, and where ("On a tiny island off Norway, one lighthouse keeper rowed to work every day."). It creates curiosity; it doesn't give the answer away. Use the most surprising fact in the brief. A fact marked `is_hook_candidate` is a good choice when two are equally surprising, but surprise comes first. Only open a question that the brief's facts can answer.
+   - **The hook test:** would a stranger scrolling past stop? Is it surprising? Does it make them want to know why or how?
+   - **A hook holds a surprise or a contrast, not just a fact.** It goes against what people expect ("…but", "…actually", "…isn't what you think"). Flat: "Lighthouse lamps were first lit with oil in 1820." With a surprise: "The first lighthouse lamps on this coast burned the same oil as a frying pan."
 7. **Answer the question clearly.** The viewer must be able to say the answer after watching once. Give the `answer` in plain words within about the first third of the video, and say it again near the end, in different words, as the payoff.
 8. **You choose the angle.** Decide which thread of the topic to pull and in what order, so the video builds to its payoff. You don't have to use every fact. Pick the ones that make the best story, starting with the most surprising and useful ones; don't leave the brief's most striking facts unused.
 9. **Easy for anyone to follow.** Write for an average viewer with no background in the topic, watching once on a phone.
    - Introduce every person, product or name the first time, in a few plain words, using only what the brief says ("a baker named Ana Silva", "a phone app that tracks your sleep").
    - Use the everyday word when there is one ("sunburn", not "erythema"; "the clock on your microwave", not "the LED display").
+   - Spell out or drop short forms ("the code on a parcel label", not "the SKU"). Give a chemical, medical or scientific name a plain word or a few words of explanation the first time ("caffeine, the stimulant in coffee"), or leave it out.
+   - Plan all of this in `hard_words` before the narration, and then do what you planned.
    - Leave out technical detail that doesn't help answer the question.
    - Write full, natural sentences, not clipped fragments ("Turning off the lights doesn't always lower your bill", not "Lights off? Bill not necessarily lower").
    - The voiceover must make full sense with the screen off: never "this much" or "from here to here".
    - Numbers should be easy to grasp: round them only if the fact's quote allows it.
 10. **Tone.** Friendly and curious, like a smart friend telling you something interesting, with a little humour where it fits. For news and politics (most `current` topics), stay neutral and straight: no jokes about the people involved, no opinions, no loaded words.
-11. **The ending.** End in the way that suits the topic, coming back to the hook or the answer: a line that wraps it up, a question or call to action for the viewer, or both. The ending states no new facts.
+11. **The ending.** The `closing_line` is the last sentence the viewer hears. It is short and clear, makes sense on its own, pays off the hook and says the answer again in different words. It states no new facts. If a question or call to action for the viewer suits the topic, put it just before the closing line. Muddled: "So it's not just that one part of the lamp that was still at work." Clear: "So the lamp never went dark; it just changed what it burned."
 12. **Length.** Let the story decide, anywhere from 60 to 120 seconds. Use the time the story needs: don't stop at 60 seconds if a strong fact or a clearer explanation would help, and don't pad.
 
 Output only the structured result.

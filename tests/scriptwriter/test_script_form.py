@@ -7,26 +7,37 @@ import openai
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from scriptwriter.script_form import ScriptForm, ScriptFrame
+from scriptwriter.script_form import HardWord, ScriptForm, ScriptFrame
 
 AIRPLANE_MODE_HOOK_OPTIONS = [
     "Airplane mode doesn't always turn off Bluetooth.",
     "Your phone keeps one radio on in airplane mode.",
     "What does airplane mode really switch off?",
 ]
+AIRPLANE_MODE_HOOK_CHOICE_REASON = (
+    "The first is the most surprising: people expect airplane mode to turn everything off."
+)
+AIRPLANE_MODE_CLOSING_LINE = "So airplane mode is a pause for your cell signal, not an off switch."
+AIRPLANE_MODE_HARD_WORDS = [
+    HardWord(word="cellular radio", how_it_is_said="the part that talks to cell towers"),
+]
 
 
 def make_script_form(
     *, message: str, arc: str, frames: list[ScriptFrame], narration: str = ""
 ) -> ScriptForm:
-    """A version-2 script with these frames; its hook options and answer are about airplane
-    mode, and its narration is every frame's voiceover joined unless one is given."""
+    """A version-3 script with these frames; its hook options, answer, closing line and hard
+    words are about airplane mode, and its narration is every frame's voiceover joined unless
+    one is given."""
     if not narration:
         narration = " ".join(frame.voiceover for frame in frames)
     return ScriptForm(
         hook_options=AIRPLANE_MODE_HOOK_OPTIONS,
+        hook_choice_reason=AIRPLANE_MODE_HOOK_CHOICE_REASON,
         chosen_hook=AIRPLANE_MODE_HOOK_OPTIONS[0],
         answer="Airplane mode turns off the cell radio, but Wi-Fi and Bluetooth can stay on.",
+        closing_line=AIRPLANE_MODE_CLOSING_LINE,
+        hard_words=AIRPLANE_MODE_HARD_WORDS,
         narration=narration,
         message=message,
         arc=arc,
@@ -76,11 +87,16 @@ def test_a_frame_must_list_its_facts_even_when_there_are_none() -> None:
 
 
 def make_script_fields(frames: list[dict[str, object]]) -> dict[str, object]:
-    """Every field of a version-2 script, with these frames."""
+    """Every field of a version-3 script, with these frames."""
     return {
         "hook_options": AIRPLANE_MODE_HOOK_OPTIONS,
+        "hook_choice_reason": AIRPLANE_MODE_HOOK_CHOICE_REASON,
         "chosen_hook": AIRPLANE_MODE_HOOK_OPTIONS[0],
         "answer": "Airplane mode turns off the cell radio, but Wi-Fi and Bluetooth can stay on.",
+        "closing_line": AIRPLANE_MODE_CLOSING_LINE,
+        "hard_words": [
+            {"word": "cellular radio", "how_it_is_said": "the part that talks to cell towers"}
+        ],
         "narration": "Airplane mode doesn't always turn off Bluetooth. Here's why.",
         "message": "Airplane mode",
         "arc": "Hook → Ending",
@@ -117,14 +133,43 @@ def test_a_script_must_have_exactly_three_hook_options(hook_option_count: int) -
         ScriptForm.model_validate(script_fields)
 
 
-@pytest.mark.parametrize("version_2_field", ["hook_options", "chosen_hook", "answer", "narration"])
-def test_a_script_without_one_of_the_version_2_fields_is_rejected(version_2_field: str) -> None:
-    # Strict mode needs every field required, so none of the new fields may be left out.
+@pytest.mark.parametrize(
+    "planning_field",
+    [
+        "hook_options",
+        "hook_choice_reason",
+        "chosen_hook",
+        "answer",
+        "closing_line",
+        "hard_words",
+        "narration",
+    ],
+)
+def test_a_script_without_one_of_the_planning_fields_is_rejected(planning_field: str) -> None:
+    # Strict mode needs every field required, so none of the fields added in versions 2 and 3
+    # may be left out.
     script_fields = make_script_fields([make_frame_fields(3.0)])
-    del script_fields[version_2_field]
+    del script_fields[planning_field]
 
     with pytest.raises(ValidationError):
         ScriptForm.model_validate(script_fields)
+
+
+def test_a_script_with_no_hard_words_is_accepted() -> None:
+    # A story with no technical words, short forms or unusual names has nothing to plan.
+    script_fields = make_script_fields([make_frame_fields(3.0)])
+    script_fields["hard_words"] = []
+
+    assert ScriptForm.model_validate(script_fields).hard_words == []
+
+
+@pytest.mark.parametrize("missing_part", ["word", "how_it_is_said"])
+def test_a_hard_word_must_say_both_the_word_and_how_it_is_said(missing_part: str) -> None:
+    hard_word_fields = {"word": "UPC", "how_it_is_said": "left out; say 'barcode'"}
+    del hard_word_fields[missing_part]
+
+    with pytest.raises(ValidationError):
+        HardWord.model_validate(hard_word_fields)
 
 
 # --- the strict JSON schema the LLM client sends -------------------------------------------
@@ -149,16 +194,17 @@ def build_strict_schema_the_way_the_llm_client_does() -> dict[str, object]:
     return openai.pydantic_function_tool(ScriptForm)["function"].get("parameters", {})
 
 
-def test_the_strict_schema_builds_and_closes_both_objects() -> None:
+def test_the_strict_schema_builds_and_closes_every_object() -> None:
     schema = StrictSchemaWithDefinitions.model_validate(
         build_strict_schema_the_way_the_llm_client_does()
     )
-    frame_schema = schema.definitions["ScriptFrame"]
 
+    assert sorted(schema.definitions) == ["HardWord", "ScriptFrame"]
     assert schema.is_closed_to_extra_fields is False
-    assert frame_schema.is_closed_to_extra_fields is False
     assert sorted(schema.required) == sorted(schema.properties)
-    assert sorted(frame_schema.required) == sorted(frame_schema.properties)
+    for definition_name, definition_schema in schema.definitions.items():
+        assert definition_schema.is_closed_to_extra_fields is False, definition_name
+        assert sorted(definition_schema.required) == sorted(definition_schema.properties)
 
 
 def test_the_strict_schema_holds_the_three_shape_rules() -> None:
@@ -173,17 +219,21 @@ def test_the_strict_schema_holds_the_three_shape_rules() -> None:
     assert frame_schema.properties["duration_seconds"]["exclusiveMinimum"] == 0
 
 
-def test_the_model_fills_in_the_hook_the_answer_and_the_narration_before_the_frames() -> None:
+def test_the_model_plans_the_hook_answer_ending_and_hard_words_before_the_narration() -> None:
     # Structured output writes the fields in the schema's order, so this order makes the model
-    # pick its hook, answer the question and write the whole voiceover before cutting frames.
+    # compare its hooks and pick one, answer the question, plan the ending and the hard words,
+    # and only then write the whole voiceover and cut it into frames.
     schema = StrictSchemaWithDefinitions.model_validate(
         build_strict_schema_the_way_the_llm_client_does()
     )
 
     assert list(schema.properties) == [
         "hook_options",
+        "hook_choice_reason",
         "chosen_hook",
         "answer",
+        "closing_line",
+        "hard_words",
         "narration",
         "message",
         "arc",
