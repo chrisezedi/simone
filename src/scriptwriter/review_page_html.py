@@ -9,6 +9,10 @@ the header with the run's details and totals, the list of topics, then one secti
 with the script on the left and the brief on the right (stacked on a narrow screen). Fact tags
 in the script link to their facts, and each fact links back to the frames that use it.
 
+A script from version 2 of the scriptwriter also shows its hook options, its chosen hook, its
+answer and its whole narration above its frames. A script written before version 2 has none of
+them, and the page then shows no trace of them (no empty headings).
+
 The brief column shows only what the model was given (ADR 0019): no summary, angle or key
 points. Source links are added because they help the owner check a fact.
 
@@ -24,7 +28,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from scriptwriter.brief_to_model_input import list_source_ids_cited_by_fact
-from scriptwriter.review_page_data import ReviewedBrief, ScriptwriterRunDetails
+from scriptwriter.review_page_data import ReviewedBrief, SavedScript, ScriptwriterRunDetails
 from scriptwriter.review_page_layout import (
     CaveatWithFactTags,
     FactMarks,
@@ -38,7 +42,6 @@ from scriptwriter.review_page_layout import (
     fact_anchor,
     frame_anchor,
 )
-from scriptwriter.script_form import ScriptForm
 from simone.pipeline.schemas import Quote, Source
 
 REVIEW_PAGE_CSS_FILE = Path(__file__).with_name("review_page.css")
@@ -292,7 +295,8 @@ def render_brief_footer(
 
 
 def render_script_column(layout: ReviewedBriefLayout) -> str:
-    """The script: its message and arc, its frames, its length, and any unknown tags."""
+    """The script: its message and arc, its hook options, chosen hook, answer and narration
+    (version 2 only), its frames, its length, and any unknown tags."""
     script = layout.reviewed_brief.script
     timed_script = layout.timed_script
     # Both are checked, though they are None together, so the type checker knows neither is.
@@ -303,6 +307,7 @@ def render_script_column(layout: ReviewedBriefLayout) -> str:
         render_voiceover_only(script),
         render_column_intro_line("Message", script.message),
         render_column_intro_line("Arc", script.arc),
+        *list_version_2_parts(script),
     ]
     for timed_frame in timed_script.timed_frames:
         column_parts.append(render_frame(layout.brief_number, timed_frame))
@@ -311,8 +316,8 @@ def render_script_column(layout: ReviewedBriefLayout) -> str:
     return wrap_in("div", "\n".join(column_parts), class_name="script-column")
 
 
-def render_voiceover_only(script: ScriptForm) -> str:
-    """Every frame's voiceover in order, one line each, so the narration reads straight through.
+def render_voiceover_only(script: SavedScript) -> str:
+    """Every frame's voiceover in order, one line each, so the voiceover reads straight through.
 
     Hidden in the full view; the voiceover-only view shows this block instead of the frames.
     """
@@ -328,9 +333,90 @@ def render_failed_script(reviewed_brief: ReviewedBrief) -> str:
     return wrap_in("p", escape(f"No script: {reason}"), class_name="no-script")
 
 
-def render_column_intro_line(label: str, text: str) -> str:
-    """A line at the top of a column, such as "Message  Airplane mode turns off…"."""
-    return wrap_in("p", f"<b>{escape(label)}</b> {escape(text)}", class_name="column-intro")
+def render_column_intro_line(label: str, text: str, *, extra_class_name: str | None = None) -> str:
+    """A line at the top of a column, such as "Message  Airplane mode turns off…".
+
+    ``extra_class_name`` names what the line holds, e.g. "script-answer", for the tests and
+    the style.
+    """
+    class_name = "column-intro"
+    if extra_class_name is not None:
+        class_name = f"column-intro {extra_class_name}"
+    return wrap_in("p", f"<b>{escape(label)}</b> {escape(text)}", class_name=class_name)
+
+
+# --- the script's hook options, answer and narration (version 2 only) -----------------------------
+# Each part is left out, with no empty heading, for a script written before version 2. None of
+# them is a heading element: the voiceover-only view keeps the script column's headings, and
+# these parts must hide there.
+
+
+def list_version_2_parts(script: SavedScript) -> list[str]:
+    """The script's hook options, chosen hook, answer and narration, leaving out each one the
+    script doesn't have, so a script from before version 2 gets nothing, not even blank lines."""
+    version_2_parts = [
+        render_hook_options(script),
+        render_chosen_hook(script),
+        render_answer(script),
+        render_narration(script),
+    ]
+    return [part for part in version_2_parts if part]
+
+
+def render_hook_options(script: SavedScript) -> str:
+    """The three opening lines the model drafted, as a numbered list, the chosen one marked."""
+    if script.hook_options is None:
+        return ""
+    option_items: list[str] = []
+    for hook_option in script.hook_options:
+        option_items.append(render_hook_option(hook_option, script.chosen_hook))
+    label_line = wrap_in("p", "<b>Hook options</b>", class_name="column-intro")
+    option_list = wrap_in("ol", "\n".join(option_items))
+    return wrap_in("div", f"{label_line}\n{option_list}", class_name="hook-options")
+
+
+def render_hook_option(hook_option: str, chosen_hook: str | None) -> str:
+    """One hook option, marked "(chosen)" when the script opens with exactly it.
+
+    The model may improve an option before using it, so then no option is marked, and the
+    chosen hook's own line shows what was used.
+    """
+    if hook_option != chosen_hook:
+        return wrap_in("li", escape(hook_option), class_name="hook-option")
+    chosen_label = wrap_in("span", "(chosen)", class_name="chosen-label")
+    return wrap_in(
+        "li", f"{escape(hook_option)} {chosen_label}", class_name="hook-option hook-option-chosen"
+    )
+
+
+def render_chosen_hook(script: SavedScript) -> str:
+    """The line "Chosen hook  …": the opening line the script uses."""
+    if script.chosen_hook is None:
+        return ""
+    return render_column_intro_line(
+        "Chosen hook", script.chosen_hook, extra_class_name="chosen-hook"
+    )
+
+
+def render_answer(script: SavedScript) -> str:
+    """The line "Answer  …": the model's one-sentence answer to the topic's question."""
+    if script.answer is None:
+        return ""
+    return render_column_intro_line("Answer", script.answer, extra_class_name="script-answer")
+
+
+def render_narration(script: SavedScript) -> str:
+    """The whole voiceover as the model wrote it before cutting it into frames, one paragraph
+    per line (blank lines are dropped)."""
+    if script.narration is None:
+        return ""
+    narration_parts = [wrap_in("p", "<b>Narration</b>", class_name="column-intro")]
+    for narration_line in script.narration.splitlines():
+        if narration_line.strip():
+            narration_parts.append(
+                wrap_in("p", escape(narration_line.strip()), class_name="narration-paragraph")
+            )
+    return wrap_in("div", "\n".join(narration_parts), class_name="narration")
 
 
 def render_frame(brief_number: int, timed_frame: TimedFrame) -> str:

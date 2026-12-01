@@ -19,6 +19,7 @@ from scriptwriter.write_script import (
 from simone.llm.errors import StepName
 from simone.pipeline.prompt_store import FetchedPrompt
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
+from tests.scriptwriter.test_script_form import make_script_form
 
 WRITE_SCRIPT_PROMPT = FetchedPrompt(
     name="scriptwriter/write_script", version=3, text="You write scripts for reels."
@@ -26,7 +27,7 @@ WRITE_SCRIPT_PROMPT = FetchedPrompt(
 
 
 def make_script() -> ScriptForm:
-    return ScriptForm(
+    return make_script_form(
         message="Airplane mode turns off your phone's radios.",
         arc="Hook → Cause → Ending",
         frames=[

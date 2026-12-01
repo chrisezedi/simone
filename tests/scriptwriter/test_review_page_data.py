@@ -35,6 +35,10 @@ from scriptwriter.review_page_data import (
     find_scriptwriter_run,
     read_reviewed_briefs,
 )
+from scriptwriter.script_form import ScriptFrame
+from scriptwriter.storyboard_markdown import build_storyboard_markdown
+from scriptwriter.write_script import ScriptOutput
+from tests.scriptwriter.test_script_form import AIRPLANE_MODE_HOOK_OPTIONS, make_script_form
 
 FIXTURES_FOLDER = Path(__file__).parent / "fixtures"
 SCRIPTWRITER_DATASET_ID = "scriptwriter-dataset-id"
@@ -88,6 +92,35 @@ def el_nino_experiment_item() -> ExperimentItem:
 
 def marathon_failed_experiment_item() -> ExperimentItem:
     return load_experiment_item("experiment_item_credits_failed.json")
+
+
+def version_2_script_output_json() -> str:
+    """A version-2 output, saved the way ``run_on_dataset`` saves it: with hook options, an
+    answer and a narration."""
+    frame = ScriptFrame(
+        title="Hook",
+        duration_seconds=3,
+        scene="A phone on a tray table.",
+        voiceover="Airplane mode doesn't always turn off Bluetooth.",
+        on_screen_text="Bluetooth stays on?",
+        facts=["C9"],
+    )
+    script = make_script_form(
+        message="Airplane mode turns off fewer radios than you think.",
+        arc="Hook → Payoff",
+        frames=[frame],
+        narration="Airplane mode doesn't always turn off Bluetooth.\nHere's why.",
+    )
+    script_output = ScriptOutput(
+        script=script, storyboard_markdown=build_storyboard_markdown(script)
+    )
+    return json.dumps(script_output.model_dump(mode="json"))
+
+
+def weathernext_experiment_item_with_version_2_output() -> ExperimentItem:
+    return change_experiment_item(
+        weathernext_experiment_item(), {"output": version_2_script_output_json()}
+    )
 
 
 def change_experiment_item(
@@ -437,6 +470,34 @@ def test_an_ok_experiment_item_with_json_string_input_and_output_is_read_in_full
     assert reviewed_brief.error_detail is None
     assert reviewed_brief.trace_id == "71932b510a466c6f5f50bba74eb1231e"
     assert reviewed_brief.cost_usd == pytest.approx(0.0241386)
+
+
+def test_a_script_written_before_version_2_is_read_with_no_hook_options_answer_or_narration() -> (
+    None
+):
+    reviewed_brief = read_one_brief(weathernext_experiment_item())
+
+    assert reviewed_brief.script is not None
+    assert reviewed_brief.script.hook_options is None
+    assert reviewed_brief.script.chosen_hook is None
+    assert reviewed_brief.script.answer is None
+    assert reviewed_brief.script.narration is None
+    assert len(reviewed_brief.script.frames) > 0
+
+
+def test_a_version_2_script_is_read_with_its_hook_options_answer_and_narration() -> None:
+    reviewed_brief = read_one_brief(weathernext_experiment_item_with_version_2_output())
+
+    assert reviewed_brief.error_detail is None
+    assert reviewed_brief.script is not None
+    assert reviewed_brief.script.hook_options == AIRPLANE_MODE_HOOK_OPTIONS
+    assert reviewed_brief.script.chosen_hook == AIRPLANE_MODE_HOOK_OPTIONS[0]
+    assert reviewed_brief.script.answer is not None
+    assert reviewed_brief.script.answer.startswith("Airplane mode turns off the cell radio")
+    assert reviewed_brief.script.narration == (
+        "Airplane mode doesn't always turn off Bluetooth.\nHere's why."
+    )
+    assert reviewed_brief.script.message == "Airplane mode turns off fewer radios than you think."
 
 
 def test_fact_id_lists_written_as_json_text_in_the_metadata_are_read_as_lists() -> None:

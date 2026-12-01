@@ -24,6 +24,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 from scripts.push_prompts import PROMPTS_FOLDER
 from scriptwriter.run_on_dataset import (
@@ -39,7 +40,7 @@ from scriptwriter.startup_checks import (
     fetch_write_script_prompt,
 )
 from scriptwriter.write_script import ScriptwriterLLMClient
-from simone.config import SCRIPTWRITER_PINS, ConfigError, load_settings_from_env
+from simone.config import SCRIPTWRITER_PINS, ConfigError, Settings, load_settings_from_env
 from simone.llm.client import LLMClient
 from simone.pipeline.prompt_store import PromptFetcher
 
@@ -100,8 +101,17 @@ def default_run_name(now: datetime) -> str:
 def connect_to_services() -> ScriptwriterConnections:
     """Read the settings and build the clients. Makes no network call."""
     settings = load_settings_from_env()
+    return build_scriptwriter_connections(build_scriptwriter_llm_client(settings))
+
+
+def build_scriptwriter_llm_client(settings: Settings) -> LLMClient:
+    """The model client the scriptwriter writes with; it holds the run's one Langfuse client."""
     # Tracing stays on, unlike calibrate_judge, so each model call shows under its dataset item.
-    llm_client = LLMClient(settings, SCRIPTWRITER_PINS, tracing_enabled=True)
+    return LLMClient(settings, SCRIPTWRITER_PINS, tracing_enabled=True)
+
+
+def build_scriptwriter_connections(llm_client: LLMClient) -> ScriptwriterConnections:
+    """Every service the run talks to, all reached through the one LLM client."""
     return ScriptwriterConnections(
         llm_client=llm_client,
         langfuse_client=llm_client.langfuse,
@@ -136,7 +146,7 @@ def main(
         print(f"Couldn't start: {describe_unexpected_startup_error(error)}")
         return 2
     try:
-        run_summary = check_then_run(connections, run_options)
+        run_summary = check_then_run(connections, run_options, PROMPTS_FOLDER)
     except ScriptwriterStartupError as startup_error:
         print(f"Couldn't start: {startup_error}")
         return 2
@@ -207,10 +217,22 @@ def check_run_options(command_line_arguments: CommandLineArguments) -> None:
 # --- the run --------------------------------------------------------------------------------------
 
 
+def print_now(line: str) -> None:
+    """Print a line straight away, so each brief shows as soon as it finishes."""
+    print(line, flush=True)
+
+
 def check_then_run(
-    connections: ScriptwriterConnections, run_options: RunOptions
+    connections: ScriptwriterConnections,
+    run_options: RunOptions,
+    prompts_folder: Path,
+    print_line: Callable[[str], None] = print_now,
 ) -> ScriptwriterRunSummary:
     """Make the startup checks, then write every brief's script as one Langfuse experiment.
+
+    ``prompts_folder`` holds the prompt files checked against Langfuse. ``print_line`` prints
+    the line saying the run has started and one line per finished brief; another command can
+    pass its own to lay those lines out its way.
 
     Raises ``ScriptwriterStartupError`` when a check fails or anything unexpected goes wrong
     during the checks. An error during the run itself is not turned into one: by then the run
@@ -220,7 +242,7 @@ def check_then_run(
         # The checks cost nothing and are the likeliest to fail, so they all come before any
         # paid model call, and the prompt comes before the dataset, so a stale prompt never
         # starts a paid run.
-        check_scriptwriter_prompt_matches_production(PROMPTS_FOLDER, connections.prompt_fetcher)
+        check_scriptwriter_prompt_matches_production(prompts_folder, connections.prompt_fetcher)
         prompt = fetch_write_script_prompt(connections.prompt_fetcher)
         dataset_items_to_run = fetch_dataset_items_to_run(
             connections.langfuse_client, run_options.max_briefs_to_write
@@ -229,11 +251,14 @@ def check_then_run(
         raise
     except Exception as error:
         raise ScriptwriterStartupError(describe_unexpected_startup_error(error)) from None
-    print(
+    print_line(
         f"Writing {len(dataset_items_to_run)} scripts as '{run_options.run_name}' "
-        f"with {prompt.name} v{prompt.version}",
-        flush=True,
+        f"with {prompt.name} v{prompt.version}"
     )
+
+    def print_brief_outcome(brief_outcome: BriefOutcome) -> None:
+        print_line(describe_brief_outcome(brief_outcome))
+
     return run_scriptwriter_on_dataset(
         run_name=run_options.run_name,
         dataset_items_to_run=dataset_items_to_run,
@@ -247,15 +272,11 @@ def check_then_run(
 # --- what is printed ------------------------------------------------------------------------------
 
 
-def print_brief_outcome(brief_outcome: BriefOutcome) -> None:
-    """Print one finished brief: ``ok`` or ``error``, its topic, and the reason if it failed."""
+def describe_brief_outcome(brief_outcome: BriefOutcome) -> str:
+    """One finished brief: ``ok`` or ``error``, its topic, and the reason if it failed."""
     if brief_outcome.error_detail is None:
-        print(f"{brief_outcome.status:<5}  {brief_outcome.topic}", flush=True)
-        return
-    print(
-        f"{brief_outcome.status:<5}  {brief_outcome.topic}  ({brief_outcome.error_detail})",
-        flush=True,
-    )
+        return f"{brief_outcome.status:<5}  {brief_outcome.topic}"
+    return f"{brief_outcome.status:<5}  {brief_outcome.topic}  ({brief_outcome.error_detail})"
 
 
 def print_run_summary(run_summary: ScriptwriterRunSummary) -> None:

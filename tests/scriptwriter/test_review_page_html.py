@@ -24,6 +24,7 @@ from tests.scriptwriter.test_review_page_layout import (
     airplane_mode_gated_brief,
     make_reviewed_brief,
 )
+from tests.scriptwriter.test_script_form import AIRPLANE_MODE_HOOK_OPTIONS, make_script_form
 
 LANGFUSE_PROJECT_URL = "https://langfuse.example/project/project-1"
 RUN_DETAILS = ScriptwriterRunDetails(
@@ -155,7 +156,7 @@ def make_frame(
 
 def airplane_mode_script() -> ScriptForm:
     """Frame 1 uses C9, frame 2 uses C9 and C1 and a tag that is not in the brief (C99)."""
-    return ScriptForm(
+    return make_script_form(
         message="Airplane mode turns off fewer radios than you think.",
         arc="Hook → Twist → Payoff",
         frames=[
@@ -464,7 +465,9 @@ def test_a_malformed_source_url_is_plain_text_and_does_not_stop_the_page() -> No
 
 def test_script_tags_and_quotes_in_a_voiceover_or_a_quote_are_escaped() -> None:
     dangerous_text = '<script>alert("x")</script> & more'
-    script = ScriptForm(message="m", arc="a", frames=[make_frame(["C9"], voiceover=dangerous_text)])
+    script = make_script_form(
+        message="m", arc="a", frames=[make_frame(["C9"], voiceover=dangerous_text)], narration="n"
+    )
     brief = airplane_mode_gated_brief()
     first_fact = brief.claims[0]
     first_quote = first_fact.quotes[0].model_copy(update={"text": dangerous_text})
@@ -519,7 +522,7 @@ def test_the_page_is_one_standalone_file_with_its_style_inlined() -> None:
 
 def voiceover_only_script() -> ScriptForm:
     """Two frames with different voiceovers, so their order can be checked."""
-    return ScriptForm(
+    return make_script_form(
         message="Airplane mode turns off fewer radios than you think.",
         arc="Hook → Twist",
         frames=[
@@ -574,3 +577,145 @@ def test_the_switch_hides_everything_but_the_voiceover_when_it_is_ticked() -> No
     # The view changes with CSS alone (the page has no JavaScript), keyed on the ticked switch.
     assert "#show-voiceover-only:checked" in page_html
     assert ".voiceover-only" in page_html
+
+
+# --- the hook options, the answer and the narration (version 2) --------------------------------
+
+
+def version_2_script() -> ScriptForm:
+    """A version-2 script whose narration has two paragraphs and a blank line between them."""
+    return make_script_form(
+        message="Airplane mode turns off fewer radios than you think.",
+        arc="Hook → Payoff",
+        frames=[make_frame(["C9"], title="Hook", voiceover="Frame voiceover only.")],
+        narration="Airplane mode doesn't always turn off Bluetooth.\n\nHere's why it stays on.",
+    )
+
+
+def index_of_first_element_with_class(page: ParsedPage, class_name: str) -> int:
+    for element_index, element in enumerate(page.elements):
+        if class_name in element.attributes.get("class", "").split():
+            return element_index
+    raise AssertionError(f"no element with class {class_name}")
+
+
+def test_a_version_2_script_lists_its_three_hook_options_and_marks_the_chosen_one() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    [hook_options_block] = page.elements_with_class("hook-options")
+    assert "Hook options" in hook_options_block.text
+    hook_option_items = [
+        element
+        for element in page.elements
+        if element.tag == "li" and "hook-option" in element.attributes.get("class", "").split()
+    ]
+    assert [squash_spaces(item.text) for item in hook_option_items] == [
+        squash_spaces(f"{AIRPLANE_MODE_HOOK_OPTIONS[0]} (chosen)"),
+        AIRPLANE_MODE_HOOK_OPTIONS[1],
+        AIRPLANE_MODE_HOOK_OPTIONS[2],
+    ]
+    assert len(page.elements_with_class("hook-option-chosen")) == 1
+
+
+def test_the_chosen_hook_is_shown_on_its_own_even_when_it_improves_on_every_option() -> None:
+    improved_hook = "Airplane mode leaves Bluetooth on, and that's on purpose."
+    script = version_2_script().model_copy(update={"chosen_hook": improved_hook})
+
+    page = parse_page(render_page_for([make_reviewed_brief(script=script)]))
+
+    [chosen_hook_line] = page.elements_with_class("chosen-hook")
+    assert squash_spaces(chosen_hook_line.text) == f"Chosen hook {improved_hook}"
+    assert page.elements_with_class("hook-option-chosen") == []
+
+
+def test_a_version_2_script_shows_its_answer() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    [answer_line] = page.elements_with_class("script-answer")
+    assert squash_spaces(answer_line.text) == (
+        "Answer Airplane mode turns off the cell radio, but Wi-Fi and Bluetooth can stay on."
+    )
+
+
+def test_a_version_2_script_shows_its_narration_as_paragraphs() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    [narration_block] = page.elements_with_class("narration")
+    narration_paragraphs: list[str] = []
+    for paragraph in page.elements_with_class("narration-paragraph"):
+        narration_paragraphs.append(squash_spaces(paragraph.text))
+    # One paragraph per line of the narration; the blank line between them is dropped.
+    assert narration_paragraphs == [
+        "Airplane mode doesn't always turn off Bluetooth.",
+        "Here's why it stays on.",
+    ]
+    assert "Narration" in narration_block.text
+
+
+def test_the_hook_options_answer_and_narration_come_after_the_arc_and_before_the_frames() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    arc_index = max(
+        element_index
+        for element_index, element in enumerate(page.elements)
+        if "column-intro" in element.attributes.get("class", "").split()
+        and element.text.startswith("Arc")
+    )
+    hook_options_index = index_of_first_element_with_class(page, "hook-options")
+    answer_index = index_of_first_element_with_class(page, "script-answer")
+    narration_index = index_of_first_element_with_class(page, "narration")
+    first_frame_index = index_of_first_element_with_class(page, "frame")
+    assert arc_index < hook_options_index < answer_index < narration_index < first_frame_index
+
+
+def test_the_script_column_still_has_one_heading_so_the_new_parts_hide_in_voiceover_view() -> None:
+    # The voiceover-only view hides every part of the script column but its h3 heading and the
+    # voiceover, so the new parts must not bring headings of their own.
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    [script_column] = page.elements_with_class("script-column")
+    script_column_index = page.elements.index(script_column)
+    brief_column_index = index_of_first_element_with_class(page, "brief-column")
+    headings_in_script_column = [
+        element
+        for element in page.elements[script_column_index:brief_column_index]
+        if element.tag in ("h3", "h5", "h6")
+    ]
+    assert [element.text for element in headings_in_script_column] == ["Script"]
+
+
+def test_the_voiceover_only_view_reads_the_frames_not_the_narration() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=version_2_script())]))
+
+    [voiceover_only_block] = page.elements_with_class("voiceover-only")
+    assert squash_spaces(voiceover_only_block.text) == "Frame voiceover only."
+
+
+def test_a_script_written_before_version_2_shows_no_hook_options_answer_or_narration() -> None:
+    page = parse_page(render_page_for(read_briefs_of([weathernext_experiment_item()])))
+
+    assert page.elements_with_class("frame") != []
+    for version_2_class in ("hook-options", "chosen-hook", "script-answer", "narration"):
+        assert page.elements_with_class(version_2_class) == [], version_2_class
+    for version_2_label in ("Hook options", "Chosen hook", "Narration"):
+        assert version_2_label not in page.text
+
+
+def test_hook_options_the_answer_and_the_narration_are_escaped() -> None:
+    dangerous_text = '<script>alert("x")</script> & more'
+    script = version_2_script().model_copy(
+        update={
+            "hook_options": [dangerous_text, "b", "c"],
+            "chosen_hook": dangerous_text,
+            "answer": dangerous_text,
+            "narration": dangerous_text,
+        }
+    )
+
+    page_html = render_page_for([make_reviewed_brief(script=script)])
+    page = parse_page(page_html)
+
+    assert "<script" not in page_html
+    # Four times: the hook option, the chosen hook, the answer and the narration.
+    assert page_html.count("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; more") == 4
+    assert not any(element.tag == "script" for element in page.elements)

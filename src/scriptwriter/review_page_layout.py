@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from scriptwriter.review_page_data import ReviewedBrief
-from scriptwriter.script_form import ScriptForm, ScriptFrame
+from scriptwriter.script_form import ScriptFrame
 from scriptwriter.storyboard_markdown import (
     WIDE_ENOUGH_FOR_ANY_FLOAT,
     decimal_seconds_to_text,
@@ -168,7 +168,7 @@ def lay_out_reviewed_brief(brief_number: int, reviewed_brief: ReviewedBrief) -> 
     fact_ids_in_brief = set(list_fact_ids(facts))
     timed_script: TimedScript | None = None
     if reviewed_brief.script is not None:
-        timed_script = time_frames_and_tag_facts(reviewed_brief.script, fact_ids_in_brief)
+        timed_script = time_frames_and_tag_facts(reviewed_brief.script.frames, fact_ids_in_brief)
     facts_with_links: list[FactWithLinks] = []
     for fact in facts:
         facts_with_links.append(link_fact_to_frames(fact, reviewed_brief, timed_script))
@@ -202,9 +202,14 @@ def list_fact_ids(facts: list[Claim]) -> list[str]:
 # --- frame times and fact tags --------------------------------------------------------------------
 
 
-def time_frames_and_tag_facts(script: ScriptForm, fact_ids_in_brief: set[str]) -> TimedScript:
-    """Give each frame its start and end time (the first starts at 0) and its fact tags, each
-    tag saying whether its fact is in the brief.
+def time_frames_and_tag_facts(
+    frames: list[ScriptFrame], fact_ids_in_brief: set[str]
+) -> TimedScript:
+    """Give each of the script's frames its start and end time (the first starts at 0) and its
+    fact tags, each tag saying whether its fact is in the brief.
+
+    It takes the frames, not the whole script, because frames are the same in every version of
+    the scriptwriter, so this works for a script being written and a script read back alike.
 
     Each end time adds the frame's duration as the storyboard markdown writes it (rounded,
     never under 0.1 s) to its start, as a Decimal, so the last end time is exactly the
@@ -212,7 +217,7 @@ def time_frames_and_tag_facts(script: ScriptForm, fact_ids_in_brief: set[str]) -
     """
     timed_frames: list[TimedFrame] = []
     start_seconds = Decimal(0)
-    for frame_number, frame in enumerate(script.frames, start=1):
+    for frame_number, frame in enumerate(frames, start=1):
         # Added in the storyboard markdown's wide decimal context, as it adds its total, so a
         # huge duration is never rounded differently here.
         end_seconds = WIDE_ENOUGH_FOR_ANY_FLOAT.add(start_seconds, round_frame_duration(frame))

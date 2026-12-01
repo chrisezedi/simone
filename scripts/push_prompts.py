@@ -57,8 +57,9 @@ def langfuse_client() -> PromptSyncClient:
     return langfuse_from_env()
 
 
-def _reason(error: Exception) -> str:
-    """Safe to print: our own messages in full, otherwise the error type (and HTTP status)."""
+def describe_push_failure(error: Exception) -> str:
+    """Why a push failed, safe to print: our own messages in full, otherwise only the error's
+    type (and HTTP status), because its message could hold a key or a response body."""
     if isinstance(error, (ConfigError, PromptSyncError)):
         return str(error)
     if isinstance(error, ApiError) and error.status_code is not None:
@@ -91,7 +92,10 @@ def main(
             on_result=_print_result,
         )
     except Exception as error:  # any settings, Langfuse or network failure: stop, don't retry
-        print(f"Push failed: {_reason(error)} — fix it and re-run (pushed lines above stand)")
+        print(
+            f"Push failed: {describe_push_failure(error)} — fix it and re-run "
+            "(pushed lines above stand)"
+        )
         return 2
     return 0
 

@@ -11,6 +11,7 @@ import pytest
 
 from scriptwriter.script_form import ScriptForm, ScriptFrame
 from scriptwriter.storyboard_markdown import build_storyboard_markdown, format_seconds
+from tests.scriptwriter.test_script_form import make_script_form
 
 EM_DASH = "\N{EM DASH}"
 
@@ -112,7 +113,7 @@ def make_frame(
 def make_script(
     frames: list[ScriptFrame], *, message: str = "Airplane mode", arc: str = "Hook, Ending"
 ) -> ScriptForm:
-    return ScriptForm(message=message, arc=arc, frames=frames)
+    return make_script_form(message=message, arc=arc, frames=frames)
 
 
 # --- format_seconds ----------------------------------------------------------------------

@@ -8,7 +8,7 @@ C1 and C6 are disputed.
 import re
 
 from scriptwriter.brief_to_model_input import validate_brief
-from scriptwriter.review_page_data import ReviewedBrief
+from scriptwriter.review_page_data import ReviewedBrief, SavedScript
 from scriptwriter.review_page_layout import (
     FactMarks,
     FactTag,
@@ -24,6 +24,7 @@ from scriptwriter.script_form import ScriptForm, ScriptFrame
 from scriptwriter.storyboard_markdown import build_storyboard_markdown
 from simone.pipeline.schemas import GatedBrief
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
+from tests.scriptwriter.test_script_form import make_script_form
 
 AIRPLANE_MODE_TOPIC = "What happens to your phone when you turn on airplane mode?"
 
@@ -40,7 +41,14 @@ def make_frame(duration_seconds: float, fact_ids: list[str]) -> ScriptFrame:
 
 
 def make_script(frames: list[ScriptFrame]) -> ScriptForm:
-    return ScriptForm(message="Airplane mode turns off radios.", arc="Hook → End", frames=frames)
+    return make_script_form(
+        message="Airplane mode turns off radios.", arc="Hook → End", frames=frames
+    )
+
+
+def save_and_read_back(script: ScriptForm) -> SavedScript:
+    """The script as the review page reads it back from Langfuse, after it was saved as JSON."""
+    return SavedScript.model_validate_json(script.model_dump_json())
 
 
 def airplane_mode_gated_brief() -> GatedBrief:
@@ -62,10 +70,11 @@ def make_reviewed_brief(
         error_detail = "openrouter:write_script: credits (402)"
     else:
         storyboard_markdown = build_storyboard_markdown(script)
+    saved_script = None if script is None else save_and_read_back(script)
     return ReviewedBrief(
         topic=AIRPLANE_MODE_TOPIC,
         brief=brief or airplane_mode_gated_brief(),
-        script=script,
+        script=saved_script,
         storyboard_markdown=storyboard_markdown,
         error_detail=error_detail,
         trace_id="trace-1",
@@ -88,7 +97,7 @@ def read_storyboard_total_duration(storyboard_markdown: str) -> str:
 def test_the_first_frame_starts_at_zero_and_each_frame_starts_where_the_last_one_ended() -> None:
     script = make_script([make_frame(3, []), make_frame(2.5, []), make_frame(4, [])])
 
-    timed_script = time_frames_and_tag_facts(script, set())
+    timed_script = time_frames_and_tag_facts(script.frames, set())
 
     start_and_end_times: list[tuple[str, str]] = []
     for timed_frame in timed_script.timed_frames:
@@ -99,9 +108,7 @@ def test_the_first_frame_starts_at_zero_and_each_frame_starts_where_the_last_one
 
 
 def test_frames_are_numbered_from_one() -> None:
-    timed_script = time_frames_and_tag_facts(
-        make_script([make_frame(3, []), make_frame(2, [])]), set()
-    )
+    timed_script = time_frames_and_tag_facts([make_frame(3, []), make_frame(2, [])], set())
 
     frame_numbers: list[int] = []
     for timed_frame in timed_script.timed_frames:
@@ -114,7 +121,7 @@ def test_the_last_frame_ends_at_the_storyboard_total_even_with_awkward_durations
         [make_frame(2.95, []), make_frame(0.04, []), make_frame(0.25, []), make_frame(0.1, [])]
     )
 
-    timed_script = time_frames_and_tag_facts(script, set())
+    timed_script = time_frames_and_tag_facts(script.frames, set())
 
     storyboard_total = read_storyboard_total_duration(build_storyboard_markdown(script))
     assert timed_script.timed_frames[-1].end_seconds_text == storyboard_total

@@ -22,13 +22,16 @@ What Langfuse sends back, and why this module reads it the way it does:
   ``facts_removed_by_judges`` or ``facts_graded_false_by_owner`` keys at all.
 - A broken experiment item must never stop the page, so it becomes a ``ReviewedBrief`` that says
   what couldn't be read.
+- Scripts written before version 2 of the scriptwriter have no hook options, answer or
+  narration, so a saved script is read with ``SavedScript``, not the ``ScriptForm`` the model
+  fills in (see ``SavedScript`` for why).
 """
 
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from langfuse.api import (
     DatasetItem,
@@ -37,7 +40,7 @@ from langfuse.api import (
     ExperimentItemsResponse,
     ExperimentsResponse,
 )
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from scriptwriter.brief_to_model_input import (
     InvalidBriefError,
@@ -46,8 +49,8 @@ from scriptwriter.brief_to_model_input import (
     validate_brief,
 )
 from scriptwriter.run_on_dataset import SCRIPTWRITER_DATASET_NAME
-from scriptwriter.script_form import ScriptForm
-from scriptwriter.write_script import FailedScriptOutput, ScriptOutput, ScriptOutputForDatasetItem
+from scriptwriter.script_form import ScriptFrame
+from scriptwriter.write_script import FailedScriptOutput
 from simone.pipeline.schemas import GatedBrief
 
 # Langfuse requires a lower bound on start time when listing runs and their experiment items,
@@ -72,14 +75,58 @@ FACTS_UNSURE_BY_JUDGES_KEY = "facts_unsure_by_judges"
 FACTS_GRADED_FALSE_BY_OWNER_KEY = "facts_graded_false_by_owner"
 FACTS_REMOVED_BY_JUDGES_KEY = "facts_removed_by_judges"
 
-SCRIPT_OUTPUT_VALIDATOR: TypeAdapter[ScriptOutputForDatasetItem] = TypeAdapter(
-    ScriptOutputForDatasetItem
-)
-FACT_IDS_VALIDATOR: TypeAdapter[list[str]] = TypeAdapter(list[str])
-
 
 class ScriptwriterRunNotFoundError(Exception):
     """No scriptwriter run has the given name or label; the message is safe to print."""
+
+
+# --- reading a saved script -----------------------------------------------------------------------
+
+
+class SavedScript(BaseModel):
+    """A script as it was saved in Langfuse, by any version of the scriptwriter.
+
+    Why not read it as a ``ScriptForm``: OpenAI strict mode needs every field of the form the
+    model fills in to be required, so ``ScriptForm`` must require the hook options, answer and
+    narration that version 2 added. Scripts written before version 2 have none of them, and
+    would then fail to read. So the review page reads saved scripts with this model instead:
+    the same fields, but the version-2 ones are None for an older script, and the page leaves
+    them out. The frames are read with the same ``ScriptFrame`` the model fills in.
+
+    Unknown fields are still refused, as ``ScriptForm`` refuses them, so a script saved by a
+    newer version whose fields this page doesn't know is shown as unreadable, not half-shown.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Added in version 2; None for a script written before it. Not checked for three options:
+    # the page shows what was saved.
+    hook_options: list[str] | None = None
+    chosen_hook: str | None = None
+    answer: str | None = None
+    narration: str | None = None
+    # In every version.
+    message: str
+    arc: str
+    frames: list[ScriptFrame] = Field(min_length=1)
+
+
+class SavedScriptOutput(BaseModel):
+    """A saved output whose script was written: like ``write_script.ScriptOutput``, but its
+    script is read as a ``SavedScript``, so a script from before version 2 can be read too."""
+
+    status: Literal["ok"] = "ok"
+    script: SavedScript
+    storyboard_markdown: str
+
+
+# What a dataset item's saved output is read as: a script, or why there is none.
+SavedOutputForDatasetItem = SavedScriptOutput | FailedScriptOutput
+
+SAVED_OUTPUT_VALIDATOR: TypeAdapter[SavedOutputForDatasetItem] = TypeAdapter(
+    SavedOutputForDatasetItem
+)
+FACT_IDS_VALIDATOR: TypeAdapter[list[str]] = TypeAdapter(list[str])
 
 
 # --- the parts of the Langfuse client the review page uses ----------------------------------------
@@ -168,7 +215,7 @@ class ReviewedBrief:
 
     topic: str  # brief_to_model_input.UNREADABLE_TOPIC when the input can't be read
     brief: GatedBrief | None  # None when the input can't be read
-    script: ScriptForm | None  # None for a failed brief
+    script: SavedScript | None  # None for a failed brief
     storyboard_markdown: str | None
     error_detail: str | None  # why there is no script, or what couldn't be read
     trace_id: str | None
@@ -374,9 +421,9 @@ def read_reviewed_brief(experiment_item: ExperimentItem) -> ReviewedBrief:
     brief, brief_problem = read_brief_or_problem(unvalidated_brief)
     script_output = read_script_output(experiment_item.output)
     experiment_item_metadata = read_metadata(experiment_item.metadata)
-    script: ScriptForm | None = None
+    script: SavedScript | None = None
     storyboard_markdown: str | None = None
-    if isinstance(script_output, ScriptOutput):
+    if isinstance(script_output, SavedScriptOutput):
         script = script_output.script
         storyboard_markdown = script_output.storyboard_markdown
     return ReviewedBrief(
@@ -400,7 +447,7 @@ def read_reviewed_brief(experiment_item: ExperimentItem) -> ReviewedBrief:
 
 
 def describe_what_went_wrong(
-    brief_problem: str | None, script_output: ScriptOutputForDatasetItem
+    brief_problem: str | None, script_output: SavedOutputForDatasetItem
 ) -> str | None:
     """Why the brief or the script can't be shown, both reasons when both apply; None when all
     is well."""
@@ -424,7 +471,7 @@ def read_brief_or_problem(
         return None, str(invalid_brief_error)
 
 
-def read_script_output(unvalidated_output: object) -> ScriptOutputForDatasetItem:
+def read_script_output(unvalidated_output: object) -> SavedOutputForDatasetItem:
     """The saved output: the script, or why there is none.
 
     An output that can't be read becomes a ``FailedScriptOutput`` that says so, so the page
@@ -434,8 +481,8 @@ def read_script_output(unvalidated_output: object) -> ScriptOutputForDatasetItem
         return FailedScriptOutput(error_detail="no script output was saved")
     try:
         if isinstance(unvalidated_output, str):
-            return SCRIPT_OUTPUT_VALIDATOR.validate_json(unvalidated_output)
-        return SCRIPT_OUTPUT_VALIDATOR.validate_python(unvalidated_output)
+            return SAVED_OUTPUT_VALIDATOR.validate_json(unvalidated_output)
+        return SAVED_OUTPUT_VALIDATOR.validate_python(unvalidated_output)
     except ValidationError as validation_error:
         return FailedScriptOutput(error_detail=describe_unreadable_output(validation_error))
 
