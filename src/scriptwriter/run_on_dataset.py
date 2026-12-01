@@ -174,6 +174,7 @@ def run_scriptwriter_on_dataset(
     *,
     run_name: str,
     dataset_items_to_run: Sequence[DatasetItem],
+    dataset_brief_count: int,
     langfuse_client: ScriptwriterLangfuseClient,
     llm_client: ScriptwriterLLMClient,
     prompt: FetchedPrompt,
@@ -182,6 +183,8 @@ def run_scriptwriter_on_dataset(
     """Write a script for each given dataset item, as one Langfuse experiment named ``run_name``.
 
     Langfuse adds a timestamp to the name, so reusing a name never merges two runs.
+    ``dataset_brief_count`` is how many briefs the whole dataset has; the run's details say
+    "1 of 15" for a trial run on fewer, so it isn't mistaken for a full run.
     ``on_brief_finished`` is called once for each brief as soon as it finishes; if it raises,
     the error is logged and the run goes on.
     """
@@ -199,8 +202,11 @@ def run_scriptwriter_on_dataset(
         langfuse_client=langfuse_client,
         record_brief_outcome=record_brief_outcome,
     )
+    run_metadata = build_run_metadata(
+        prompt, briefs_run_count=len(dataset_items_to_run), dataset_brief_count=dataset_brief_count
+    )
     finished_experiment = start_langfuse_experiment(
-        langfuse_client, run_name, dataset_items_to_run, write_script_task, prompt
+        langfuse_client, run_name, dataset_items_to_run, write_script_task, run_metadata
     )
     return ScriptwriterRunSummary(
         run_name=finished_experiment.run_name,
@@ -216,7 +222,7 @@ def start_langfuse_experiment(
     run_name: str,
     dataset_items_to_run: Sequence[DatasetItem],
     write_script_task: TaskFunction,
-    prompt: FetchedPrompt,
+    run_metadata: dict[str, str],
 ) -> FinishedLangfuseExperiment:
     """Run the task on every given dataset item, with the code checks on each written script;
     returns once every one has finished."""
@@ -232,11 +238,13 @@ def start_langfuse_experiment(
         evaluators=list(CODE_CHECK_EVALUATORS),
         run_evaluators=[evaluate_code_check_pass_rates],
         max_concurrency=MAX_BRIEFS_WRITTEN_AT_ONCE,
-        metadata=build_run_metadata(prompt),
+        metadata=run_metadata,
     )
 
 
-def build_run_metadata(prompt: FetchedPrompt) -> dict[str, str]:
+def build_run_metadata(
+    prompt: FetchedPrompt, *, briefs_run_count: int, dataset_brief_count: int
+) -> dict[str, str]:
     """What produced this run's scripts, so two runs can be compared knowing what changed.
 
     Langfuse wants string values in run metadata.
@@ -248,6 +256,7 @@ def build_run_metadata(prompt: FetchedPrompt) -> dict[str, str]:
         "reasoning_effort": write_script_model_pin.reasoning_effort,
         "prompt": f"{prompt.name} v{prompt.version}",
         "dataset": SCRIPTWRITER_RUN_DATASET_NAME,
+        "briefs": f"{briefs_run_count} of {dataset_brief_count}",
     }
 
 

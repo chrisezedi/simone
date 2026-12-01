@@ -92,7 +92,8 @@ def test_a_prompt_that_cannot_be_fetched_stops_the_run() -> None:
 def test_every_dataset_item_is_run_when_there_is_no_maximum() -> None:
     dataset_items_to_run = fetch_dataset_items_to_run(langfuse_with_dataset(two_briefs()), None)
 
-    assert [dataset_item.id for dataset_item in dataset_items_to_run] == [
+    assert dataset_items_to_run.dataset_brief_count == 2
+    assert [dataset_item.id for dataset_item in dataset_items_to_run.items] == [
         "item-airplane-mode",
         "item-weathernext",
     ]
@@ -101,19 +102,27 @@ def test_every_dataset_item_is_run_when_there_is_no_maximum() -> None:
 def test_a_maximum_runs_only_the_first_dataset_items() -> None:
     dataset_items_to_run = fetch_dataset_items_to_run(langfuse_with_dataset(two_briefs()), 1)
 
-    assert [dataset_item.id for dataset_item in dataset_items_to_run] == ["item-airplane-mode"]
+    assert [dataset_item.id for dataset_item in dataset_items_to_run.items] == [
+        "item-airplane-mode"
+    ]
+    # The run's details say it covered only part of the dataset.
+    assert dataset_items_to_run.dataset_brief_count == 2
 
 
 def test_a_maximum_above_the_dataset_size_runs_every_dataset_item() -> None:
     dataset_items_to_run = fetch_dataset_items_to_run(langfuse_with_dataset(two_briefs()), 50)
 
-    assert len(dataset_items_to_run) == 2
+    assert len(dataset_items_to_run.items) == 2
 
 
 @pytest.mark.parametrize(
     ("langfuse_client", "expected_reason"),
     [
-        (FakeExperimentLangfuse(), "dataset scriptwriter/v2/dev not found in Langfuse"),
+        (
+            FakeExperimentLangfuse(),
+            r"dataset scriptwriter/v2/dev not found in Langfuse\. Create it with "
+            r"`uv run --env-file \.env python -m scripts\.create_scriptwriter_dataset_v2 --apply`",
+        ),
         (langfuse_with_dataset([]), "dataset scriptwriter/v2/dev has no items"),
         (
             FakeExperimentLangfuse(dataset_error=ConnectionError("refused")),

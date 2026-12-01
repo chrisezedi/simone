@@ -281,6 +281,7 @@ def run_on(
     run_scriptwriter_on_dataset(
         run_name="baseline",
         dataset_items_to_run=dataset_items,
+        dataset_brief_count=len(dataset_items),
         langfuse_client=langfuse_client,
         llm_client=llm_client,
         prompt=WRITE_SCRIPT_PROMPT,
@@ -439,6 +440,7 @@ def test_the_run_metadata_names_the_model_settings_prompt_version_and_dataset() 
         "reasoning_effort": "medium",
         "prompt": "scriptwriter/write_script v4",
         "dataset": "scriptwriter/v2/dev",
+        "briefs": "2 of 2",
     }
 
 
@@ -497,6 +499,7 @@ def test_the_summary_holds_the_full_run_name_the_link_and_the_counts() -> None:
     run_summary = run_scriptwriter_on_dataset(
         run_name="baseline",
         dataset_items_to_run=two_briefs(),
+        dataset_brief_count=2,
         langfuse_client=langfuse_with_dataset(two_briefs()),
         llm_client=llm_client,
         prompt=WRITE_SCRIPT_PROMPT,
@@ -518,6 +521,7 @@ def test_a_brief_skipped_by_langfuse_shows_as_not_reported() -> None:
     run_summary = run_scriptwriter_on_dataset(
         run_name="baseline",
         dataset_items_to_run=two_briefs(),
+        dataset_brief_count=2,
         langfuse_client=langfuse_client,
         llm_client=FakeLLMClient(),
         prompt=WRITE_SCRIPT_PROMPT,
@@ -538,6 +542,7 @@ def test_a_report_callback_that_raises_does_not_stop_the_run_or_lose_the_count()
     run_summary = run_scriptwriter_on_dataset(
         run_name="baseline",
         dataset_items_to_run=two_briefs(),
+        dataset_brief_count=2,
         langfuse_client=langfuse_client,
         llm_client=FakeLLMClient(),
         prompt=WRITE_SCRIPT_PROMPT,
@@ -594,6 +599,7 @@ def run_and_summarise(
     return run_scriptwriter_on_dataset(
         run_name="baseline",
         dataset_items_to_run=dataset_items,
+        dataset_brief_count=len(dataset_items),
         langfuse_client=langfuse_client,
         llm_client=llm_client,
         prompt=WRITE_SCRIPT_PROMPT,
@@ -675,3 +681,21 @@ def test_a_check_that_crashes_loses_only_its_own_scores(monkeypatch: pytest.Monk
     voiceover_tally = run_summary.code_check_tallies[2]
     assert voiceover_tally.check_name == "voiceover_fits_frame_duration"
     assert voiceover_tally.not_checked_count == 2
+
+
+def test_a_limited_run_says_in_its_details_how_many_of_the_datasets_briefs_it_covered() -> None:
+    langfuse_client = langfuse_with_dataset(two_briefs())
+
+    run_scriptwriter_on_dataset(
+        run_name="trial",
+        dataset_items_to_run=two_briefs()[:1],
+        dataset_brief_count=2,
+        langfuse_client=langfuse_client,
+        llm_client=FakeLLMClient(),
+        prompt=WRITE_SCRIPT_PROMPT,
+        on_brief_finished=FinishedBriefs().record,
+    )
+
+    run_metadata = langfuse_client.experiment_calls[0].metadata
+    assert run_metadata is not None
+    assert run_metadata["briefs"] == "1 of 2"

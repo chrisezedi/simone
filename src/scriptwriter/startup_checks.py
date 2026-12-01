@@ -13,6 +13,7 @@ The prompt is checked before the dataset is read, so a stale prompt never starts
 Each check raises ``ScriptwriterStartupError`` with a message that is safe to print.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from langfuse.api import DatasetItem, NotFoundError
@@ -33,6 +34,10 @@ from simone.prompt_sync import (
 )
 
 PUSH_PROMPTS_FIRST = f"Run `{PUSH_PROMPTS_COMMAND}` first."
+# How to create the run dataset when it's missing (ADR 0023).
+CREATE_RUN_DATASET_COMMAND = (
+    "uv run --env-file .env python -m scripts.create_scriptwriter_dataset_v2 --apply"
+)
 
 
 class ScriptwriterStartupError(Exception):
@@ -72,15 +77,25 @@ def fetch_write_script_prompt(prompt_fetcher: PromptFetcher) -> FetchedPrompt:
         raise ScriptwriterStartupError(prompt_error.error_detail()) from None
 
 
+@dataclass(frozen=True)
+class DatasetItemsToRun:
+    """The dataset items a run will write scripts for, and how many briefs the dataset has, so a
+    trial run on a few briefs can say so ("1 of 15")."""
+
+    items: list[DatasetItem]
+    dataset_brief_count: int
+
+
 def fetch_dataset_items_to_run(
     langfuse_client: ScriptwriterLangfuseClient, max_briefs_to_write: int | None
-) -> list[DatasetItem]:
+) -> DatasetItemsToRun:
     """The dataset's items in order: all of them (``None``), or the first ``max_briefs_to_write``
     for a cheap trial."""
     dataset_items = fetch_dataset_items(langfuse_client)
-    if max_briefs_to_write is None:
-        return dataset_items
-    return dataset_items[:max_briefs_to_write]
+    items_to_run = dataset_items
+    if max_briefs_to_write is not None:
+        items_to_run = dataset_items[:max_briefs_to_write]
+    return DatasetItemsToRun(items=items_to_run, dataset_brief_count=len(dataset_items))
 
 
 def fetch_dataset_items(langfuse_client: ScriptwriterLangfuseClient) -> list[DatasetItem]:
@@ -89,7 +104,8 @@ def fetch_dataset_items(langfuse_client: ScriptwriterLangfuseClient) -> list[Dat
         dataset = langfuse_client.get_dataset(SCRIPTWRITER_RUN_DATASET_NAME)
     except NotFoundError:
         raise ScriptwriterStartupError(
-            f"dataset {SCRIPTWRITER_RUN_DATASET_NAME} not found in Langfuse"
+            f"dataset {SCRIPTWRITER_RUN_DATASET_NAME} not found in Langfuse. "
+            f"Create it with `{CREATE_RUN_DATASET_COMMAND}`"
         ) from None
     except Exception as error:
         raise ScriptwriterStartupError(

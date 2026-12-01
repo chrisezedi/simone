@@ -246,7 +246,7 @@ def check_then_run(
         # starts a paid run.
         check_scriptwriter_prompt_matches_production(prompts_folder, connections.prompt_fetcher)
         prompt = fetch_write_script_prompt(connections.prompt_fetcher)
-        dataset_items_to_run = fetch_dataset_items_to_run(
+        dataset_items = fetch_dataset_items_to_run(
             connections.langfuse_client, run_options.max_briefs_to_write
         )
     except ScriptwriterStartupError:
@@ -254,7 +254,7 @@ def check_then_run(
     except Exception as error:
         raise ScriptwriterStartupError(describe_unexpected_startup_error(error)) from None
     print_line(
-        f"Writing {len(dataset_items_to_run)} scripts as '{run_options.run_name}' "
+        f"Writing {len(dataset_items.items)} scripts as '{run_options.run_name}' "
         f"with {prompt.name} v{prompt.version}"
     )
 
@@ -263,7 +263,8 @@ def check_then_run(
 
     return run_scriptwriter_on_dataset(
         run_name=run_options.run_name,
-        dataset_items_to_run=dataset_items_to_run,
+        dataset_items_to_run=dataset_items.items,
+        dataset_brief_count=dataset_items.dataset_brief_count,
         langfuse_client=connections.langfuse_client,
         llm_client=connections.llm_client,
         prompt=prompt,
