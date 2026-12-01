@@ -5,8 +5,8 @@ The model fills in a ``ScriptForm``; this module writes it out in the layout Hyp
 (``@hyperframes/core`` 0.9.58, ``parseStoryboard.ts``), so the owner can read each script in
 Langfuse and HyperFrames can later turn it into a video. Everything here is a pure function.
 
-``format_seconds`` is shared: the review page (feature 2) uses it too, so the times on the
-page and in the markdown always agree.
+``round_frame_duration`` and ``decimal_seconds_to_text`` are shared: the review page uses them
+too, so the frame times on the page and the durations in the markdown always agree.
 """
 
 import math

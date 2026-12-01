@@ -1,0 +1,138 @@
+/* The scriptwriter review page. Inlined into the page by review_page_html.py.
+   The palette and the light and dark themes are the grades page's (scripts/grades/page.css),
+   so the review pages look like one family. Its web fonts are left out so the page works
+   offline: these are fonts every computer already has. */
+
+:root {
+  color-scheme: light dark;
+  --paper: #f5f7fa;
+  --sheet: #ffffff;
+  --ink: #18212d;
+  --soft: #556273;
+  --rule: #d9dfe7;
+  --hair: #e9edf2;
+  --pass: #1d7a4c;
+  --pass-bg: #e3f3ea;
+  --fail: #c0352a;
+  --fail-bg: #fbe7e5;
+  --unsure: #a8670b;
+  --unsure-bg: #fbf0dc;
+  --link: #2852a3;
+  --serif: Georgia, "Times New Roman", serif;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #11161d;
+    --sheet: #171e27;
+    --ink: #e7ebf0;
+    --soft: #9aa6b4;
+    --rule: #2a3440;
+    --hair: #222b36;
+    --pass: #5cc994;
+    --pass-bg: #173326;
+    --fail: #f2776c;
+    --fail-bg: #3a1d1b;
+    --unsure: #e6b14f;
+    --unsure-bg: #382b12;
+    --link: #93b4f2;
+  }
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 15px/1.55 var(--sans);
+  /* Long words and URLs in model output or web quotes wrap instead of widening the page. */
+  overflow-wrap: anywhere;
+}
+a { color: var(--link); text-underline-offset: 2px; }
+a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 3px; }
+
+.page { max-width: 1400px; margin: 0 auto; padding: 32px 32px 120px; }
+
+/* --- the top of the page --- */
+.page-header h1 { font: 600 30px/1.15 var(--serif); margin: 0 0 4px; }
+.run-name { color: var(--soft); margin: 0 0 16px; word-break: break-word; }
+.run-details { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0 0 16px; }
+.run-details dt { color: var(--soft); }
+.run-details dd { margin: 0; }
+.run-totals { margin: 0 0 24px; font-weight: 600; }
+.topic-list { background: var(--sheet); border: 1px solid var(--rule); border-radius: 12px; padding: 16px 24px; margin: 0 0 32px; }
+.topic-list h2 { font: 600 15px/1.3 var(--sans); color: var(--soft); margin: 0 0 8px; }
+.topic-list ol { margin: 0; padding-left: 1.6em; }
+.topic-list li { margin: 4px 0; }
+.failed-label { margin-left: 8px; font-size: 12px; font-weight: 600; color: var(--fail); background: var(--fail-bg); padding: 1px 7px; border-radius: 4px; }
+
+/* --- one brief: the script beside the brief --- */
+.brief-section { background: var(--sheet); border: 1px solid var(--rule); border-radius: 14px; padding: 24px 28px; margin: 0 0 36px; }
+.brief-section > h2 { font: 600 24px/1.2 var(--serif); margin: 0 0 20px; }
+.brief-number { color: var(--soft); font: 600 14px var(--sans); display: block; margin-bottom: 4px; }
+.brief-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; }
+.brief-columns h3 { font: 600 13px/1.3 var(--sans); color: var(--soft); text-transform: uppercase; letter-spacing: .06em; margin: 0 0 12px; }
+.column-intro { margin: 0 0 4px; }
+.column-intro b { color: var(--soft); font-weight: 600; margin-right: 6px; }
+
+/* the script */
+.frame { border-top: 1px solid var(--hair); padding: 14px 8px; margin: 0 -8px; border-radius: 8px; }
+.frame h4 { font: 600 16px/1.3 var(--serif); margin: 0 0 6px; }
+.frame-time { font: 600 13px var(--sans); color: var(--soft); margin-right: 8px; font-variant-numeric: tabular-nums; }
+.frame p { margin: 4px 0; }
+.field-label { color: var(--soft); font-size: 13px; margin-right: 6px; }
+.fact-tags { font-size: 13px; color: var(--soft); }
+.fact-tag, .fact-tag-unknown { display: inline-block; font: 600 12px/1.4 var(--sans); border: 1px solid var(--rule); border-radius: 4px; padding: 0 5px; margin-left: 4px; }
+.fact-tag { text-decoration: none; }
+.fact-tag-unknown { color: var(--fail); border-style: dashed; }
+.script-length { border-top: 1px solid var(--hair); padding-top: 12px; color: var(--soft); }
+.unknown-tags { color: var(--fail); font-size: 13.5px; }
+.no-script { padding: 12px 16px; border-radius: 8px; background: var(--fail-bg); }
+
+/* the brief */
+.fact { border-top: 1px solid var(--hair); padding: 14px 8px; margin: 0 -8px; border-radius: 8px; }
+.fact-text { font: 500 16px/1.5 var(--serif); margin: 0; }
+.fact-id { font: 600 12px var(--sans); color: var(--soft); margin-right: 8px; }
+.marks { margin: 6px 0 0; }
+.mark { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 7px; border-radius: 4px; margin: 0 4px 2px 0; }
+.mark-hook { color: var(--pass); background: var(--pass-bg); }
+.mark-disputed, .mark-unsure { color: var(--unsure); background: var(--unsure-bg); }
+.mark-graded-false { color: var(--fail); background: var(--fail-bg); }
+.quote { margin: 8px 0 0; padding: 2px 0 2px 14px; border-left: 2px solid var(--rule); font: italic 15px/1.55 var(--serif); color: var(--soft); white-space: pre-line; }
+.sources { margin: 8px 0 0; padding-left: 1.1em; font-size: 13.5px; }
+.fact-usage { margin: 8px 0 0; font-size: 13.5px; }
+.fact-not-used { color: var(--soft); font-style: italic; }
+.caveats ul { margin: 0; padding-left: 1.1em; }
+.caveats li { margin: 6px 0; }
+.caveats, .removed-facts { border-top: 1px solid var(--rule); margin-top: 16px; padding-top: 12px; }
+.removed-facts { color: var(--soft); }
+.unreadable-brief { padding: 12px 16px; border-radius: 8px; background: var(--fail-bg); }
+
+.brief-footer { border-top: 1px solid var(--rule); margin-top: 20px; padding-top: 12px; color: var(--soft); font-size: 14px; display: flex; gap: 24px; flex-wrap: wrap; }
+
+/* A clicked fact tag or "Used in" link lands on its target and keeps it highlighted, so the eye
+   finds it. A lasting outline, not a fading flash, so it also shows with reduced motion. */
+.brief-section, .frame, .fact { scroll-margin-top: 16px; }
+.frame:target, .fact:target { background: var(--unsure-bg); outline: 2px solid var(--unsure); }
+
+/* On a narrow screen the brief goes under the script. */
+@media (max-width: 900px) {
+  .page { padding: 20px 16px 80px; }
+  .brief-section { padding: 18px 16px; }
+  .brief-columns { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The voiceover-only view. It needs no JavaScript: when the "Show only the voiceover" box
+   (#show-voiceover-only in review_page_html.py) is ticked, everything except each brief's
+   heading and its script's narration is hidden. */
+.view-switch { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 14px; cursor: pointer; }
+.voiceover-only { display: none; }
+.voiceover-only p { font: 18px/1.6 var(--serif); margin: 0 0 10px; }
+body:has(#show-voiceover-only:checked) .voiceover-only { display: block; }
+body:has(#show-voiceover-only:checked) .script-column > :not(h3, .voiceover-only),
+body:has(#show-voiceover-only:checked) .brief-column,
+body:has(#show-voiceover-only:checked) .brief-footer { display: none; }
+body:has(#show-voiceover-only:checked) .brief-columns { grid-template-columns: minmax(0, 1fr); }
