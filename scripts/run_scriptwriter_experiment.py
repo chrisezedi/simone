@@ -52,6 +52,7 @@ from scripts.run_scriptwriter import (
     check_then_run,
     describe_unexpected_startup_error,
 )
+from scriptwriter.code_check_evaluators import describe_check_tallies
 from scriptwriter.review_page_data import (
     ReviewedBrief,
     ScriptwriterRun,
@@ -285,8 +286,8 @@ def write_scripts(
     scriptwriter_connections: ScriptwriterConnections, run_options: RunOptions, clock: Clock
 ) -> ScriptwriterRunSummary:
     """Make run_scriptwriter's startup checks, then write each brief's script, printing one
-    line per brief and then a summary line. Raises ``StepFailedError`` when the run can't start
-    or stops part way."""
+    line per brief, a summary line, and the code checks' results. Raises ``StepFailedError``
+    when the run can't start or stops part way."""
 
     def print_run_line(line: str) -> None:
         print_detail_line(clock, line)
@@ -305,6 +306,8 @@ def write_scripts(
         reason = describe_unexpected_startup_error(error)
         raise StepFailedError(2, WRITE_STEP_NAME, reason) from None
     print_detail_line(clock, describe_run_summary(run_summary))
+    for check_line in describe_check_tallies(run_summary.code_check_tallies):
+        print_detail_line(clock, check_line)
     return run_summary
 
 

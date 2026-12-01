@@ -6,12 +6,19 @@ C1 and C6 are disputed.
 """
 
 import re
+from collections.abc import Sequence
 
+import pytest
+
+from scriptwriter import review_page_layout
 from scriptwriter.brief_to_model_input import validate_brief
+from scriptwriter.code_checks import CODE_CHECK_NAMES, CheckResult
 from scriptwriter.review_page_data import ReviewedBrief, SavedScript
 from scriptwriter.review_page_layout import (
+    CodeCheckOutcome,
     FactMarks,
     FactTag,
+    ReviewedBriefLayout,
     add_up_run_totals,
     brief_section_anchor,
     fact_anchor,
@@ -82,6 +89,7 @@ def make_reviewed_brief(
         fact_ids_unsure_by_judges=fact_ids_unsure_by_judges or [],
         fact_ids_graded_false_by_owner=fact_ids_graded_false_by_owner or [],
         fact_ids_removed_by_judges=fact_ids_removed_by_judges or [],
+        fact_ids_removed_by_owner=[],
     )
 
 
@@ -160,12 +168,15 @@ def test_a_fact_no_frame_uses_is_listed_as_unused() -> None:
             assert not fact_with_links.is_used_in_script
 
 
-def test_a_tag_that_matches_no_fact_in_the_brief_is_listed_as_unknown() -> None:
+def test_a_tag_that_matches_no_fact_in_the_brief_fails_the_fact_tags_check() -> None:
     script = make_script([make_frame(3, ["C9", "C99"])])
 
     layout = lay_out_reviewed_brief(1, make_reviewed_brief(script=script))
 
-    assert layout.unknown_fact_ids == ("C99",)
+    fact_tags_outcome = find_code_check_outcome(layout, "fact_tags_exist_in_brief")
+    assert fact_tags_outcome.result is not None
+    assert not fact_tags_outcome.result.passed
+    assert fact_tags_outcome.result.reason == "Frame 1 tags C99, which isn't in the brief"
     assert layout.timed_script is not None
     assert layout.timed_script.timed_frames[0].fact_tags == (
         FactTag(fact_id="C9", is_fact_in_brief=True),
@@ -206,12 +217,70 @@ def test_an_unreadable_brief_has_no_facts_and_every_tag_is_unknown() -> None:
         fact_ids_unsure_by_judges=[],
         fact_ids_graded_false_by_owner=[],
         fact_ids_removed_by_judges=[],
+        fact_ids_removed_by_owner=[],
     )
 
     layout = lay_out_reviewed_brief(1, unreadable_brief)
 
     assert layout.facts_with_links == ()
-    assert layout.unknown_fact_ids == ("C9",)
+    # With no brief there are no fact IDs to compare against, so the fact tags check can't run
+    # (a fail would wrongly blame the script); the other three still run.
+    fact_tags_outcome = find_code_check_outcome(layout, "fact_tags_exist_in_brief")
+    assert fact_tags_outcome.result is None
+    assert fact_tags_outcome.could_not_run_reason == "the brief couldn't be read"
+    for check_name in CODE_CHECK_NAMES[1:]:
+        assert find_code_check_outcome(layout, check_name).result is not None
+
+
+# --- code checks ----------------------------------------------------------------------------------
+
+
+def find_code_check_outcome(layout: ReviewedBriefLayout, check_name: str) -> CodeCheckOutcome:
+    [outcome] = [
+        outcome for outcome in layout.code_check_outcomes if outcome.check_name == check_name
+    ]
+    return outcome
+
+
+def test_a_written_script_gets_the_four_code_checks_in_order() -> None:
+    script = make_script([make_frame(3, ["C9"])])
+
+    layout = lay_out_reviewed_brief(1, make_reviewed_brief(script=script))
+
+    assert tuple(outcome.check_name for outcome in layout.code_check_outcomes) == CODE_CHECK_NAMES
+    # A 3-second script is far too short; the rest pass.
+    length_outcome = find_code_check_outcome(layout, "length_within_60_to_120_seconds")
+    assert length_outcome.result is not None
+    assert length_outcome.result.reason == "Total length 3 s"
+    assert find_code_check_outcome(layout, "fact_tags_exist_in_brief").result == CheckResult(
+        check_name="fact_tags_exist_in_brief",
+        passed=True,
+        reason=None,
+        limit="every fact tag is a fact in the brief",
+    )
+
+
+def test_a_failed_brief_gets_no_code_checks() -> None:
+    layout = lay_out_reviewed_brief(1, make_reviewed_brief(script=None))
+
+    assert layout.code_check_outcomes == ()
+
+
+def test_a_check_that_crashes_says_it_could_not_run_and_the_others_still_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def crashing_check(frames: Sequence[ScriptFrame]) -> CheckResult:
+        raise ValueError("something broke")
+
+    monkeypatch.setattr(review_page_layout, "check_voiceover_fits_frame_duration", crashing_check)
+    script = make_script([make_frame(3, ["C9"])])
+
+    layout = lay_out_reviewed_brief(1, make_reviewed_brief(script=script))
+
+    voiceover_outcome = find_code_check_outcome(layout, "voiceover_fits_frame_duration")
+    assert voiceover_outcome.result is None
+    assert voiceover_outcome.could_not_run_reason == "ValueError: something broke"
+    assert find_code_check_outcome(layout, "on_screen_text_is_short").result is not None
 
 
 # --- marks --------------------------------------------------------------------------------------

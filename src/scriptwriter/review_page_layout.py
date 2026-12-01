@@ -9,6 +9,9 @@ Everything here is a pure function that returns frozen dataclasses:
   the script's frames with their start and end times and fact tags, the brief's facts with
   their marks and the frames that use them, and the brief's caveats with their fact tags.
 - ``add_up_run_totals`` gives the counts and the cost for the top of the page.
+- Each written script also gets its four code checks (``code_checks``), run here while the page
+  is built rather than read back from Langfuse, so the page can never show a missing or stale
+  result (ADR 0025).
 - ``brief_section_anchor``, ``fact_anchor`` and ``frame_anchor`` name the page's link targets.
 
 Frame times use ``round_frame_duration`` and ``decimal_seconds_to_text`` from
@@ -19,16 +22,27 @@ A frame *uses* a fact when it tags the fact's ID; the page says "Used in: Frame 
 """
 
 import math
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
+from scriptwriter.code_checks import (
+    FACT_TAGS_EXIST_IN_BRIEF,
+    LENGTH_WITHIN_60_TO_120_SECONDS,
+    ON_SCREEN_TEXT_IS_SHORT,
+    VOICEOVER_FITS_FRAME_DURATION,
+    CheckResult,
+    check_fact_tags_exist_in_brief,
+    check_length_within_60_to_120_seconds,
+    check_on_screen_text_is_short,
+    check_voiceover_fits_frame_duration,
+)
 from scriptwriter.review_page_data import ReviewedBrief
 from scriptwriter.script_form import ScriptFrame
 from scriptwriter.storyboard_markdown import (
     WIDE_ENOUGH_FOR_ANY_FLOAT,
+    clean_fact_ids,
     decimal_seconds_to_text,
-    is_empty,
-    put_on_one_line,
     round_frame_duration,
 )
 from simone.pipeline.schemas import Cited, Claim, GatedBrief
@@ -100,12 +114,26 @@ class CaveatWithFactTags:
 
 
 @dataclass(frozen=True)
+class CodeCheckOutcome:
+    """One code check on one script, as the page shows it: its result, or why it couldn't run.
+
+    Exactly one of ``result`` and ``could_not_run_reason`` is set.
+    """
+
+    check_name: str
+    result: CheckResult | None
+    could_not_run_reason: str | None
+
+
+@dataclass(frozen=True)
 class ReviewedBriefLayout:
     """Everything one brief's section of the page shows.
 
-    For a failed brief ``timed_script`` is None and ``unused_fact_ids`` is empty: with no
-    script, "not used" would say nothing, so the page should show "No script" instead.
-    For a brief that can't be read ``facts_with_links`` is empty, so every tag is unknown.
+    For a failed brief ``timed_script`` is None, and ``unused_fact_ids`` and
+    ``code_check_outcomes`` are empty: with no script, "not used" would say nothing, so the page
+    shows "No script" instead.
+    For a brief that can't be read ``facts_with_links`` is empty, and the fact tags check can't
+    run.
     """
 
     brief_number: int  # from 1, in the order of the page
@@ -113,9 +141,10 @@ class ReviewedBriefLayout:
     timed_script: TimedScript | None
     facts_with_links: tuple[FactWithLinks, ...]
     caveats_with_fact_tags: tuple[CaveatWithFactTags, ...]
-    unknown_fact_ids: tuple[str, ...]  # tags that match no fact in the brief, in script order
+    code_check_outcomes: tuple[CodeCheckOutcome, ...]  # in CODE_CHECK_NAMES order
     unused_fact_ids: tuple[str, ...]  # facts of the brief that no frame uses
     fact_ids_removed_by_judges: tuple[str, ...]
+    fact_ids_removed_by_owner: tuple[str, ...]
 
     @property
     def has_script(self) -> bool:
@@ -178,9 +207,10 @@ def lay_out_reviewed_brief(brief_number: int, reviewed_brief: ReviewedBrief) -> 
         timed_script=timed_script,
         facts_with_links=tuple(facts_with_links),
         caveats_with_fact_tags=tag_facts_of_caveats(reviewed_brief.brief, fact_ids_in_brief),
-        unknown_fact_ids=list_unknown_fact_ids(timed_script),
+        code_check_outcomes=run_code_checks(reviewed_brief, fact_ids_in_brief),
         unused_fact_ids=list_unused_fact_ids(facts_with_links, timed_script),
         fact_ids_removed_by_judges=tuple(reviewed_brief.fact_ids_removed_by_judges),
+        fact_ids_removed_by_owner=tuple(reviewed_brief.fact_ids_removed_by_owner),
     )
 
 
@@ -240,9 +270,8 @@ def tag_facts_of_frame(frame: ScriptFrame, fact_ids_in_brief: set[str]) -> tuple
     """The frame's fact IDs, cleaned as the storyboard markdown cleans them, each listed once."""
     fact_tags: list[FactTag] = []
     tagged_fact_ids: set[str] = set()
-    for fact_id_as_written in frame.facts:
-        fact_id = put_on_one_line(fact_id_as_written)
-        if is_empty(fact_id) or fact_id in tagged_fact_ids:
+    for fact_id in clean_fact_ids(frame.facts):
+        if fact_id in tagged_fact_ids:
             continue
         tagged_fact_ids.add(fact_id)
         fact_tags.append(FactTag(fact_id=fact_id, is_fact_in_brief=fact_id in fact_ids_in_brief))
@@ -289,18 +318,6 @@ def does_frame_use_fact(timed_frame: TimedFrame, fact_id: str) -> bool:
     return any(fact_tag.fact_id == fact_id for fact_tag in timed_frame.fact_tags)
 
 
-def list_unknown_fact_ids(timed_script: TimedScript | None) -> tuple[str, ...]:
-    """The tags that match no fact in the brief, each once, in the order the script uses them."""
-    if timed_script is None:
-        return ()
-    unknown_fact_ids: list[str] = []
-    for timed_frame in timed_script.timed_frames:
-        for fact_tag in timed_frame.fact_tags:
-            if not fact_tag.is_fact_in_brief and fact_tag.fact_id not in unknown_fact_ids:
-                unknown_fact_ids.append(fact_tag.fact_id)
-    return tuple(unknown_fact_ids)
-
-
 def list_unused_fact_ids(
     facts_with_links: list[FactWithLinks], timed_script: TimedScript | None
 ) -> tuple[str, ...]:
@@ -312,6 +329,68 @@ def list_unused_fact_ids(
         if not fact_with_links.is_used_in_script:
             unused_fact_ids.append(fact_with_links.fact.id)
     return tuple(unused_fact_ids)
+
+
+# --- code checks ---------------------------------------------------------------------------------
+
+BRIEF_COULD_NOT_BE_READ = "the brief couldn't be read"
+
+
+def run_code_checks(
+    reviewed_brief: ReviewedBrief, fact_ids_in_brief: set[str]
+) -> tuple[CodeCheckOutcome, ...]:
+    """The four code checks on the brief's script, in the order the page shows them; none for a
+    failed brief.
+
+    Each check runs on its own, so one that crashes shows "couldn't run" and the others still
+    show their results. With no readable brief there are no fact IDs to compare tags against, so
+    the fact tags check doesn't run: a fail would wrongly blame the script.
+    """
+    if reviewed_brief.script is None:
+        return ()
+    frames = reviewed_brief.script.frames
+    is_brief_readable = reviewed_brief.brief is not None
+
+    def check_fact_tags(frames_to_check: Sequence[ScriptFrame]) -> CheckResult:
+        return check_fact_tags_exist_in_brief(frames_to_check, fact_ids_in_brief)
+
+    # Looked up here, not stored at import, so each name always means the current function.
+    checks_in_page_order: list[tuple[str, Callable[[Sequence[ScriptFrame]], CheckResult]]] = [
+        (FACT_TAGS_EXIST_IN_BRIEF, check_fact_tags),
+        (LENGTH_WITHIN_60_TO_120_SECONDS, check_length_within_60_to_120_seconds),
+        (VOICEOVER_FITS_FRAME_DURATION, check_voiceover_fits_frame_duration),
+        (ON_SCREEN_TEXT_IS_SHORT, check_on_screen_text_is_short),
+    ]
+    outcomes: list[CodeCheckOutcome] = []
+    for check_name, check_function in checks_in_page_order:
+        if check_name == FACT_TAGS_EXIST_IN_BRIEF and not is_brief_readable:
+            outcomes.append(
+                CodeCheckOutcome(
+                    check_name=check_name,
+                    result=None,
+                    could_not_run_reason=BRIEF_COULD_NOT_BE_READ,
+                )
+            )
+            continue
+        outcomes.append(run_one_code_check(check_name, check_function, frames))
+    return tuple(outcomes)
+
+
+def run_one_code_check(
+    check_name: str,
+    check_function: Callable[[Sequence[ScriptFrame]], CheckResult],
+    frames: Sequence[ScriptFrame],
+) -> CodeCheckOutcome:
+    """The check's result, or, if it crashes, why it couldn't run (the page is still built)."""
+    try:
+        result = check_function(frames)
+    except Exception as error:
+        return CodeCheckOutcome(
+            check_name=check_name,
+            result=None,
+            could_not_run_reason=f"{type(error).__name__}: {error}",
+        )
+    return CodeCheckOutcome(check_name=check_name, result=result, could_not_run_reason=None)
 
 
 # --- caveats --------------------------------------------------------------------------------------

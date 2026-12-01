@@ -40,6 +40,7 @@ from langfuse.api import (
     ExperimentItem,
     ExperimentItemsResponse,
     ExperimentsResponse,
+    NotFoundError,
 )
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
@@ -49,7 +50,10 @@ from scriptwriter.brief_to_model_input import (
     read_topic_or_placeholder,
     validate_brief,
 )
-from scriptwriter.run_on_dataset import SCRIPTWRITER_DATASET_NAME
+from scriptwriter.run_on_dataset import (
+    SCRIPTWRITER_HISTORY_DATASET_NAMES,
+    SCRIPTWRITER_RUN_DATASET_NAME,
+)
 from scriptwriter.script_form import HardWord, ScriptFrame
 from scriptwriter.write_script import FailedScriptOutput
 from simone.pipeline.schemas import GatedBrief
@@ -58,6 +62,12 @@ from simone.pipeline.schemas import GatedBrief
 # and it clips a run's start time to that bound. The first scriptwriter run was on 2026-11-30,
 # so starting the search a month earlier finds every run with its real start time.
 EARLIEST_SCRIPTWRITER_RUN_START = datetime(2026, 11, 1, tzinfo=UTC)
+
+# Runs are looked for on these datasets: new runs' dataset first, then the older ones.
+SCRIPTWRITER_DATASET_NAMES_TO_SEARCH = (
+    SCRIPTWRITER_RUN_DATASET_NAME,
+    *SCRIPTWRITER_HISTORY_DATASET_NAMES,
+)
 
 # What to fetch of each run: its own metadata holds the model, provider, reasoning effort and
 # prompt version.
@@ -75,6 +85,8 @@ COST_USD_KEY = "cost_usd"
 FACTS_UNSURE_BY_JUDGES_KEY = "facts_unsure_by_judges"
 FACTS_GRADED_FALSE_BY_OWNER_KEY = "facts_graded_false_by_owner"
 FACTS_REMOVED_BY_JUDGES_KEY = "facts_removed_by_judges"
+# Only in scriptwriter/v2/dev, whose briefs have the owner's false facts taken out (ADR 0023).
+FACTS_REMOVED_BY_OWNER_KEY = "facts_removed_by_owner"
 
 
 class ScriptwriterRunNotFoundError(Exception):
@@ -229,9 +241,18 @@ class ReviewedBrief:
     fact_ids_unsure_by_judges: list[str]
     fact_ids_graded_false_by_owner: list[str]
     fact_ids_removed_by_judges: list[str]
+    fact_ids_removed_by_owner: list[str]  # v2 briefs only; empty for v1 and live briefs
 
 
 # --- finding the run ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ExperimentOnDataset:
+    """A run found on one of the scriptwriter's datasets, with that dataset."""
+
+    experiment: Experiment
+    dataset: ScriptwriterDatasetForReview
 
 
 def find_scriptwriter_run(
@@ -239,23 +260,42 @@ def find_scriptwriter_run(
 ) -> ScriptwriterRun:
     """The run with this full name, or the newest run with this label.
 
-    Only runs on the scriptwriter's dataset are looked at.
+    Runs are looked for on the run dataset (v2) and the history datasets (v1), so older runs are
+    still found. A dataset that doesn't exist yet is skipped. The briefs' order comes from the
+    found run's own dataset.
     Raises ``ScriptwriterRunNotFoundError`` when there is none.
     """
-    dataset = langfuse_client.get_dataset(SCRIPTWRITER_DATASET_NAME)
-    matching_experiments = find_experiments_named(langfuse_client, dataset.id, run_name_or_label)
-    if not matching_experiments:
+    matching_runs: list[ExperimentOnDataset] = []
+    for dataset in list_existing_scriptwriter_datasets(langfuse_client):
+        for experiment in find_experiments_named(langfuse_client, dataset.id, run_name_or_label):
+            matching_runs.append(ExperimentOnDataset(experiment=experiment, dataset=dataset))
+    if not matching_runs:
+        searched_dataset_names = ", ".join(SCRIPTWRITER_DATASET_NAMES_TO_SEARCH)
         raise ScriptwriterRunNotFoundError(
-            f"no scriptwriter run named {run_name_or_label!r} on {SCRIPTWRITER_DATASET_NAME}"
+            f"no scriptwriter run named {run_name_or_label!r} on {searched_dataset_names}"
         )
     # Langfuse lists runs by their latest activity, not by when they started, so the newest
     # run is picked by its start time here.
-    newest_experiment = max(matching_experiments, key=read_run_start_time)
+    newest_run = max(matching_runs, key=lambda run: read_run_start_time(run.experiment))
     return ScriptwriterRun(
-        experiment_id=newest_experiment.id,
-        details=read_run_details(newest_experiment),
-        dataset_item_ids_in_order=list_dataset_item_ids(dataset),
+        experiment_id=newest_run.experiment.id,
+        details=read_run_details(newest_run.experiment),
+        dataset_item_ids_in_order=list_dataset_item_ids(newest_run.dataset),
     )
+
+
+def list_existing_scriptwriter_datasets(
+    langfuse_client: ReviewPageLangfuseClient,
+) -> list[ScriptwriterDatasetForReview]:
+    """The run dataset and the history datasets that exist in Langfuse, in that order."""
+    existing_datasets: list[ScriptwriterDatasetForReview] = []
+    for dataset_name in SCRIPTWRITER_DATASET_NAMES_TO_SEARCH:
+        try:
+            existing_datasets.append(langfuse_client.get_dataset(dataset_name))
+        except NotFoundError:
+            # Not created yet (v2 before its --apply): older runs must still be findable.
+            continue
+    return existing_datasets
 
 
 def find_experiments_named(
@@ -448,6 +488,9 @@ def read_reviewed_brief(experiment_item: ExperimentItem) -> ReviewedBrief:
         ),
         fact_ids_removed_by_judges=read_fact_ids(
             experiment_item_metadata, FACTS_REMOVED_BY_JUDGES_KEY
+        ),
+        fact_ids_removed_by_owner=read_fact_ids(
+            experiment_item_metadata, FACTS_REMOVED_BY_OWNER_KEY
         ),
     )
 

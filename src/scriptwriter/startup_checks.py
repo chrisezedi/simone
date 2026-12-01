@@ -17,7 +17,7 @@ from pathlib import Path
 
 from langfuse.api import DatasetItem, NotFoundError
 
-from scriptwriter.run_on_dataset import SCRIPTWRITER_DATASET_NAME, ScriptwriterLangfuseClient
+from scriptwriter.run_on_dataset import SCRIPTWRITER_RUN_DATASET_NAME, ScriptwriterLangfuseClient
 from scriptwriter.write_script import WRITE_SCRIPT_PROMPT_NAME
 from simone.pipeline.prompt_store import (
     FetchedPrompt,
@@ -86,16 +86,16 @@ def fetch_dataset_items_to_run(
 def fetch_dataset_items(langfuse_client: ScriptwriterLangfuseClient) -> list[DatasetItem]:
     """Every dataset item of the scriptwriter's dataset; stops the run if there are none."""
     try:
-        dataset = langfuse_client.get_dataset(SCRIPTWRITER_DATASET_NAME)
+        dataset = langfuse_client.get_dataset(SCRIPTWRITER_RUN_DATASET_NAME)
     except NotFoundError:
         raise ScriptwriterStartupError(
-            f"dataset {SCRIPTWRITER_DATASET_NAME} not found in Langfuse"
+            f"dataset {SCRIPTWRITER_RUN_DATASET_NAME} not found in Langfuse"
         ) from None
     except Exception as error:
         raise ScriptwriterStartupError(
-            f"could not fetch dataset {SCRIPTWRITER_DATASET_NAME} from Langfuse "
+            f"could not fetch dataset {SCRIPTWRITER_RUN_DATASET_NAME} from Langfuse "
             f"({type(error).__name__})"
         ) from None
     if not dataset.items:
-        raise ScriptwriterStartupError(f"dataset {SCRIPTWRITER_DATASET_NAME} has no items")
+        raise ScriptwriterStartupError(f"dataset {SCRIPTWRITER_RUN_DATASET_NAME} has no items")
     return list(dataset.items)

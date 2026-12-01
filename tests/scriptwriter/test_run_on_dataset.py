@@ -11,12 +11,22 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 import pytest
+from langfuse import Evaluation
 from langfuse.api import DatasetItem, NotFoundError
-from langfuse.experiment import ExperimentItem, TaskFunction
+from langfuse.experiment import (
+    EvaluatorFunction,
+    ExperimentItem,
+    ExperimentItemResult,
+    RunEvaluatorFunction,
+    TaskFunction,
+)
 from pydantic import BaseModel, JsonValue
 
+from scriptwriter import code_check_evaluators
+from scriptwriter.code_checks import CODE_CHECK_NAMES
 from scriptwriter.run_on_dataset import (
     BriefOutcome,
+    ScriptwriterRunSummary,
     build_write_script_task,
     run_scriptwriter_on_dataset,
 )
@@ -29,7 +39,7 @@ from tests.scriptwriter.test_write_script import make_script
 
 AIRPLANE_MODE_TOPIC = "What happens to your phone when you turn on airplane mode?"
 WEATHERNEXT_TOPIC = "What does Google's new WeatherNext 3 weather dataset release change?"
-DATASET_NAME = "scriptwriter/v1/dev"
+DATASET_NAME = "scriptwriter/v2/dev"
 WRITE_SCRIPT_PROMPT = FetchedPrompt(
     name="scriptwriter/write_script", version=4, text="You write scripts for reels."
 )
@@ -95,6 +105,7 @@ class FakeLLMClient:
 class FakeFinishedLangfuseExperiment:
     run_name: str
     experiment_url: str | None
+    item_results: list[ExperimentItemResult]
 
 
 @dataclass
@@ -109,6 +120,8 @@ class ExperimentCall:
     dataset_item_ids: list[str]
     max_concurrency: int
     metadata: dict[str, str] | None
+    evaluator_names: list[str]
+    run_evaluator_names: list[str]
 
 
 @dataclass
@@ -123,6 +136,9 @@ class FakeExperimentLangfuse:
     experiment_calls: list[ExperimentCall] = field(default_factory=list)
     outputs_by_dataset_item_id: dict[str, object] = field(default_factory=dict)
     span_metadata_by_dataset_item_id: dict[str, object] = field(default_factory=dict)
+    # The scores Langfuse would save: on each dataset item's trace, and on the run.
+    item_scores_by_dataset_item_id: dict[str, list[Evaluation]] = field(default_factory=dict)
+    run_scores: list[Evaluation] = field(default_factory=list)
 
     def get_dataset(self, name: str) -> FakeDataset:
         self.datasets_asked_for.append(name)
@@ -139,6 +155,8 @@ class FakeExperimentLangfuse:
         description: str | None,
         data: list[DatasetItem],
         task: TaskFunction,
+        evaluators: list[EvaluatorFunction],
+        run_evaluators: list[RunEvaluatorFunction],
         max_concurrency: int,
         metadata: dict[str, str] | None,
     ) -> FakeFinishedLangfuseExperiment:
@@ -149,29 +167,52 @@ class FakeExperimentLangfuse:
                 [dataset_item.id for dataset_item in data],
                 max_concurrency,
                 metadata,
+                [function_name(evaluator) for evaluator in evaluators],
+                [function_name(run_evaluator) for run_evaluator in run_evaluators],
             )
         )
-        asyncio.run(self.run_every_dataset_item(data, task, max_concurrency))
+        item_results = asyncio.run(
+            self.run_every_dataset_item(data, task, evaluators, max_concurrency)
+        )
+        # Like the SDK: a run evaluator that raises is logged and skipped.
+        for run_evaluator in run_evaluators:
+            try:
+                run_evaluator_result = run_evaluator(item_results=item_results)
+            except Exception:
+                continue
+            assert isinstance(run_evaluator_result, list), "our run evaluator returns a list"
+            self.run_scores.extend(run_evaluator_result)
         return FakeFinishedLangfuseExperiment(
-            run_name=f"{name} - 2026-11-30T14:30:00.000000Z", experiment_url="https://lf/run"
+            run_name=f"{name} - 2026-11-30T14:30:00.000000Z",
+            experiment_url="https://lf/run",
+            item_results=item_results,
         )
 
     async def run_every_dataset_item(
-        self, data: list[DatasetItem], task: TaskFunction, max_concurrency: int
-    ) -> None:
+        self,
+        data: list[DatasetItem],
+        task: TaskFunction,
+        evaluators: list[EvaluatorFunction],
+        max_concurrency: int,
+    ) -> list[ExperimentItemResult]:
         concurrency_limit = asyncio.Semaphore(max_concurrency)
-        await asyncio.gather(
+        item_results = await asyncio.gather(
             *(
-                self.run_one_dataset_item(dataset_item, task, concurrency_limit)
+                self.run_one_dataset_item(dataset_item, task, evaluators, concurrency_limit)
                 for dataset_item in data
             )
         )
+        return [item_result for item_result in item_results if item_result is not None]
 
     async def run_one_dataset_item(
-        self, dataset_item: DatasetItem, task: TaskFunction, concurrency_limit: asyncio.Semaphore
-    ) -> None:
+        self,
+        dataset_item: DatasetItem,
+        task: TaskFunction,
+        evaluators: list[EvaluatorFunction],
+        concurrency_limit: asyncio.Semaphore,
+    ) -> ExperimentItemResult | None:
         if dataset_item.id in self.dataset_item_ids_skipped_before_the_task:
-            return
+            return None
         async with concurrency_limit:
             CURRENT_DATASET_ITEM_ID.set(dataset_item.id)
             experiment_item: ExperimentItem = dataset_item
@@ -179,11 +220,42 @@ class FakeExperimentLangfuse:
             if asyncio.iscoroutine(task_output):
                 task_output = await task_output
             self.outputs_by_dataset_item_id[dataset_item.id] = task_output
+        evaluations = self.run_evaluators_like_the_sdk(dataset_item, task_output, evaluators)
+        self.item_scores_by_dataset_item_id[dataset_item.id] = evaluations
+        return ExperimentItemResult(
+            item=dataset_item, output=task_output, evaluations=evaluations, trace_id=None
+        )
+
+    def run_evaluators_like_the_sdk(
+        self, dataset_item: DatasetItem, task_output: object, evaluators: list[EvaluatorFunction]
+    ) -> list[Evaluation]:
+        """Call each evaluator with the SDK's keyword arguments. Like the SDK, an evaluator
+        that raises loses all of its own results, and the others still run."""
+        evaluations: list[Evaluation] = []
+        for evaluator in evaluators:
+            try:
+                evaluator_result = evaluator(
+                    input=dataset_item.input,
+                    output=task_output,
+                    expected_output=dataset_item.expected_output,
+                    metadata=dataset_item.metadata,
+                )
+            except Exception:
+                continue
+            assert isinstance(evaluator_result, list), "our evaluators return lists"
+            evaluations.extend(evaluator_result)
+        return evaluations
 
     def update_current_span(self, *, metadata: dict[str, float | None]) -> None:
         current_dataset_item_id = CURRENT_DATASET_ITEM_ID.get()
         assert current_dataset_item_id is not None, "only called inside a dataset item's task"
         self.span_metadata_by_dataset_item_id[current_dataset_item_id] = metadata
+
+
+def function_name(function: object) -> str:
+    name = getattr(function, "__name__", None)
+    assert isinstance(name, str)
+    return name
 
 
 def langfuse_with_dataset(dataset_items: list[DatasetItem]) -> FakeExperimentLangfuse:
@@ -352,7 +424,7 @@ def test_the_run_is_named_described_and_limited_to_five_briefs_at_once() -> None
 
     experiment_call = langfuse_client.experiment_calls[0]
     assert experiment_call.name == "baseline"
-    assert experiment_call.description == "Scriptwriter outputs on scriptwriter/v1/dev"
+    assert experiment_call.description == "Scriptwriter outputs on scriptwriter/v2/dev"
     assert experiment_call.max_concurrency == 5
 
 
@@ -366,7 +438,7 @@ def test_the_run_metadata_names_the_model_settings_prompt_version_and_dataset() 
         "provider": "openai",
         "reasoning_effort": "medium",
         "prompt": "scriptwriter/write_script v4",
-        "dataset": "scriptwriter/v1/dev",
+        "dataset": "scriptwriter/v2/dev",
     }
 
 
@@ -509,3 +581,97 @@ def test_an_experiment_item_that_is_not_a_dataset_item_becomes_an_error_output()
             "InvalidBriefError: experiment item is not a dataset item",
         )
     ]
+
+
+# --- the code checks run inside the experiment ----------------------------------------------------
+
+
+def run_and_summarise(
+    dataset_items: list[DatasetItem],
+    llm_client: FakeLLMClient,
+    langfuse_client: FakeExperimentLangfuse,
+) -> ScriptwriterRunSummary:
+    return run_scriptwriter_on_dataset(
+        run_name="baseline",
+        dataset_items_to_run=dataset_items,
+        langfuse_client=langfuse_client,
+        llm_client=llm_client,
+        prompt=WRITE_SCRIPT_PROMPT,
+        on_brief_finished=FinishedBriefs().record,
+    )
+
+
+def test_the_experiment_gets_one_evaluator_per_check_and_one_run_evaluator() -> None:
+    langfuse_client = langfuse_with_dataset(two_briefs())
+
+    run_on(two_briefs(), FakeLLMClient(), langfuse_client)
+
+    [experiment_call] = langfuse_client.experiment_calls
+    assert experiment_call.evaluator_names == [
+        "evaluate_fact_tags_exist_in_brief",
+        "evaluate_length_within_60_to_120_seconds",
+        "evaluate_voiceover_fits_frame_duration",
+        "evaluate_on_screen_text_is_short",
+    ]
+    assert experiment_call.run_evaluator_names == ["evaluate_code_check_pass_rates"]
+
+
+def test_each_written_script_gets_its_four_check_scores_and_a_failed_one_gets_none() -> None:
+    llm_client = FakeLLMClient(
+        failures_by_topic={AIRPLANE_MODE_TOPIC: LLMCallError("write_script", "http", "down", 503)}
+    )
+    langfuse_client = langfuse_with_dataset(two_briefs())
+
+    run_on(two_briefs(), llm_client, langfuse_client)
+
+    assert langfuse_client.item_scores_by_dataset_item_id["item-airplane-mode"] == []
+    weathernext_scores = langfuse_client.item_scores_by_dataset_item_id["item-weathernext"]
+    assert [score.name for score in weathernext_scores] == list(CODE_CHECK_NAMES)
+    assert {score.value for score in weathernext_scores} <= {"pass", "fail"}
+
+
+def test_the_run_gets_a_pass_rate_per_check() -> None:
+    langfuse_client = langfuse_with_dataset(two_briefs())
+
+    run_on(two_briefs(), FakeLLMClient(), langfuse_client)
+
+    assert [score.name for score in langfuse_client.run_scores] == [
+        f"{check_name}_pass_rate" for check_name in CODE_CHECK_NAMES
+    ]
+
+
+def test_the_summary_counts_the_checks_from_the_finished_run() -> None:
+    llm_client = FakeLLMClient(
+        failures_by_topic={AIRPLANE_MODE_TOPIC: LLMCallError("write_script", "http", "down", 503)}
+    )
+    langfuse_client = langfuse_with_dataset(two_briefs())
+
+    run_summary = run_and_summarise(two_briefs(), llm_client, langfuse_client)
+
+    assert tuple(tally.check_name for tally in run_summary.code_check_tallies) == CODE_CHECK_NAMES
+    for tally in run_summary.code_check_tallies:
+        assert tally.written_count == 1
+        assert tally.without_script_count == 1
+        assert tally.not_checked_count == 0
+
+
+def test_a_check_that_crashes_loses_only_its_own_scores(monkeypatch: pytest.MonkeyPatch) -> None:
+    def crashing_check(frames: object) -> object:
+        raise RuntimeError("the check broke")
+
+    monkeypatch.setattr(
+        code_check_evaluators, "check_voiceover_fits_frame_duration", crashing_check
+    )
+    langfuse_client = langfuse_with_dataset(two_briefs())
+
+    run_summary = run_and_summarise(two_briefs(), FakeLLMClient(), langfuse_client)
+
+    airplane_mode_scores = langfuse_client.item_scores_by_dataset_item_id["item-airplane-mode"]
+    assert [score.name for score in airplane_mode_scores] == [
+        "fact_tags_exist_in_brief",
+        "length_within_60_to_120_seconds",
+        "on_screen_text_is_short",
+    ]
+    voiceover_tally = run_summary.code_check_tallies[2]
+    assert voiceover_tally.check_name == "voiceover_fits_frame_duration"
+    assert voiceover_tally.not_checked_count == 2

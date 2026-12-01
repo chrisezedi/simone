@@ -10,6 +10,7 @@ too, so the frame times on the page and the durations in the markdown always agr
 """
 
 import math
+from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Context, Decimal
 
 from scriptwriter.script_form import ScriptForm, ScriptFrame
@@ -106,16 +107,23 @@ def round_frame_duration(frame: ScriptFrame) -> Decimal:
 
 
 def format_total_duration(frames: list[ScriptFrame]) -> str:
-    # The total adds up the frame durations as they are written (already rounded), not the
-    # raw form values, so the numbers in the markdown always add up exactly. Adding Decimals
-    # also avoids float sums like 0.1 + 0.2 = 0.30000000000000004.
+    return decimal_seconds_to_text(add_up_rounded_frame_durations(frames))
+
+
+def add_up_rounded_frame_durations(frames: Sequence[ScriptFrame]) -> Decimal:
+    """The script's total length, adding up each frame's duration as it is written (rounded).
+
+    The total adds up the rounded durations, not the raw form values, so the numbers in the
+    markdown always add up exactly. Adding Decimals also avoids float sums like
+    0.1 + 0.2 = 0.30000000000000004. The code checks and the review page use this same total.
+    """
     total_rounded_seconds = Decimal(0)
     for frame in frames:
         frame_rounded_seconds = round_frame_duration(frame)
         total_rounded_seconds = WIDE_ENOUGH_FOR_ANY_FLOAT.add(
             total_rounded_seconds, frame_rounded_seconds
         )
-    return decimal_seconds_to_text(total_rounded_seconds)
+    return total_rounded_seconds
 
 
 def build_frame_section(frame_number: int, frame: ScriptFrame) -> str:
@@ -131,14 +139,23 @@ def build_frame_section(frame_number: int, frame: ScriptFrame) -> str:
 
 def format_fact_ids(fact_ids_stated_in_frame: list[str]) -> str:
     """Write the fact IDs as "C1, C4", leaving out any that are empty; "none" if none are left."""
-    cleaned_fact_ids: list[str] = []
-    for fact_id in fact_ids_stated_in_frame:
-        cleaned_fact_id = put_on_one_line(fact_id)
-        if not is_empty(cleaned_fact_id):
-            cleaned_fact_ids.append(cleaned_fact_id)
+    cleaned_fact_ids = clean_fact_ids(fact_ids_stated_in_frame)
     if not cleaned_fact_ids:
         return EMPTY_VALUE
     return ", ".join(cleaned_fact_ids)
+
+
+def clean_fact_ids(fact_ids_as_written: list[str]) -> list[str]:
+    """Each fact ID put on one line and trimmed, in order, leaving out any that are empty.
+
+    Duplicates are kept. The code checks and the review page clean tags with this too.
+    """
+    cleaned_fact_ids: list[str] = []
+    for fact_id in fact_ids_as_written:
+        cleaned_fact_id = put_on_one_line(fact_id)
+        if not is_empty(cleaned_fact_id):
+            cleaned_fact_ids.append(cleaned_fact_id)
+    return cleaned_fact_ids
 
 
 def put_on_one_line(text: str) -> str:

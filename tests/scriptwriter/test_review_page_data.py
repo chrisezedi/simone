@@ -26,6 +26,7 @@ from langfuse.api import (
     ExperimentItem,
     ExperimentItemsResponse,
     ExperimentsResponse,
+    NotFoundError,
 )
 
 from scriptwriter.brief_to_model_input import UNREADABLE_TOPIC
@@ -48,6 +49,9 @@ from tests.scriptwriter.test_script_form import (
 
 FIXTURES_FOLDER = Path(__file__).parent / "fixtures"
 SCRIPTWRITER_DATASET_ID = "scriptwriter-dataset-id"
+RUN_DATASET_ID = "scriptwriter-v2-dataset-id"
+RUN_DATASET_NAME = "scriptwriter/v2/dev"
+HISTORY_DATASET_NAME = "scriptwriter/v1/dev"
 OTHER_DATASET_ID = "simone-dataset-id"
 WEATHERNEXT_DATASET_ITEM_ID = "scriptwriter-v1-b_01M89HGYD4D9XBC1KHZ493YY6G"
 EL_NINO_DATASET_ITEM_ID = "scriptwriter-v1-b_01M8M8DCZ08ZSGDS9MSGE4MQQ1"
@@ -243,13 +247,17 @@ class FakeLangfuseApi:
 
 @dataclass
 class FakeLangfuseClient:
+    """Hands out datasets by name; a missing one raises ``NotFoundError``, as Langfuse does."""
+
     api: FakeLangfuseApi
-    dataset: FakeDataset
+    datasets_by_name: dict[str, FakeDataset]
     requested_dataset_names: list[str] = field(default_factory=list)
 
     def get_dataset(self, name: str) -> FakeDataset:
         self.requested_dataset_names.append(name)
-        return self.dataset
+        if name not in self.datasets_by_name:
+            raise NotFoundError(body="not found")
+        return self.datasets_by_name[name]
 
 
 def make_dataset_item(dataset_item_id: str) -> DatasetItem:
@@ -287,9 +295,12 @@ def make_langfuse_client(
     experiments_api = FakeExperimentsApi(
         experiments=experiments or [], experiment_items=experiment_items or []
     )
+    # By default only v1 exists, as before scriptwriter/v2/dev is created.
     return FakeLangfuseClient(
         api=FakeLangfuseApi(experiments=experiments_api),
-        dataset=FakeDataset(id=SCRIPTWRITER_DATASET_ID, items=dataset_items),
+        datasets_by_name={
+            HISTORY_DATASET_NAME: FakeDataset(id=SCRIPTWRITER_DATASET_ID, items=dataset_items)
+        },
     )
 
 
@@ -367,7 +378,7 @@ def test_a_newer_run_with_the_same_label_on_another_dataset_is_ignored() -> None
     run = find_scriptwriter_run(langfuse_client, "baseline")
 
     assert run.details.run_name == "baseline - 2026-11-30T14:10:06.060550Z"
-    assert langfuse_client.requested_dataset_names == ["scriptwriter/v1/dev"]
+    assert langfuse_client.requested_dataset_names == [RUN_DATASET_NAME, HISTORY_DATASET_NAME]
     for request in langfuse_client.api.experiments.experiment_list_requests:
         assert request["dataset_id"] == SCRIPTWRITER_DATASET_ID
 
@@ -387,6 +398,87 @@ def test_a_run_on_a_later_page_of_experiments_is_found() -> None:
 
     assert run.details.run_name == "late - 2026-11-30T14:12:49.548384Z"
     assert len(langfuse_client.api.experiments.experiment_list_requests) == 3
+
+
+# --- finding the run in the run dataset (v2) and the history datasets (v1) -----------------------
+
+
+def add_run_dataset(
+    langfuse_client: FakeLangfuseClient, dataset_item_ids: list[str]
+) -> FakeLangfuseClient:
+    """Give the fake client scriptwriter/v2/dev too, holding these items in this order."""
+    dataset_items = [make_dataset_item(dataset_item_id) for dataset_item_id in dataset_item_ids]
+    langfuse_client.datasets_by_name[RUN_DATASET_NAME] = FakeDataset(
+        id=RUN_DATASET_ID, items=dataset_items
+    )
+    return langfuse_client
+
+
+def test_a_run_on_the_v2_dataset_is_found_with_v2s_brief_order() -> None:
+    langfuse_client = add_run_dataset(
+        make_langfuse_client(
+            experiments=[
+                make_experiment(
+                    "v4 - 2026-12-02T10:00:00.000000Z",
+                    "2026-12-02T10:00:00Z",
+                    dataset_id=RUN_DATASET_ID,
+                )
+            ]
+        ),
+        ["scriptwriter-v2-a", "scriptwriter-v2-b"],
+    )
+
+    run = find_scriptwriter_run(langfuse_client, "v4")
+
+    assert run.details.run_name == "v4 - 2026-12-02T10:00:00.000000Z"
+    assert run.dataset_item_ids_in_order == ("scriptwriter-v2-a", "scriptwriter-v2-b")
+
+
+def test_an_older_run_on_v1_is_still_found_with_v1s_brief_order() -> None:
+    langfuse_client = add_run_dataset(
+        make_langfuse_client(
+            experiments=[
+                make_experiment(
+                    "scriptwriter-v3 - 2026-12-01T14:48:05.129595Z", "2026-12-01T14:48:05Z"
+                )
+            ],
+            dataset_item_ids=[EL_NINO_DATASET_ITEM_ID, WEATHERNEXT_DATASET_ITEM_ID],
+        ),
+        ["scriptwriter-v2-a"],
+    )
+
+    run = find_scriptwriter_run(langfuse_client, "scriptwriter-v3")
+
+    assert run.dataset_item_ids_in_order == (EL_NINO_DATASET_ITEM_ID, WEATHERNEXT_DATASET_ITEM_ID)
+
+
+def test_a_label_on_both_datasets_finds_the_newest_run_across_both() -> None:
+    langfuse_client = add_run_dataset(
+        make_langfuse_client(
+            experiments=[
+                make_experiment("rerun - 2026-12-01T09:00:00.000000Z", "2026-12-01T09:00:00Z"),
+                make_experiment(
+                    "rerun - 2026-12-02T09:00:00.000000Z",
+                    "2026-12-02T09:00:00Z",
+                    dataset_id=RUN_DATASET_ID,
+                ),
+            ]
+        ),
+        ["scriptwriter-v2-a"],
+    )
+
+    run = find_scriptwriter_run(langfuse_client, "rerun")
+
+    assert run.details.run_name == "rerun - 2026-12-02T09:00:00.000000Z"
+    assert run.dataset_item_ids_in_order == ("scriptwriter-v2-a",)
+
+
+def test_no_dataset_at_all_raises_run_not_found() -> None:
+    langfuse_client = make_langfuse_client()
+    langfuse_client.datasets_by_name.clear()
+
+    with pytest.raises(ScriptwriterRunNotFoundError, match="baseline"):
+        find_scriptwriter_run(langfuse_client, "baseline")
 
 
 def test_no_run_with_the_label_raises_an_error_that_names_the_label() -> None:
@@ -727,3 +819,23 @@ def test_experiment_items_are_read_with_their_input_output_and_metadata() -> Non
     assert langfuse_client.api.experiments.experiment_item_list_requests == [
         {"experiment_id": run.experiment_id, "fields": "core,io,metadata"}
     ]
+
+
+def test_a_v2_brief_reads_the_facts_removed_by_the_owner() -> None:
+    # In scriptwriter/v2/dev the owner's false facts are removed from the brief, so the item has
+    # facts_removed_by_owner instead of facts_graded_false_by_owner.
+    v1_metadata = dict(weathernext_experiment_item().metadata or {})
+    del v1_metadata["facts_graded_false_by_owner"]
+    v2_metadata = {**v1_metadata, "facts_removed_by_owner": '["C16","C18"]'}
+    experiment_item = change_experiment_item(
+        weathernext_experiment_item(), {"metadata": v2_metadata}
+    )
+
+    reviewed_brief = read_one_brief(experiment_item)
+
+    assert reviewed_brief.fact_ids_removed_by_owner == ["C16", "C18"]
+    assert reviewed_brief.fact_ids_graded_false_by_owner == []
+
+
+def test_a_v1_brief_has_no_facts_removed_by_the_owner() -> None:
+    assert read_one_brief(weathernext_experiment_item()).fact_ids_removed_by_owner == []

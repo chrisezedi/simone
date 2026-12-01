@@ -6,7 +6,7 @@
     --limit   write scripts for only the first N briefs, for a cheap trial (default: all)
 
 Where it sits in the flow: brief → model input → script → storyboard markdown → **Langfuse**.
-Each brief in ``scriptwriter/v1/dev`` gets a script, saved as its dataset item's output with the
+Each brief in ``scriptwriter/v2/dev`` gets a script, saved as its dataset item's output with the
 STORYBOARD.md text written from it (see ``scriptwriter.run_on_dataset``).
 
 Before anything runs it checks, in this order: the settings; that
@@ -15,7 +15,8 @@ Before anything runs it checks, in this order: the settings; that
 dataset exists and isn't empty (see ``scriptwriter.startup_checks``).
 
 Prints one line per finished brief (ok or error, its topic, and the reason if it failed), then
-the Langfuse experiment link, the full run name, and how many scripts were written or failed.
+the Langfuse experiment link, the full run name, how many scripts were written or failed, and
+how each of the four code checks went (see ``scriptwriter.code_check_evaluators``).
 Exit codes: 0 the run finished (failed briefs are results), 1 bad arguments, 2 couldn't start.
 """
 
@@ -27,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 
 from scripts.push_prompts import PROMPTS_FOLDER
+from scriptwriter.code_check_evaluators import describe_check_tallies
 from scriptwriter.run_on_dataset import (
     BriefOutcome,
     ScriptwriterLangfuseClient,
@@ -280,7 +282,7 @@ def describe_brief_outcome(brief_outcome: BriefOutcome) -> str:
 
 
 def print_run_summary(run_summary: ScriptwriterRunSummary) -> None:
-    """Print the experiment link, the full run name and the counts.
+    """Print the experiment link, the full run name, the counts, and the code checks' results.
 
     When Langfuse skipped some briefs before our task ran, also say how many were reported.
     """
@@ -291,6 +293,8 @@ def print_run_summary(run_summary: ScriptwriterRunSummary) -> None:
     if not run_summary.were_all_briefs_reported:
         reported_count = len(run_summary.brief_outcomes)
         print(f"{reported_count} of {run_summary.briefs_started_count} briefs reported")
+    for check_line in describe_check_tallies(run_summary.code_check_tallies):
+        print(check_line)
 
 
 if __name__ == "__main__":

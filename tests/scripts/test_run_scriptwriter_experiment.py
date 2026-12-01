@@ -316,7 +316,7 @@ def test_a_missing_dataset_stops_the_run_at_step_2_before_any_model_call(
 
     assert exit_code == 2
     assert (
-        "Stopped at step 2 of 3 (writing scripts): couldn't start: dataset scriptwriter/v1/dev "
+        "Stopped at step 2 of 3 (writing scripts): couldn't start: dataset scriptwriter/v2/dev "
         "not found in Langfuse"
     ) in capsys.readouterr().out
     assert services.llm_client.system_messages == []
@@ -459,3 +459,22 @@ def test_the_log_shows_the_three_step_headers_in_order_with_times_and_the_total_
         "14:30:00  [3/3] Building the review page …",
     ]
     assert lines[-1] == "14:30:00  Done in 0s"
+
+
+def test_step_2_sums_up_the_code_checks_under_the_run_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    exit_code = run_command(["--name", RUN_LABEL], FakeServices())
+
+    assert exit_code == 0
+    printed = capsys.readouterr().out
+    assert "Checks (2 scripts written, 0 without a script):" in printed
+    for check_name in (
+        "fact_tags_exist_in_brief",
+        "length_within_60_to_120_seconds",
+        "voiceover_fits_frame_duration",
+        "on_screen_text_is_short",
+    ):
+        assert check_name in printed
+    # The check lines come after the run's own summary line, inside step 2.
+    assert printed.index("2 ok, 0 failed") < printed.index("Checks (") < printed.index("[3/3]")

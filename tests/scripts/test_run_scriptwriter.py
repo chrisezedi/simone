@@ -266,7 +266,7 @@ def test_a_missing_dataset_exits_2_and_still_sends_traces(
 
     assert run_command([], services) == 2
     assert (
-        "Couldn't start: dataset scriptwriter/v1/dev not found in Langfuse"
+        "Couldn't start: dataset scriptwriter/v2/dev not found in Langfuse"
         in capsys.readouterr().out
     )
     assert services.llm_client.system_messages == []
@@ -337,3 +337,25 @@ def test_an_unexpected_error_during_the_startup_checks_exits_2_and_still_sends_t
     assert "Couldn't start: unexpected error (LangfuseAuthError)" in capsys.readouterr().out
     assert services.llm_client.system_messages == []
     assert services.send_count == 1
+
+
+def test_the_code_checks_are_summed_up_after_the_run(capsys: pytest.CaptureFixture[str]) -> None:
+    services = FakeServices(
+        llm_client=FakeLLMClient(
+            failures_by_topic={
+                AIRPLANE_MODE_TOPIC: LLMCallError("write_script", "http", "down", 503)
+            }
+        )
+    )
+
+    assert run_command(["--name", "baseline"], services) == 0
+
+    printed_lines = capsys.readouterr().out.splitlines()
+    assert "Checks (1 script written, 1 without a script):" in printed_lines
+    check_lines = [line for line in printed_lines if line.startswith("  ") and " pass" in line]
+    assert [line.split()[0] for line in check_lines] == [
+        "fact_tags_exist_in_brief",
+        "length_within_60_to_120_seconds",
+        "voiceover_fits_frame_duration",
+        "on_screen_text_is_short",
+    ]

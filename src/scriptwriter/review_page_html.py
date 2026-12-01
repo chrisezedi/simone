@@ -30,9 +30,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from scriptwriter.brief_to_model_input import list_source_ids_cited_by_fact
+from scriptwriter.code_checks import (
+    FACT_TAGS_EXIST_IN_BRIEF,
+    LENGTH_WITHIN_60_TO_120_SECONDS,
+    ON_SCREEN_TEXT_IS_SHORT,
+    VOICEOVER_FITS_FRAME_DURATION,
+)
 from scriptwriter.review_page_data import ReviewedBrief, SavedScript, ScriptwriterRunDetails
 from scriptwriter.review_page_layout import (
     CaveatWithFactTags,
+    CodeCheckOutcome,
     FactMarks,
     FactTag,
     FactWithLinks,
@@ -297,8 +304,8 @@ def render_brief_footer(
 
 
 def render_script_column(layout: ReviewedBriefLayout) -> str:
-    """The script: its message and arc, how the model planned it (version 2 on), its frames,
-    its length, and any unknown tags."""
+    """The script: its row of code check results, its message and arc, how the model planned it
+    (version 2 on), its frames and its length."""
     script = layout.reviewed_brief.script
     timed_script = layout.timed_script
     # Both are checked, though they are None together, so the type checker knows neither is.
@@ -307,6 +314,7 @@ def render_script_column(layout: ReviewedBriefLayout) -> str:
     column_parts = [
         "<h3>Script</h3>",
         render_voiceover_only(script),
+        render_code_checks(layout.code_check_outcomes),
         render_column_intro_line("Message", script.message),
         render_column_intro_line("Arc", script.arc),
         *list_planning_parts(script),
@@ -314,7 +322,6 @@ def render_script_column(layout: ReviewedBriefLayout) -> str:
     for timed_frame in timed_script.timed_frames:
         column_parts.append(render_frame(layout.brief_number, timed_frame))
     column_parts.append(render_script_length(timed_script))
-    column_parts.append(render_unknown_fact_tags(layout.unknown_fact_ids))
     return wrap_in("div", "\n".join(column_parts), class_name="script-column")
 
 
@@ -345,6 +352,65 @@ def render_column_intro_line(label: str, text: str, *, extra_class_name: str | N
     if extra_class_name is not None:
         class_name = f"column-intro {extra_class_name}"
     return wrap_in("p", f"<b>{escape(label)}</b> {escape(text)}", class_name=class_name)
+
+
+# --- the code checks row -------------------------------------------------------------------------
+# The page runs the four code checks itself (ADR 0025). The row is not a heading element, so the
+# voiceover-only view hides it with the rest of the script column.
+
+CODE_CHECK_LABELS = {
+    FACT_TAGS_EXIST_IN_BRIEF: "Fact tags exist in brief",
+    LENGTH_WITHIN_60_TO_120_SECONDS: "Length 60 to 120 s",
+    VOICEOVER_FITS_FRAME_DURATION: "Voiceover fits frame duration",
+    ON_SCREEN_TEXT_IS_SHORT: "On-screen text is short",
+}
+PASS_MARK = "✓"
+FAIL_MARK = "✗"
+NOT_RUN_MARK = "?"
+
+
+def render_code_checks(code_check_outcomes: tuple[CodeCheckOutcome, ...]) -> str:
+    """A row of one box per check (✓ pass, ✗ fail, ? couldn't run), then one line per fail or
+    check that couldn't run, saying why. Nothing for a failed brief, which has no checks."""
+    if not code_check_outcomes:
+        return ""
+    boxes: list[str] = []
+    reason_lines: list[str] = []
+    for outcome in code_check_outcomes:
+        boxes.append(render_code_check_box(outcome))
+        reason_line = render_code_check_reason(outcome)
+        if reason_line:
+            reason_lines.append(reason_line)
+    row = wrap_in("div", " ".join(boxes), class_name="code-check-row")
+    return wrap_in("div", "\n".join([row, *reason_lines]), class_name="code-checks")
+
+
+def render_code_check_box(outcome: CodeCheckOutcome) -> str:
+    """One box: its mark and label, with the check's limit shown when hovered."""
+    label = CODE_CHECK_LABELS[outcome.check_name]
+    if outcome.result is None:
+        mark, state_class, limit = NOT_RUN_MARK, "code-check-not-run", ""
+    elif outcome.result.passed:
+        mark, state_class, limit = PASS_MARK, "code-check-pass", outcome.result.limit
+    else:
+        mark, state_class, limit = FAIL_MARK, "code-check-fail", outcome.result.limit
+    return (
+        f'<span class="code-check {state_class}" title="{escape(limit)}">'
+        f"{mark} {escape(label)}</span>"
+    )
+
+
+def render_code_check_reason(outcome: CodeCheckOutcome) -> str:
+    """The line under the row for a fail ("Label (limit): reason") or a check that couldn't run;
+    nothing for a pass."""
+    label = CODE_CHECK_LABELS[outcome.check_name]
+    if outcome.result is None:
+        reason_text = f"{label}: couldn't run this check ({outcome.could_not_run_reason})"
+    elif outcome.result.passed:
+        return ""
+    else:
+        reason_text = f"{label} ({outcome.result.limit}): {outcome.result.reason}"
+    return wrap_in("p", escape(reason_text), class_name="code-check-reason")
 
 
 # --- how the model planned the script (version 2 on) ----------------------------------------------
@@ -522,14 +588,6 @@ def render_script_length(timed_script: TimedScript) -> str:
     return wrap_in("p", escape(length_text), class_name="script-length")
 
 
-def render_unknown_fact_tags(unknown_fact_ids: tuple[str, ...]) -> str:
-    """Says which tags match no fact, so a wrong ID is noticed even in a long script."""
-    if not unknown_fact_ids:
-        return ""
-    unknown_text = f"Tags that match no fact in the brief: {', '.join(unknown_fact_ids)}"
-    return wrap_in("p", escape(unknown_text), class_name="unknown-tags")
-
-
 # --- the brief column -----------------------------------------------------------------------------
 
 
@@ -548,6 +606,7 @@ def render_brief_column(layout: ReviewedBriefLayout) -> str:
         column_parts.append(render_fact(layout, fact_with_links, sources_by_id))
     column_parts.append(render_caveats(layout.brief_number, layout.caveats_with_fact_tags))
     column_parts.append(render_removed_facts(layout.fact_ids_removed_by_judges))
+    column_parts.append(render_facts_removed_by_owner(layout.fact_ids_removed_by_owner))
     return wrap_in("div", "\n".join(column_parts), class_name="brief-column")
 
 
@@ -668,6 +727,15 @@ def render_caveat(brief_number: int, caveat_with_fact_tags: CaveatWithFactTags) 
         rendered_tags.append(render_fact_tag(brief_number, fact_tag))
     caveat_text = caveat_with_fact_tags.caveat.text
     return wrap_in("li", escape(caveat_text) + "".join(rendered_tags))
+
+
+def render_facts_removed_by_owner(fact_ids_removed_by_owner: tuple[str, ...]) -> str:
+    """The line "Removed: graded false by the owner: C16, C18" for a scriptwriter/v2/dev brief;
+    IDs only, because the removed facts are not in the brief. Nothing when none were removed."""
+    if not fact_ids_removed_by_owner:
+        return ""
+    removed_text = f"Removed: graded false by the owner: {', '.join(fact_ids_removed_by_owner)}"
+    return wrap_in("p", escape(removed_text), class_name="removed-facts")
 
 
 def render_removed_facts(fact_ids_removed_by_judges: tuple[str, ...]) -> str:

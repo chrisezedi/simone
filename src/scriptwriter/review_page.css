@@ -98,7 +98,14 @@ a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-ra
 .fact-tag { text-decoration: none; }
 .fact-tag-unknown { color: var(--fail); border-style: dashed; }
 .script-length { border-top: 1px solid var(--hair); padding-top: 12px; color: var(--soft); }
-.unknown-tags { color: var(--fail); font-size: 13.5px; }
+/* The code checks row above each script: one box per check, then a line per fail. */
+.code-checks { margin: 0 0 12px; }
+.code-check-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.code-check { font: 600 12.5px/1.5 var(--sans); padding: 2px 8px; border-radius: 4px; }
+.code-check-pass { color: var(--pass); background: var(--pass-bg); }
+.code-check-fail { color: var(--fail); background: var(--fail-bg); }
+.code-check-not-run { color: var(--unsure); background: var(--unsure-bg); }
+.code-check-reason { color: var(--fail); font-size: 13.5px; margin: 6px 0 0; overflow-wrap: anywhere; }
 .no-script { padding: 12px 16px; border-radius: 8px; background: var(--fail-bg); }
 
 /* the brief */

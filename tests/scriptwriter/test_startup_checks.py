@@ -113,11 +113,11 @@ def test_a_maximum_above_the_dataset_size_runs_every_dataset_item() -> None:
 @pytest.mark.parametrize(
     ("langfuse_client", "expected_reason"),
     [
-        (FakeExperimentLangfuse(), "dataset scriptwriter/v1/dev not found in Langfuse"),
-        (langfuse_with_dataset([]), "dataset scriptwriter/v1/dev has no items"),
+        (FakeExperimentLangfuse(), "dataset scriptwriter/v2/dev not found in Langfuse"),
+        (langfuse_with_dataset([]), "dataset scriptwriter/v2/dev has no items"),
         (
             FakeExperimentLangfuse(dataset_error=ConnectionError("refused")),
-            r"could not fetch dataset scriptwriter/v1/dev from Langfuse \(ConnectionError\)",
+            r"could not fetch dataset scriptwriter/v2/dev from Langfuse \(ConnectionError\)",
         ),
     ],
 )

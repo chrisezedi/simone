@@ -394,6 +394,7 @@ def test_an_unreadable_brief_gets_a_section_that_says_why() -> None:
         fact_ids_unsure_by_judges=[],
         fact_ids_graded_false_by_owner=[],
         fact_ids_removed_by_judges=[],
+        fact_ids_removed_by_owner=[],
     )
 
     page = parse_page(render_page_for([unreadable_brief]))
@@ -821,3 +822,121 @@ def test_the_hook_reason_closing_line_and_hard_words_are_escaped() -> None:
     assert "<script" not in page_html
     # Four times: the reason, the closing line, the hard word and how it is said.
     assert page_html.count("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; more") == 4
+
+
+# --- the code checks row (ADR 0025: the page runs the checks itself) ------------------------------
+
+
+def code_check_boxes(page: ParsedPage) -> list[str]:
+    """The text of each box in the row of code check results, in order."""
+    return [squash_spaces(box.text) for box in page.elements_with_class("code-check")]
+
+
+def test_a_written_script_shows_a_row_of_the_four_code_checks() -> None:
+    page = parse_page(render_page_for([airplane_mode_reviewed_brief()]))
+
+    # The airplane mode script is 7.5 s long and tags C99, which isn't in the brief.
+    assert code_check_boxes(page) == [
+        "✗ Fact tags exist in brief",
+        "✗ Length 60 to 120 s",
+        "✓ Voiceover fits frame duration",
+        "✓ On-screen text is short",
+    ]
+    assert len(page.elements_with_class("code-check-pass")) == 2
+    assert len(page.elements_with_class("code-check-fail")) == 2
+
+
+def test_each_fail_shows_its_reason_and_limit_under_the_row() -> None:
+    page = parse_page(render_page_for([airplane_mode_reviewed_brief()]))
+
+    fail_reasons = [
+        squash_spaces(reason.text) for reason in page.elements_with_class("code-check-reason")
+    ]
+    assert fail_reasons == [
+        "Fact tags exist in brief (every fact tag is a fact in the brief): "
+        "Frame 2 tags C99, which isn't in the brief",
+        "Length 60 to 120 s (60 to 120 seconds): Total length 7.5 s",
+    ]
+
+
+def test_the_page_no_longer_has_its_own_unknown_tags_line() -> None:
+    page = parse_page(render_page_for([airplane_mode_reviewed_brief()]))
+
+    # The fact tags check replaces it, so the page and the check can never disagree.
+    assert "Tags that match no fact in the brief" not in page.text
+    assert page.elements_with_class("unknown-tags") == []
+
+
+def test_each_box_says_its_limit_when_hovered() -> None:
+    page = parse_page(render_page_for([airplane_mode_reviewed_brief()]))
+
+    hover_texts = [box.attributes.get("title") for box in page.elements_with_class("code-check")]
+    assert hover_texts == [
+        "every fact tag is a fact in the brief",
+        "60 to 120 seconds",
+        "at most 3 words a second",
+        "at most 6 words",
+    ]
+
+
+def test_a_failed_brief_has_no_code_checks_row() -> None:
+    page = parse_page(render_page_for([make_reviewed_brief(script=None)]))
+
+    assert page.elements_with_class("code-checks") == []
+
+
+def test_a_check_that_could_not_run_says_so_with_why() -> None:
+    reviewed_brief = replace(airplane_mode_reviewed_brief(), brief=None)
+
+    page = parse_page(render_page_for([reviewed_brief]))
+
+    assert code_check_boxes(page)[0] == "? Fact tags exist in brief"
+    assert len(page.elements_with_class("code-check-not-run")) == 1
+    reasons = [
+        squash_spaces(reason.text) for reason in page.elements_with_class("code-check-reason")
+    ]
+    assert "Fact tags exist in brief: couldn't run this check (the brief couldn't be read)" in (
+        reasons
+    )
+
+
+def test_a_fail_reason_quoting_the_script_is_escaped() -> None:
+    dangerous_text = '<script>alert("x")</script> & a lot more words here'
+    script = make_script_form(
+        message="m",
+        arc="a",
+        frames=[
+            ScriptFrame(
+                title="t",
+                duration_seconds=70,
+                scene="s",
+                voiceover="v",
+                on_screen_text=dangerous_text,
+                facts=["C9"],
+            )
+        ],
+    )
+
+    page_html = render_page_for([make_reviewed_brief(script=script)])
+
+    assert "<script" not in page_html
+    assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;" in page_html
+
+
+# --- facts removed by the owner (scriptwriter/v2/dev) ---------------------------------------------
+
+
+def test_the_facts_removed_by_the_owner_are_listed_beside_the_judges_removals() -> None:
+    reviewed_brief = replace(
+        airplane_mode_reviewed_brief(), fact_ids_removed_by_owner=["C16", "C18"]
+    )
+
+    page = parse_page(render_page_for([reviewed_brief]))
+
+    assert "Removed: graded false by the owner: C16, C18" in page.text
+
+
+def test_there_is_no_owner_removed_line_when_the_owner_removed_nothing() -> None:
+    page = parse_page(render_page_for([airplane_mode_reviewed_brief()]))
+
+    assert "graded false by the owner" not in page.text

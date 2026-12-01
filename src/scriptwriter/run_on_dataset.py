@@ -1,10 +1,15 @@
 """Run the scriptwriter over the test briefs as one Langfuse experiment.
 
 Where it sits in the flow: brief → model input → script → storyboard markdown → **Langfuse**.
-Each dataset item of ``scriptwriter/v1/dev`` holds one brief. Langfuse runs our task once per
-dataset item; the task writes that brief's script (``write_script``) and returns the output,
-which Langfuse saves as the dataset item's output. The checks that must pass before this run
-starts are in ``startup_checks``.
+Each dataset item of the run dataset (``scriptwriter/v2/dev``) holds one brief. Langfuse runs
+our task once per dataset item; the task writes that brief's script (``write_script``) and
+returns the output, which Langfuse saves as the dataset item's output. The checks that must
+pass before this run starts are in ``startup_checks``.
+
+Every written script is also scored on the four code checks while the run goes: Langfuse runs
+one evaluator per check on each dataset item and one run evaluator for the pass rates
+(``code_check_evaluators``, ADR 0022). The run's summary counts the check results from the
+finished run, so the commands can print them without reading anything back.
 
 Why the task looks the way it does:
 - It is ``async`` and runs the blocking model call with ``asyncio.to_thread``. That copies the
@@ -24,7 +29,13 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from langfuse.api import DatasetItem
-from langfuse.experiment import ExperimentItem, TaskFunction
+from langfuse.experiment import (
+    EvaluatorFunction,
+    ExperimentItem,
+    ExperimentItemResult,
+    RunEvaluatorFunction,
+    TaskFunction,
+)
 from pydantic import JsonValue
 
 from scriptwriter.brief_to_model_input import (
@@ -32,6 +43,12 @@ from scriptwriter.brief_to_model_input import (
     InvalidBriefError,
     UnvalidatedBrief,
     read_topic_or_placeholder,
+)
+from scriptwriter.code_check_evaluators import (
+    CODE_CHECK_EVALUATORS,
+    CheckTally,
+    evaluate_code_check_pass_rates,
+    tally_code_checks_of_item_results,
 )
 from scriptwriter.write_script import (
     FailedScriptOutput,
@@ -46,8 +63,11 @@ from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
 
 logger = logging.getLogger(__name__)
 
-SCRIPTWRITER_DATASET_NAME = "scriptwriter/v1/dev"
-RUN_DESCRIPTION = f"Scriptwriter outputs on {SCRIPTWRITER_DATASET_NAME}"
+# New runs always go on the run dataset: the 15 passed briefs without the facts the owner graded
+# false (ADR 0023). The history datasets are only read, so the review page still finds older runs.
+SCRIPTWRITER_RUN_DATASET_NAME = "scriptwriter/v2/dev"
+SCRIPTWRITER_HISTORY_DATASET_NAMES = ("scriptwriter/v1/dev",)
+RUN_DESCRIPTION = f"Scriptwriter outputs on {SCRIPTWRITER_RUN_DATASET_NAME}"
 # 15 briefs finish quickly at 5 at a time, and the LLM client retries rate limits itself.
 MAX_BRIEFS_WRITTEN_AT_ONCE = 5
 # Long enough to name what went wrong, short enough that a huge message can't fill the output.
@@ -75,6 +95,8 @@ class FinishedLangfuseExperiment(Protocol):
     def run_name(self) -> str: ...
     @property
     def experiment_url(self) -> str | None: ...
+    @property
+    def item_results(self) -> Sequence[ExperimentItemResult]: ...
 
 
 class ScriptwriterLangfuseClient(Protocol):
@@ -90,6 +112,8 @@ class ScriptwriterLangfuseClient(Protocol):
         description: str | None,
         data: list[DatasetItem],
         task: TaskFunction,
+        evaluators: list[EvaluatorFunction],
+        run_evaluators: list[RunEvaluatorFunction],
         max_concurrency: int,
         metadata: dict[str, str] | None,
     ) -> FinishedLangfuseExperiment: ...
@@ -121,6 +145,7 @@ class ScriptwriterRunSummary:
     experiment_url: str | None
     brief_outcomes: list[BriefOutcome]
     briefs_started_count: int
+    code_check_tallies: tuple[CheckTally, ...]  # one per check, counted from the finished run
 
     @property
     def ok_count(self) -> int:
@@ -182,6 +207,7 @@ def run_scriptwriter_on_dataset(
         experiment_url=finished_experiment.experiment_url,
         brief_outcomes=brief_outcomes,
         briefs_started_count=len(dataset_items_to_run),
+        code_check_tallies=tally_code_checks_of_item_results(finished_experiment.item_results),
     )
 
 
@@ -192,7 +218,8 @@ def start_langfuse_experiment(
     write_script_task: TaskFunction,
     prompt: FetchedPrompt,
 ) -> FinishedLangfuseExperiment:
-    """Run the task on every given dataset item; returns once every one has finished."""
+    """Run the task on every given dataset item, with the code checks on each written script;
+    returns once every one has finished."""
     # The client's run_experiment, not the dataset's, so a --limit run can pass only some
     # dataset items.
     # Each DatasetItem carries its dataset ID, which is what links the run to the dataset.
@@ -201,6 +228,9 @@ def start_langfuse_experiment(
         description=RUN_DESCRIPTION,
         data=list(dataset_items_to_run),
         task=write_script_task,
+        # One evaluator per check, so a check that crashes loses only its own score.
+        evaluators=list(CODE_CHECK_EVALUATORS),
+        run_evaluators=[evaluate_code_check_pass_rates],
         max_concurrency=MAX_BRIEFS_WRITTEN_AT_ONCE,
         metadata=build_run_metadata(prompt),
     )
@@ -217,7 +247,7 @@ def build_run_metadata(prompt: FetchedPrompt) -> dict[str, str]:
         "provider": write_script_model_pin.provider,
         "reasoning_effort": write_script_model_pin.reasoning_effort,
         "prompt": f"{prompt.name} v{prompt.version}",
-        "dataset": SCRIPTWRITER_DATASET_NAME,
+        "dataset": SCRIPTWRITER_RUN_DATASET_NAME,
     }
 
 

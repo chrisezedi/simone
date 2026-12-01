@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
-from langfuse.api import Experiment, ExperimentItem, Projects
+from langfuse.api import Experiment, ExperimentItem, NotFoundError, Projects
 from langfuse.api.core.api_error import ApiError
 
 from scripts.build_scriptwriter_review_page import ReviewPageConnections, main, safe_file_name
@@ -61,10 +61,12 @@ class FakeReviewPageLangfuse:
     """The fake Langfuse client of the data tests, with a projects API added."""
 
     api: FakeLangfuseApi
-    dataset: FakeDataset
+    datasets_by_name: dict[str, FakeDataset]
 
     def get_dataset(self, name: str) -> FakeDataset:
-        return self.dataset
+        if name not in self.datasets_by_name:
+            raise NotFoundError(body="not found")
+        return self.datasets_by_name[name]
 
 
 def make_review_page_langfuse(
@@ -79,7 +81,7 @@ def make_review_page_langfuse(
             experiments=data_test_langfuse.api.experiments,
             projects=FakeProjectsApi(project_ids=[PROJECT_ID]),
         ),
-        dataset=data_test_langfuse.dataset,
+        datasets_by_name=data_test_langfuse.datasets_by_name,
     )
 
 

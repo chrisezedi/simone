@@ -6,11 +6,18 @@ rules, ported to Python below, so a script can never be written in a way HyperFr
 
 import math
 import re
+from decimal import Decimal
 
 import pytest
 
 from scriptwriter.script_form import ScriptForm, ScriptFrame
-from scriptwriter.storyboard_markdown import build_storyboard_markdown, format_seconds
+from scriptwriter.storyboard_markdown import (
+    add_up_rounded_frame_durations,
+    build_storyboard_markdown,
+    clean_fact_ids,
+    decimal_seconds_to_text,
+    format_seconds,
+)
 from tests.scriptwriter.test_script_form import make_script_form
 
 EM_DASH = "\N{EM DASH}"
@@ -418,3 +425,26 @@ def test_an_empty_message_or_arc_is_written_as_none(
     markdown = build_storyboard_markdown(script)
 
     assert f"\n{top_block_field_name}: none\n" in markdown
+
+
+# --- shared helpers: the rounded total and the cleaned fact IDs ----------------------------------
+# The code checks and the review page use these, so they measure exactly what the storyboard
+# markdown writes.
+
+
+def test_the_rounded_total_adds_up_each_frame_duration_as_written() -> None:
+    frames = [make_frame(duration_seconds=2.04), make_frame(duration_seconds=3.06)]
+
+    # Each frame is written rounded to a tenth (2.0 s and 3.1 s), so the total is 5.1, not 5.1000…
+    assert add_up_rounded_frame_durations(frames) == Decimal("5.1")
+    assert f"duration: {decimal_seconds_to_text(Decimal('5.1'))}s" in build_storyboard_markdown(
+        make_script(frames)
+    )
+
+
+def test_the_rounded_total_of_no_frames_is_zero() -> None:
+    assert add_up_rounded_frame_durations([]) == Decimal(0)
+
+
+def test_cleaned_fact_ids_are_put_on_one_line_and_empty_ones_are_left_out() -> None:
+    assert clean_fact_ids([" C1 ", "C2\nC3", "", "  ", "C1"]) == ["C1", "C2 C3", "C1"]
