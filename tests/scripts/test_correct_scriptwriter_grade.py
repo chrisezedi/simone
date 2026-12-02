@@ -42,6 +42,7 @@ class CreatedScore:
     config_id: str | None
     metadata: dict[str, JsonValue]
     timestamp: datetime
+    environment: str | None
 
 
 def make_stored_score(
@@ -55,6 +56,7 @@ def make_stored_score(
     source: str = "API",
     timestamp: str = SCORE_TIMESTAMP,
     config_id: str | None = None,
+    environment: str = "default",
 ) -> dict[str, JsonValue]:
     """One score as Langfuse's v3 scores API returns it with fields "details,subject"."""
     stored_score: dict[str, JsonValue] = {
@@ -65,7 +67,7 @@ def make_stored_score(
         "value": value,
         "source": source,
         "timestamp": timestamp,
-        "environment": "default",
+        "environment": environment,
         "createdAt": timestamp,
         "updatedAt": timestamp,
         "subject": {"kind": "trace", "id": trace_id},
@@ -149,10 +151,20 @@ class FakeCorrectGradeLangfuse:
         config_id: str | None,
         metadata: dict[str, JsonValue],
         timestamp: datetime,
+        environment: str | None,
     ) -> None:
         self.created_scores.append(
             CreatedScore(
-                name, value, trace_id, score_id, data_type, comment, config_id, metadata, timestamp
+                name,
+                value,
+                trace_id,
+                score_id,
+                data_type,
+                comment,
+                config_id,
+                metadata,
+                timestamp,
+                environment,
             )
         )
         if self.is_written_score_lost:
@@ -167,6 +179,7 @@ class FakeCorrectGradeLangfuse:
                 metadata=metadata,
                 timestamp=timestamp.isoformat(),
                 config_id=config_id,
+                environment=environment or "default",
             )
         )
 
@@ -293,6 +306,7 @@ def test_apply_sends_the_whole_score_again_with_the_kept_and_changed_fields(
             comment="Strong opening question.",
             metadata={"graded_by": "gemini", "batch": 2},
             config_id=CONFIG_ID,
+            environment="sdk-experiment",
         )
     )
 
@@ -316,6 +330,7 @@ def test_apply_sends_the_whole_score_again_with_the_kept_and_changed_fields(
                 "corrected_after": TEST_RUN,
             },
             timestamp=SCORE_DATETIME,
+            environment="sdk-experiment",
         )
     ]
     assert langfuse_client.flush_count == 1

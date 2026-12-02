@@ -97,6 +97,7 @@ class AnswerKeyScore(BaseModel):
     metadata: dict[str, JsonValue] | None = None
     subject: ScoreSubject | None = None
     config_id: str | None = Field(default=None, alias="configId")
+    environment: str | None = None
     data_type: str | None = Field(default=None, alias="dataType")
 
     @property

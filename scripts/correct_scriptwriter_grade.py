@@ -101,6 +101,7 @@ class CorrectGradeLangfuseClient(Protocol):
         config_id: str | None,
         metadata: dict[str, JsonValue],
         timestamp: datetime,
+        environment: str | None,
     ) -> None: ...
 
     def flush(self) -> None: ...
@@ -133,6 +134,9 @@ class CorrectedScore:
     trace_id: str
     timestamp: datetime
     config_id: str | None
+    # The score's Langfuse environment (e.g. "sdk-experiment"): left out, the SDK would use the
+    # client's own environment and move the score.
+    environment: str | None
     new_grade: str
     new_reason: str
     new_metadata: dict[str, JsonValue]
@@ -285,6 +289,7 @@ def make_corrected_score(
         trace_id=current_score.trace_id,
         timestamp=current_score.timestamp,
         config_id=current_score.config_id,
+        environment=current_score.environment,
         new_grade=command_line_arguments.new_grade,
         new_reason=command_line_arguments.new_reason,
         new_metadata=make_corrected_metadata(current_score, command_line_arguments.after_test_run),
@@ -345,6 +350,7 @@ def write_corrected_score(
         config_id=corrected_score.config_id,
         metadata=corrected_score.new_metadata,
         timestamp=corrected_score.timestamp,
+        environment=corrected_score.environment,
     )
     langfuse_client.flush()
     print("Sent the corrected score; reading it back")
