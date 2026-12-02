@@ -32,6 +32,7 @@ from scriptwriter.judge_test_run import (
     build_by_grader_table_lines,
     build_fails_caught_line,
     build_fails_in_set_line,
+    build_judge_ending_start_lines,
     build_passes_kept_line,
     build_rate_line,
     build_report_header_line,
@@ -92,15 +93,27 @@ class ScriptAcrossRuns:
         return sum(1 for judged in self.judged_in_each_run if judged.judge_grade == majority_grade)
 
     @property
-    def majority_judge_reason(self) -> str | None:
-        """The judge's reason from the first run that gave the majority answer."""
+    def first_majority_run(self) -> JudgedSetItem | None:
+        """This script's result from the first run that gave the majority answer."""
         majority_grade = self.majority_grade
         if majority_grade is None:
             return None
         for judged in self.judged_in_each_run:
             if judged.judge_grade == majority_grade:
-                return judged.judge_reason
+                return judged
         return None
+
+    @property
+    def majority_judge_reason(self) -> str | None:
+        """The judge's reason from the first run that gave the majority answer."""
+        first_majority_run = self.first_majority_run
+        return None if first_majority_run is None else first_majority_run.judge_reason
+
+    @property
+    def majority_judge_ending_starts_at(self) -> str | None:
+        """Where the judge's ending starts, from the same run that gave the majority reason."""
+        first_majority_run = self.first_majority_run
+        return None if first_majority_run is None else first_majority_run.judge_ending_starts_at
 
     @property
     def flipped(self) -> bool:
@@ -323,6 +336,7 @@ def build_majority_disagreement_lines(
             f"({set_item.graded_by}, {set_item.source_run})"
         )
         lines.append(f"{DETAIL_INDENT}judge reason: {script.majority_judge_reason}")
+        lines.extend(build_judge_ending_start_lines(script.majority_judge_ending_starts_at))
         lines.append(f"{DETAIL_INDENT}key reason: {set_item.key_reason or '(none)'}")
         lines.append(f"{DETAIL_INDENT}trace: {langfuse_trace_url_for(set_item.source_trace_id)}")
     return lines

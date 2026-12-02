@@ -133,6 +133,8 @@ class JudgedOutput(BaseModel):
     verdict: Grade
     failed_condition: int | None
     reason: str
+    # Outputs saved before judges quoted an ending start don't have it, so it defaults to None.
+    ending_starts_at: str | None = None
 
 
 class CouldNotJudgeOutput(BaseModel):
@@ -182,7 +184,10 @@ async def judge_item_or_describe_failure(
         # One failed call must not stop the run: it becomes this item's "couldn't judge".
         return CouldNotJudgeOutput(error_detail=describe_judge_failure(error))
     return JudgedOutput(
-        verdict=verdict.verdict, failed_condition=verdict.failed_condition, reason=verdict.reason
+        verdict=verdict.verdict,
+        failed_condition=verdict.failed_condition,
+        reason=verdict.reason,
+        ending_starts_at=verdict.ending_starts_at,
     )
 
 
@@ -224,6 +229,8 @@ class JudgedSetItem:
     judge_grade: Grade | None
     judge_reason: str | None
     couldnt_judge_detail: str | None
+    # Last, so the positional constructions above keep working; None for the hook judge.
+    judge_ending_starts_at: str | None = None
 
     @property
     def agreement(self) -> AgreementMark | None:
@@ -240,7 +247,13 @@ def judge_set_item_from_output(set_item: NumberedSetItem, output: object) -> Jud
         return JudgedSetItem(set_item, None, None, "the judge's output can't be read")
     if isinstance(judge_output, CouldNotJudgeOutput):
         return JudgedSetItem(set_item, None, None, judge_output.error_detail)
-    return JudgedSetItem(set_item, judge_output.verdict, judge_output.reason, None)
+    return JudgedSetItem(
+        set_item,
+        judge_output.verdict,
+        judge_output.reason,
+        None,
+        judge_ending_starts_at=judge_output.ending_starts_at,
+    )
 
 
 def pair_set_items_with_outputs(
@@ -538,6 +551,13 @@ def build_by_grader_lines(judged_set_items: Sequence[JudgedSetItem]) -> list[str
     return build_by_grader_table_lines(tally_by_grader(judged_set_items))
 
 
+def build_judge_ending_start_lines(judge_ending_starts_at: str | None) -> list[str]:
+    """The line quoting where the judge thinks the ending starts; none when it gave no start."""
+    if judge_ending_starts_at is None:
+        return []
+    return [f'{DETAIL_INDENT}judge\'s ending starts at: "{judge_ending_starts_at}"']
+
+
 def build_disagreement_lines(
     judged_set_items: Sequence[JudgedSetItem], langfuse_trace_url_for: LangfuseTraceUrlBuilder
 ) -> list[str]:
@@ -557,6 +577,7 @@ def build_disagreement_lines(
             f"judge: {judged_set_item.judge_grade}   ({set_item.graded_by}, {set_item.source_run})"
         )
         lines.append(f"{DETAIL_INDENT}judge reason: {judged_set_item.judge_reason}")
+        lines.extend(build_judge_ending_start_lines(judged_set_item.judge_ending_starts_at))
         lines.append(f"{DETAIL_INDENT}key reason: {set_item.key_reason or '(none)'}")
         lines.append(f"{DETAIL_INDENT}trace: {langfuse_trace_url_for(set_item.source_trace_id)}")
     return lines

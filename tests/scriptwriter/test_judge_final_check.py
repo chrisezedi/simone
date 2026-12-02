@@ -51,6 +51,7 @@ def judge_one_run(
     grades_in_set_order: Sequence[str | None],
     *,
     reason_of_run: str = "the judge's reason",
+    ending_starts_at_of_run: str | None = None,
 ) -> list[JudgedSetItem]:
     """One run: each set item with the grade given (``None`` is couldn't judge)."""
     judged_set_items: list[JudgedSetItem] = []
@@ -58,9 +59,13 @@ def judge_one_run(
         if grade is None:
             judged_set_items.append(JudgedSetItem(set_item, None, None, "timeout (no status)"))
         elif grade == "pass":
-            judged_set_items.append(JudgedSetItem(set_item, "pass", reason_of_run, None))
+            judged_set_items.append(
+                JudgedSetItem(set_item, "pass", reason_of_run, None, ending_starts_at_of_run)
+            )
         else:
-            judged_set_items.append(JudgedSetItem(set_item, "fail", reason_of_run, None))
+            judged_set_items.append(
+                JudgedSetItem(set_item, "fail", reason_of_run, None, ending_starts_at_of_run)
+            )
     return judged_set_items
 
 
@@ -375,6 +380,32 @@ def test_a_disagreement_shows_the_key_reason_and_a_reason_from_a_majority_run() 
     assert "minority reason" not in disagreements
     assert "key reason: opens on a date" in disagreements
     assert trace_url_for("trace-1") in disagreements
+
+
+def test_a_disagreement_shows_the_ending_start_of_the_majority_run_that_gave_the_reason() -> None:
+    set_items = [make_set_item(1, "fail")]
+    runs = [
+        judge_one_run(
+            set_items, ["fail"], reason_of_run="minority", ending_starts_at_of_run="Minority words"
+        ),
+        judge_one_run(
+            set_items, ["pass"], reason_of_run="a bold claim", ending_starts_at_of_run="So try it"
+        ),
+        judge_one_run(set_items, ["pass"], ending_starts_at_of_run="Later words"),
+        judge_one_run(set_items, ["fail"], ending_starts_at_of_run="Minority words"),
+        judge_one_run(set_items, ["pass"], ending_starts_at_of_run="Later words"),
+    ]
+    text = report(check_final_runs(set_items, runs))
+    disagreements = text[text.index("Disagreements") :].splitlines()
+    reason_line = disagreements.index("     judge reason: a bold claim")
+    assert disagreements[reason_line + 1] == '     judge\'s ending starts at: "So try it"'
+    assert not any("Minority words" in line or "Later words" in line for line in disagreements)
+
+
+def test_a_disagreement_without_an_ending_start_has_no_ending_line() -> None:
+    set_items = [make_set_item(1, "fail")]
+    runs = [judge_one_run(set_items, ["pass"]) for _ in range(5)]
+    assert "ending starts at" not in report(check_final_runs(set_items, runs))
 
 
 def test_no_disagreements_says_so() -> None:

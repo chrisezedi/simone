@@ -68,13 +68,18 @@ def make_set_dataset_item(
     )
 
 
-def judged_output(verdict: str, reason: str = "the judge's reason") -> dict[str, object]:
-    return {
+def judged_output(
+    verdict: str, reason: str = "the judge's reason", ending_starts_at: str | None = None
+) -> dict[str, object]:
+    output: dict[str, object] = {
         "status": "judged",
         "verdict": verdict,
         "failed_condition": 1 if verdict == "fail" else None,
         "reason": reason,
     }
+    if ending_starts_at is not None:
+        output["ending_starts_at"] = ending_starts_at
+    return output
 
 
 def couldnt_judge_output() -> dict[str, object]:
@@ -98,9 +103,12 @@ def judged(
     graded_by: str = "gemini",
     key_reason: str = "",
     judge_reason: str = "the judge's reason",
+    judge_ending_starts_at: str | None = None,
 ) -> JudgedSetItem:
     output = (
-        couldnt_judge_output() if judge_grade is None else judged_output(judge_grade, judge_reason)
+        couldnt_judge_output()
+        if judge_grade is None
+        else judged_output(judge_grade, judge_reason, judge_ending_starts_at)
     )
     return judge_set_item_from_output(
         set_item(number, key_grade, graded_by=graded_by, key_reason=key_reason), output
@@ -250,7 +258,34 @@ def test_the_task_judges_the_items_judge_input_with_the_prompt() -> None:
         "verdict": "fail",
         "failed_condition": 2,
         "reason": '"Hello" is not a hook',
+        "ending_starts_at": None,
     }
+
+
+def test_the_task_output_includes_the_judges_ending_start() -> None:
+    verdict = JudgeVerdict(
+        verdict="pass",
+        failed_condition=None,
+        reason="the ending lands",
+        ending_starts_at="So next time you",
+    )
+    output = run_task(
+        FakeJudgeClient(verdict=verdict), make_set_dataset_item("t", key_grade="pass")
+    )
+    assert isinstance(output, dict)
+    assert output["ending_starts_at"] == "So next time you"
+
+
+def test_an_output_saved_without_an_ending_start_still_reads() -> None:
+    judged_set_item = judge_set_item_from_output(set_item(1, "pass"), judged_output("pass"))
+    assert judged_set_item.judge_grade == "pass"
+    assert judged_set_item.judge_ending_starts_at is None
+
+
+def test_an_output_with_an_ending_start_keeps_it() -> None:
+    output = judged_output("fail", ending_starts_at="So next time you")
+    judged_set_item = judge_set_item_from_output(set_item(1, "pass"), output)
+    assert judged_set_item.judge_ending_starts_at == "So next time you"
 
 
 def test_a_failed_judge_call_becomes_couldnt_judge_without_leaking_error_text() -> None:
@@ -421,6 +456,24 @@ def test_every_disagreement_shows_both_reasons_and_a_trace_link() -> None:
     assert "opens on a date" in disagreements and "a bold claim" in disagreements
     assert "key reason: (none)" in disagreements and '"Hi" is not a hook' in disagreements
     assert trace_url_for("trace-2") in disagreements and trace_url_for("trace-3") in disagreements
+
+
+def test_a_disagreement_shows_the_judges_ending_start_when_it_has_one() -> None:
+    text = report(
+        [
+            judged(1, "pass", "fail", judge_reason="it trails off"),
+            judged(2, "fail", "pass", judge_reason="it lands", judge_ending_starts_at="So try it"),
+        ]
+    )
+    disagreements = text[text.index("Disagreements") :].splitlines()
+    reason_line = disagreements.index("     judge reason: it lands")
+    assert disagreements[reason_line + 1] == '     judge\'s ending starts at: "So try it"'
+    assert sum("judge's ending starts at" in line for line in disagreements) == 1
+
+
+def test_a_disagreement_without_an_ending_start_has_no_ending_line() -> None:
+    text = report([judged(1, "pass", "fail", judge_reason="it trails off")])
+    assert "ending starts at" not in text
 
 
 def test_no_disagreements_says_so() -> None:
