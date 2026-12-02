@@ -10,6 +10,11 @@ StepName = Literal[
     "reflect",
     "judge_true",
     "write_script",  # the scriptwriter's one call, pinned by SCRIPTWRITER_PINS (not PINS)
+    # The scriptwriter's judges, one step each, pinned by SCRIPT_JUDGE_PINS (not PINS).
+    "judge_easy_to_understand",
+    "judge_hook_grabs_attention",
+    "judge_ending_pays_off_hook",
+    "judge_script_grounding",
 ]
 
 ErrorKind = Literal[

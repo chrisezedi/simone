@@ -84,6 +84,20 @@ SCRIPTWRITER_PINS = Pins(
     },
 )
 
+# The scriptwriter's judges (ADR 0028): one step per judge, so each judge's cost and model show
+# separately in Langfuse. All are Anthropic, on the same pin as the M3 judge, so no model grades
+# its own family's work: the scriptwriter writes with OpenAI and the answer key's grades are
+# Gemini's (and the owner's). Kept apart from PINS like SCRIPTWRITER_PINS: PINS is copied into
+# briefs.pins on every Simone run, and these judges never touch a brief.
+SCRIPT_JUDGE_PINS = Pins(
+    steps={
+        "judge_easy_to_understand": JUDGE_TRUE_PIN,
+        "judge_hook_grabs_attention": JUDGE_TRUE_PIN,
+        "judge_ending_pays_off_hook": JUDGE_TRUE_PIN,
+        "judge_script_grounding": JUDGE_TRUE_PIN,
+    },
+)
+
 # Jev (TypeSafe, via OpenRouter's Decisions API): used by the M2 eval to judge whether a passage
 # backs a fact.
 # A constant rather than a Pins field, so the stored briefs.pins shape does not change.
@@ -97,6 +111,10 @@ JUDGE_MAX_FLIP_RATE = 0.05
 # ADR 0027: the fewest fails a scriptwriter judge's test set needs before the judge can be trusted
 # (the owner expects to raise it).
 SCRIPT_JUDGE_MIN_FAILS = 5
+# The bars a scriptwriter judge's test run is read against: the share of the answer key's fails
+# it catches and of its passes it keeps. Below 10 fails, 90% means every fail.
+SCRIPT_JUDGE_MIN_FAILS_CAUGHT = 0.90
+SCRIPT_JUDGE_MIN_PASSES_KEPT = 0.90
 
 
 class ConfigError(Exception):

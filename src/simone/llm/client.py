@@ -55,6 +55,11 @@ MAX_TOKENS: dict[StepName, int] = {
     "reflect": 16000,
     "judge_true": 8000,  # medium reasoning plus a short verdict, reason and source list
     "write_script": 16000,  # a whole script at medium reasoning, like synthesize's brief
+    # The scriptwriter's judges: medium reasoning plus a short verdict, like judge_true.
+    "judge_easy_to_understand": 8000,
+    "judge_hook_grabs_attention": 8000,
+    "judge_ending_pays_off_hook": 8000,
+    "judge_script_grounding": 8000,
 }
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 DETAIL_LIMIT = 500
