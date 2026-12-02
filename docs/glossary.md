@@ -40,3 +40,17 @@ Domain terms used in this project. Updated as new concepts are introduced.
 | Script form | The structured answer the model fills in (`ScriptForm`: message, arc, frames). Code turns it into the storyboard markdown. |
 | Fact tag | The IDs of the brief facts a frame states. A frame that states no fact has none. |
 | Review page | A standalone HTML page for one scriptwriter run, showing each script beside its brief with links both ways. It's kept in the git-ignored `reviews/` folder. |
+| Code check | A fixed rule code measures exactly on a script (for example "no frame needs more than 3 words a second"), with a pass or fail and a reason on fails. Kept only where no judge would catch the problem. |
+| Check result | What one code check returns for one script: its name, pass or fail, the reason on a fail, and the limit it used. |
+| Pass rate | For one check on one run: the share of checked scripts that passed, recorded as `<check>_pass_rate`. |
+| Answer key | The one set of grades the scriptwriter judges are compared against: the `human-…` scores on graded scripts. A grade counts as the owner's once adopted, whoever wrote it, and is corrected in place when a judge is shown right. |
+| Rubric | The written pass/fail rules for each judge and code check (`docs/rubrics/2026-12-01-scriptwriter-rubric.md`). |
+| Stress test | Running the real pipeline on topics chosen to be hard for a rubric, so the scriptwriter's real mistakes give the judge tests their fails. Its topics are kept apart from Simone's own test sets. |
+| Judge test set | A frozen copy of every script graded for one rubric (`scriptwriter/judges/<judge>/set-<n>`), used by every test of that judge until the owner rebuilds it. |
+| Judge test | Running one judge over its test set and comparing it with the answer key: one run while improving its prompt, five runs for the final check that can make it trusted. |
+| Consistent | In a judge's final check, a script the judge gave the same answer on all five runs. |
+| Fails caught | Of the scripts the answer key fails, the share the judge also fails. |
+| Passes kept | Of the scripts the answer key passes, the share the judge also passes. |
+| Trusted judge | A scriptwriter judge whose locked prompt version met every bar in its judge test. Only trusted judges run in experiments. |
+| Trusted on few fails | A judge accepted after three stress rounds with fewer than the minimum fails; it is labelled with its fail count until a rebuilt set has enough. |
+| Locked prompt version | The judge prompt version (and model) written in config after it passed its test; the only version experiments use. |
