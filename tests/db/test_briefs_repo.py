@@ -25,6 +25,7 @@ from simone.db.briefs_repo import (
     create_running_brief,
     finish_brief,
     get_brief,
+    get_brief_by_langfuse_trace_id,
     get_source_pages,
     insert_verdicts,
     interrupt_running_api_briefs,
@@ -196,6 +197,24 @@ class TestSetLangfuseTraceId:
 
     def test_unknown_id_returns_false(self, session: Session) -> None:
         assert set_langfuse_trace_id(session, "b_missing", "a" * 32) is False
+
+
+class TestGetBriefByLangfuseTraceId:
+    def test_finds_the_brief_whose_run_has_the_trace_id(self, session: Session) -> None:
+        brief_id = new_brief(session, topic="first topic", origin="experiment")
+        other_brief_id = new_brief(session, topic="second topic", origin="experiment")
+        set_langfuse_trace_id(session, brief_id, "a" * 32)
+        set_langfuse_trace_id(session, other_brief_id, "b" * 32)
+
+        record = get_brief_by_langfuse_trace_id(session, "a" * 32)
+
+        assert record is not None
+        assert record.id == brief_id
+
+    def test_an_unknown_trace_id_gives_none(self, session: Session) -> None:
+        new_brief(session)
+
+        assert get_brief_by_langfuse_trace_id(session, "c" * 32) is None
 
 
 def stored_step(session: Session, brief_id: str) -> str | None:

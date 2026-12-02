@@ -471,6 +471,18 @@ def get_source_urls(session: Session, brief_id: str) -> dict[str, str]:
     return {str(r[0]): str(r[1]) for r in rows}
 
 
+def get_brief_by_langfuse_trace_id(session: Session, trace_id: str) -> BriefRecord | None:
+    """The brief whose run has this Langfuse trace id, or ``None``.
+
+    An experiment item's output holds the brief, not its id, so the stress dataset builder finds
+    each topic's brief through the trace the item ran in.
+    """
+    brief_id = session.exec(
+        select(BriefRow.id).where(col(BriefRow.langfuse_trace_id) == trace_id)
+    ).first()
+    return None if brief_id is None else get_brief(session, brief_id)
+
+
 def get_source_pages_for_trace(session: Session, trace_id: str) -> dict[str, SourcePage]:
     """The saved page text of the run with this Langfuse trace id (empty when none was saved)."""
     brief_id = session.exec(
