@@ -140,7 +140,17 @@ class LockedScriptJudge:
 # check says trusted; the check prints the entry to paste. Its model and reasoning must match
 # the judge's step in SCRIPT_JUDGE_PINS (checked by scriptwriter.script_judges'
 # find_locked_judge_problems).
-LOCKED_SCRIPT_JUDGES: dict[str, LockedScriptJudge] = {}
+LOCKED_SCRIPT_JUDGES: dict[str, LockedScriptJudge] = {
+    # Trusted 2026-12-02 by final check 'hook-judge-v3': 11 of 11 fails caught, 9 of 10 passes
+    # kept, 0 of 21 flipped.
+    "hook_grabs_attention": LockedScriptJudge(
+        prompt_version=3,
+        model="anthropic/claude-sonnet-5.5",
+        reasoning_effort="medium",
+        test_set=3,
+        fails_in_test_set=11,
+    ),
+}
 
 
 class ConfigError(Exception):
