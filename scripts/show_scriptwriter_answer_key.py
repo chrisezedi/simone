@@ -3,13 +3,8 @@
     uv run --env-file .env python -m scripts.show_scriptwriter_answer_key
 
 Read-only. For each of the four ``human-*`` score names it reads every score in Langfuse (on any
-trace) and counts the passes and fails. Each grade is put under its grader:
-
-- ``graded_by`` in the score's metadata, where present. Gemini's grades say "gemini"; the first
-  answer key says "another model, adopted by the owner as the answer key", which was also Gemini,
-  so both count as "gemini".
-- a score made in an annotation queue (source ANNOTATION) counts as "owner".
-- anything else counts as "unknown".
+trace) and counts the passes and fails. Each grade is put under its grader (gemini, owner or
+unknown), read the way ``scriptwriter.answer_key`` reads every grade.
 
 If one trace has more than one score of the same name, only the latest counts, and a warning
 names the trace. Then, for each rubric, it says whether it has at least SCRIPT_JUDGE_MIN_FAILS
@@ -22,52 +17,32 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Protocol
 
 from langfuse import Langfuse
-from langfuse.api import GetScoresV3Response
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from scriptwriter.answer_key import (
+    ANSWER_KEY_SCORE_NAMES,
+    FAIL_GRADE,
+    GRADER_ORDER,
+    PASS_GRADE,
+    AnswerKeyScore,
+    AnswerKeyScoresApi,
+    find_grader,
+    keep_latest_score_per_trace,
+    read_every_score,
+)
 from simone.config import SCRIPT_JUDGE_MIN_FAILS, ConfigError, load_settings_from_env
 
-ANSWER_KEY_SCORE_NAMES = (
-    "human-easy-to-understand",
-    "human-hook-grabs-attention",
-    "human-ending-pays-off-hook",
-    "human-script-grounding",
-)
-# "details" brings back comment and metadata (empty without it); "subject" brings back the trace.
-SCORE_FIELD_GROUPS = "details,subject"
-SCORES_PAGE_SIZE = 100
 LANGFUSE_TIMEOUT_SECONDS = 30
-
-GEMINI_GRADER = "gemini"
-OWNER_GRADER = "owner"
-UNKNOWN_GRADER = "unknown"
-GRADER_ORDER = (GEMINI_GRADER, OWNER_GRADER, UNKNOWN_GRADER)
-ANNOTATION_QUEUE_SOURCE = "ANNOTATION"
-PASS_GRADE = "pass"
-FAIL_GRADE = "fail"
 
 
 # --- the parts of the Langfuse client this command uses -------------------------------------------
 
 
-class ScoresApi(Protocol):
-    def get_many(
-        self,
-        *,
-        limit: int | None = None,
-        cursor: str | None = None,
-        fields: str | None = None,
-        name: str | None = None,
-    ) -> GetScoresV3Response: ...
-
-
 class ApiWithScores(Protocol):
     @property
-    def scores(self) -> ScoresApi: ...
+    def scores(self) -> AnswerKeyScoresApi: ...
 
 
 class AnswerKeyLangfuseClient(Protocol):
@@ -83,40 +58,6 @@ class ArgumentsStopTheCommandError(Exception):
     def __init__(self, exit_code: int) -> None:
         super().__init__(exit_code)
         self.exit_code = exit_code
-
-
-# --- one score, as this command reads it ----------------------------------------------------------
-
-
-class ScoreSubject(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    kind: str
-    id: str
-    trace_id: str | None = Field(default=None, alias="traceId")
-
-
-class AnswerKeyScore(BaseModel):
-    """The fields of a Langfuse score this command needs."""
-
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    id: str
-    name: str
-    value: str | bool | float
-    source: str
-    timestamp: datetime
-    metadata: dict[str, JsonValue] | None = None
-    subject: ScoreSubject | None = None
-
-    @property
-    def trace_id(self) -> str:
-        """The trace the score is on; a score with no trace stands alone under its own ID."""
-        if self.subject is None:
-            return self.id
-        if self.subject.kind == "trace":
-            return self.subject.id
-        return self.subject.trace_id or self.id
 
 
 @dataclass
@@ -165,7 +106,7 @@ def main(
     try:
         langfuse_client = connect()
         every_rubric_totals = [
-            count_rubric(score_name, read_every_score(langfuse_client, score_name))
+            count_rubric(score_name, read_every_score(langfuse_client.api.scores, score_name))
             for score_name in ANSWER_KEY_SCORE_NAMES
         ]
     except ConfigError as config_error:
@@ -197,28 +138,6 @@ def parse_command_line(argv: Sequence[str] | None) -> None:
         raise ArgumentsStopTheCommandError(1) from None
 
 
-# --- reading --------------------------------------------------------------------------------------
-
-
-def read_every_score(
-    langfuse_client: AnswerKeyLangfuseClient, score_name: str
-) -> list[AnswerKeyScore]:
-    """Every score with this name, page by page."""
-    every_score: list[AnswerKeyScore] = []
-    cursor: str | None = None
-    while True:
-        scores_page = langfuse_client.api.scores.get_many(
-            name=score_name, fields=SCORE_FIELD_GROUPS, limit=SCORES_PAGE_SIZE, cursor=cursor
-        )
-        every_score += [
-            AnswerKeyScore.model_validate_json(langfuse_score.json())
-            for langfuse_score in scores_page.data
-        ]
-        cursor = scores_page.meta.cursor
-        if not cursor or not scores_page.data:
-            return every_score
-
-
 # --- counting -------------------------------------------------------------------------------------
 
 
@@ -226,7 +145,7 @@ def count_rubric(score_name: str, every_score: list[AnswerKeyScore]) -> RubricTo
     """Pass and fail per grader, counting one score per trace (the latest)."""
     rubric_totals = RubricTotals(score_name=score_name)
     for score in keep_latest_score_per_trace(score_name, every_score):
-        grade = str(score.value).strip().lower()
+        grade = score.grade
         if grade not in (PASS_GRADE, FAIL_GRADE):
             print(
                 f"Warning: {score_name} on trace {score.trace_id} has the value {score.value!r}, "
@@ -240,38 +159,6 @@ def count_rubric(score_name: str, every_score: list[AnswerKeyScore]) -> RubricTo
         else:
             counts.fail_count += 1
     return rubric_totals
-
-
-def keep_latest_score_per_trace(
-    score_name: str, every_score: list[AnswerKeyScore]
-) -> list[AnswerKeyScore]:
-    """One score per trace: the latest. Warns once for each trace that has more than one."""
-    scores_by_trace_id: dict[str, list[AnswerKeyScore]] = {}
-    for score in every_score:
-        scores_by_trace_id.setdefault(score.trace_id, []).append(score)
-    latest_scores: list[AnswerKeyScore] = []
-    for trace_id, trace_scores in scores_by_trace_id.items():
-        if len(trace_scores) > 1:
-            print(
-                f"Warning: trace {trace_id} has {len(trace_scores)} {score_name} scores; "
-                "only the latest is counted"
-            )
-        latest_scores.append(max(trace_scores, key=lambda score: score.timestamp))
-    return latest_scores
-
-
-def find_grader(score: AnswerKeyScore) -> str:
-    """The grader: gemini, owner or unknown (see the module docstring)."""
-    graded_by = (score.metadata or {}).get("graded_by")
-    if isinstance(graded_by, str):
-        graded_by_lowercase = graded_by.lower()
-        if GEMINI_GRADER in graded_by_lowercase or "another model" in graded_by_lowercase:
-            return GEMINI_GRADER
-        if OWNER_GRADER in graded_by_lowercase:
-            return OWNER_GRADER
-    if score.source.upper() == ANNOTATION_QUEUE_SOURCE:
-        return OWNER_GRADER
-    return UNKNOWN_GRADER
 
 
 # --- what is printed ------------------------------------------------------------------------------
