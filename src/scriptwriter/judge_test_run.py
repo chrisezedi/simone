@@ -431,6 +431,9 @@ COUNT_COLUMN_WIDTH = 10
 RATE_COLUMN_WIDTH = 8
 GRADER_COLUMN_WIDTH = 18
 DETAIL_INDENT = "     "
+OPTIMISTIC_LINE = (
+    "Optimistic: these scripts were also used to improve the judge; there is no held-back set yet."
+)
 
 
 @dataclass(frozen=True)
@@ -452,22 +455,35 @@ def describe_rate(rate: float | None) -> str:
     return "(n/a)" if rate is None else f"({rate:.0%})"
 
 
-def describe_bar_result(rate: float | None, bar: float) -> str:
+def meets_bar(rate: float | None, bar: float, *, bar_is_a_maximum: bool = False) -> bool:
+    """Whether a rate meets its bar; a rate with nothing to count never does.
+
+    Most bars are a minimum (higher is better); the flip rate's is a maximum.
+    """
+    if rate is None:
+        return False
+    return rate <= bar if bar_is_a_maximum else rate >= bar
+
+
+def describe_bar_result(rate: float | None, bar: float, *, bar_is_a_maximum: bool = False) -> str:
     if rate is None:
         return "n/a"
-    return "ok" if rate >= bar else "MISSED"
+    return "ok" if meets_bar(rate, bar, bar_is_a_maximum=bar_is_a_maximum) else "MISSED"
 
 
-def build_rate_line(label: str, count: str, rate: float | None, bar: float) -> str:
+def build_rate_line(
+    label: str, count: str, rate: float | None, bar: float, *, bar_is_a_maximum: bool = False
+) -> str:
     """One bar line: the count, the rate, the bar and whether it was met."""
     return (
         f"  {label:<{LABEL_COLUMN_WIDTH}}{count:<{COUNT_COLUMN_WIDTH}}"
         f"{describe_rate(rate):<{RATE_COLUMN_WIDTH}}bar {bar:.0%}   "
-        f"{describe_bar_result(rate, bar)}"
+        f"{describe_bar_result(rate, bar, bar_is_a_maximum=bar_is_a_maximum)}"
     )
 
 
-def build_bar_lines(tally: FailsAndPassesTally) -> list[str]:
+def build_fails_caught_line(tally: FailsAndPassesTally) -> str:
+    """The fails-caught bar line, with the "below 10 fails" note when the set has few fails."""
     fails_line = build_rate_line(
         "fails caught",
         describe_count(tally.fails_caught, tally.key_fails_judged),
@@ -479,28 +495,47 @@ def build_bar_lines(tally: FailsAndPassesTally) -> list[str]:
             f"   (below {FAILS_BELOW_WHICH_THE_BAR_MEANS_EVERY_FAIL} fails, "
             f"{SCRIPT_JUDGE_MIN_FAILS_CAUGHT:.0%} means every fail)"
         )
-    passes_line = build_rate_line(
+    return fails_line
+
+
+def build_passes_kept_line(tally: FailsAndPassesTally) -> str:
+    return build_rate_line(
         "passes kept",
         describe_count(tally.passes_kept, tally.key_passes_judged),
         tally.passes_kept_rate,
         SCRIPT_JUDGE_MIN_PASSES_KEPT,
     )
+
+
+def build_fails_in_set_line(tally: FailsAndPassesTally) -> str:
     enough_fails = tally.key_fails_in_set >= SCRIPT_JUDGE_MIN_FAILS
-    fails_in_set_line = (
+    return (
         f"  {'fails in set':<{LABEL_COLUMN_WIDTH}}"
         f"{tally.key_fails_in_set:<{COUNT_COLUMN_WIDTH + RATE_COLUMN_WIDTH}}"
         f"bar {SCRIPT_JUDGE_MIN_FAILS}     {'ok' if enough_fails else 'too few'}"
     )
-    return [fails_line, passes_line, fails_in_set_line]
 
 
-def build_by_grader_lines(judged_set_items: Sequence[JudgedSetItem]) -> list[str]:
+def build_bar_lines(tally: FailsAndPassesTally) -> list[str]:
+    return [
+        build_fails_caught_line(tally),
+        build_passes_kept_line(tally),
+        build_fails_in_set_line(tally),
+    ]
+
+
+def build_by_grader_table_lines(tallies_by_grader: Mapping[str, FailsAndPassesTally]) -> list[str]:
+    """The by-grader table from tallies already split by grader, in the order given."""
     lines = [f"{'By grader:':<{GRADER_COLUMN_WIDTH + 2}}{'fails caught':<16}passes kept"]
-    for grader, tally in tally_by_grader(judged_set_items).items():
+    for grader, tally in tallies_by_grader.items():
         fails = describe_count(tally.fails_caught, tally.key_fails_judged)
         passes = describe_count(tally.passes_kept, tally.key_passes_judged)
         lines.append(f"  {grader:<{GRADER_COLUMN_WIDTH}}{fails:<16}{passes}")
     return lines
+
+
+def build_by_grader_lines(judged_set_items: Sequence[JudgedSetItem]) -> list[str]:
+    return build_by_grader_table_lines(tally_by_grader(judged_set_items))
 
 
 def build_disagreement_lines(
@@ -539,6 +574,17 @@ def build_couldnt_judge_lines(judged_set_items: Sequence[JudgedSetItem]) -> list
     return lines
 
 
+def build_report_header_line(
+    description: JudgeTestRunDescription, script_count: int, key_fails_in_set: int
+) -> str:
+    """The report's first line: judge, prompt version, model, set, scripts and fails."""
+    return (
+        f"Judge: {description.judge_name} {MIDDLE_DOT} prompt v{description.prompt_version} "
+        f"{MIDDLE_DOT} {description.model} {MIDDLE_DOT} test set {description.set_number} "
+        f"({script_count} scripts, {key_fails_in_set} fails)"
+    )
+
+
 def build_judge_test_report(
     description: JudgeTestRunDescription,
     judged_set_items: Sequence[JudgedSetItem],
@@ -549,17 +595,11 @@ def build_judge_test_report(
 ) -> list[str]:
     """The printed report of one improving run, laid out as in the spec's example."""
     tally = tally_fails_and_passes(judged_set_items)
-    header = (
-        f"Judge: {description.judge_name} {MIDDLE_DOT} prompt v{description.prompt_version} "
-        f"{MIDDLE_DOT} {description.model} {MIDDLE_DOT} test set {description.set_number} "
-        f"({len(judged_set_items)} scripts, {tally.key_fails_in_set} fails)"
-    )
     lines = [
-        header,
+        build_report_header_line(description, len(judged_set_items), tally.key_fails_in_set),
         "Improving run: one run; this can't make a judge trusted (use the final check)",
         *build_bar_lines(tally),
-        "Optimistic: these scripts were also used to improve the judge; "
-        "there is no held-back set yet.",
+        OPTIMISTIC_LINE,
         "",
         *build_by_grader_lines(judged_set_items),
         "",
