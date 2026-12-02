@@ -171,9 +171,11 @@ class FakeBriefs:
         return ExperimentDeps(create_brief=self.create, run_pipeline=self.run, read_brief=self.read)
 
 
-def langfuse_with(*items: DatasetItem, split: str = "dev") -> tuple[FakeLangfuse, FakeDataset]:
+def langfuse_with(
+    *items: DatasetItem, dataset_name: str = "simone/v1/dev"
+) -> tuple[FakeLangfuse, FakeDataset]:
     dataset = FakeDataset(items=list(items))
-    return FakeLangfuse(datasets={f"simone/v1/{split}": dataset}), dataset
+    return FakeLangfuse(datasets={dataset_name: dataset}), dataset
 
 
 def test_each_item_creates_a_brief_runs_the_pipeline_and_returns_the_brief_json() -> None:
@@ -181,7 +183,7 @@ def test_each_item_creates_a_brief_runs_the_pipeline_and_returns_the_brief_json(
     briefs = FakeBriefs()
 
     run = run_experiment(
-        "dev", name="baseline", deps=briefs.deps(), langfuse=langfuse, max_concurrency=2
+        "simone/v1/dev", name="baseline", deps=briefs.deps(), langfuse=langfuse, max_concurrency=2
     )
 
     assert langfuse.asked == ["simone/v1/dev"]
@@ -197,9 +199,11 @@ def test_each_item_creates_a_brief_runs_the_pipeline_and_returns_the_brief_json(
 
 
 def test_the_experiment_is_named_with_no_evaluators_and_the_given_concurrency() -> None:
-    langfuse, dataset = langfuse_with(dataset_item({"topic": "t"}), split="validation")
+    langfuse, dataset = langfuse_with(
+        dataset_item({"topic": "t"}), dataset_name="simone/v1/validation"
+    )
     run_experiment(
-        "validation",
+        "simone/v1/validation",
         name="after fix",
         deps=FakeBriefs().deps(),
         langfuse=langfuse,
@@ -212,6 +216,26 @@ def test_the_experiment_is_named_with_no_evaluators_and_the_given_concurrency() 
     assert call["metadata"] == {"dataset": "simone/v1/validation"}
 
 
+def test_the_experiment_runs_on_the_dataset_it_is_given_by_full_name() -> None:
+    langfuse, dataset = langfuse_with(
+        dataset_item({"topic": "t"}), dataset_name="simone/scriptwriter-stress-test"
+    )
+
+    run = run_experiment(
+        "simone/scriptwriter-stress-test",
+        name="stress",
+        deps=FakeBriefs().deps(),
+        langfuse=langfuse,
+        max_concurrency=2,
+    )
+
+    assert langfuse.asked == ["simone/scriptwriter-stress-test"]
+    assert run.dataset_name == "simone/scriptwriter-stress-test"
+    call = dataset.calls[0]
+    assert call["description"] == "Simone outputs on simone/scriptwriter-stress-test"
+    assert call["metadata"] == {"dataset": "simone/scriptwriter-stress-test"}
+
+
 def test_a_failing_topic_returns_its_status_and_the_run_carries_on() -> None:
     langfuse, dataset = langfuse_with(
         dataset_item({"topic": "bad topic"}, "i1"),
@@ -219,7 +243,9 @@ def test_a_failing_topic_returns_its_status_and_the_run_carries_on() -> None:
     )
     briefs = FakeBriefs(fail=["bad topic"])
 
-    run = run_experiment("dev", name="x", deps=briefs.deps(), langfuse=langfuse, max_concurrency=2)
+    run = run_experiment(
+        "simone/v1/dev", name="x", deps=briefs.deps(), langfuse=langfuse, max_concurrency=2
+    )
 
     outputs = dict(zip(["bad topic", "good topic"], dataset.outputs, strict=True))
     assert outputs["bad topic"] == {"status": "error", "error_detail": "search failed"}
@@ -237,7 +263,9 @@ def test_an_item_without_a_string_topic_returns_an_error_and_creates_nothing(
     langfuse, dataset = langfuse_with(dataset_item(bad_input))
     briefs = FakeBriefs()
 
-    run = run_experiment("dev", name="x", deps=briefs.deps(), langfuse=langfuse, max_concurrency=2)
+    run = run_experiment(
+        "simone/v1/dev", name="x", deps=briefs.deps(), langfuse=langfuse, max_concurrency=2
+    )
 
     assert briefs.created == []
     assert dataset.outputs == [{"status": "error", "error_detail": "item input has no topic"}]
@@ -257,7 +285,7 @@ def test_a_crash_in_the_task_is_an_error_output_not_a_dropped_item() -> None:
         create_brief=broken_create, run_pipeline=briefs.run, read_brief=briefs.read
     )
 
-    run = run_experiment("dev", name="x", deps=deps, langfuse=langfuse, max_concurrency=2)
+    run = run_experiment("simone/v1/dev", name="x", deps=deps, langfuse=langfuse, max_concurrency=2)
 
     assert dataset.outputs == [
         {"status": "error", "error_detail": "experiment task failed: RuntimeError"}
@@ -272,7 +300,7 @@ def test_a_brief_that_cannot_be_read_back_is_an_error_output() -> None:
         create_brief=briefs.create, run_pipeline=briefs.run, read_brief=lambda brief_id: None
     )
 
-    run = run_experiment("dev", name="x", deps=deps, langfuse=langfuse, max_concurrency=2)
+    run = run_experiment("simone/v1/dev", name="x", deps=deps, langfuse=langfuse, max_concurrency=2)
 
     assert dataset.outputs == [{"status": "error", "error_detail": "brief not found after the run"}]
     assert run.items == [ItemOutcome(topic="t", brief_id="B1", status="error")]
@@ -285,7 +313,9 @@ def test_the_pipeline_runs_in_a_worker_thread_that_keeps_the_items_context() -> 
     )
     briefs = FakeBriefs()
 
-    run_experiment("dev", name="x", deps=briefs.deps(), langfuse=langfuse, max_concurrency=2)
+    run_experiment(
+        "simone/v1/dev", name="x", deps=briefs.deps(), langfuse=langfuse, max_concurrency=2
+    )
 
     assert sorted(item for item in briefs.seen_item if item is not None) == ["i1", "i2"]
     assert threading.get_ident() not in briefs.run_threads
@@ -298,7 +328,7 @@ def test_each_finished_item_is_reported_as_it_finishes() -> None:
     seen: list[ItemOutcome] = []
 
     run_experiment(
-        "dev",
+        "simone/v1/dev",
         name="x",
         deps=FakeBriefs().deps(),
         langfuse=langfuse,
@@ -313,7 +343,11 @@ def test_a_missing_dataset_is_reported_as_unavailable() -> None:
     langfuse = FakeLangfuse(datasets={}, error=NotFoundError(body="no such dataset"))
     with pytest.raises(DatasetUnavailableError, match="simone/v1/heldout"):
         run_experiment(
-            "heldout", name="x", deps=FakeBriefs().deps(), langfuse=langfuse, max_concurrency=2
+            "simone/v1/heldout",
+            name="x",
+            deps=FakeBriefs().deps(),
+            langfuse=langfuse,
+            max_concurrency=2,
         )
 
 
@@ -321,7 +355,11 @@ def test_an_unreachable_langfuse_is_reported_as_unavailable() -> None:
     langfuse = FakeLangfuse(datasets={}, error=ConnectionError("refused"))
     with pytest.raises(DatasetUnavailableError, match="ConnectionError"):
         run_experiment(
-            "dev", name="x", deps=FakeBriefs().deps(), langfuse=langfuse, max_concurrency=2
+            "simone/v1/dev",
+            name="x",
+            deps=FakeBriefs().deps(),
+            langfuse=langfuse,
+            max_concurrency=2,
         )
 
 
@@ -329,7 +367,11 @@ def test_an_empty_dataset_is_reported_as_unavailable() -> None:
     langfuse, _ = langfuse_with()
     with pytest.raises(DatasetUnavailableError, match="no items"):
         run_experiment(
-            "dev", name="x", deps=FakeBriefs().deps(), langfuse=langfuse, max_concurrency=2
+            "simone/v1/dev",
+            name="x",
+            deps=FakeBriefs().deps(),
+            langfuse=langfuse,
+            max_concurrency=2,
         )
 
 

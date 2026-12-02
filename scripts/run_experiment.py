@@ -1,6 +1,11 @@
 """Run Simone on one test-topic set as a Langfuse experiment, to review what it returns.
 
-    uv run --env-file .env python -m scripts.run_experiment <dev|validation|heldout> [--name X]
+    uv run --env-file .env python -m scripts.run_experiment <set> [--name X]
+
+``<set>`` is one of dev, validation, heldout or stress-test.
+
+``stress-test`` runs on ``simone/scriptwriter-stress-test``, the scriptwriter's hard topics;
+the splits run on ``simone/v1/<split>``.
 
 Before anything runs, Simone's prompt files in ``prompts/`` must match Langfuse ``production``;
 if any differ it stops and says to run ``uv run python -m scripts.push_prompts`` first.
@@ -26,7 +31,7 @@ from scripts.push_prompts import PROMPTS_FOLDER
 from simone.api.app import build_pipeline_runner
 from simone.config import ConfigError, load_settings_from_env
 from simone.db.connection import make_engine, session_factory
-from simone.evals.datasets import SPLIT_NAMES
+from simone.evals.datasets import SPLIT_NAMES, STRESS_TEST_DATASET_NAME, dataset_name
 from simone.evals.experiment import (
     DatasetUnavailableError,
     ExperimentClient,
@@ -43,6 +48,12 @@ from simone.prompt_sync import (
 )
 
 PUSH_FIRST = f"run `{PUSH_PROMPTS_COMMAND}` first"
+STRESS_TEST_CHOICE = "stress-test"
+# Each command-line choice and the full name of the Langfuse dataset it runs on.
+DATASET_NAME_BY_CHOICE: dict[str, str] = {
+    **{split: dataset_name(1, split) for split in SPLIT_NAMES},
+    STRESS_TEST_CHOICE: STRESS_TEST_DATASET_NAME,
+}
 
 
 class StartupError(Exception):
@@ -112,13 +123,13 @@ def main(
     now: Callable[[], datetime] = datetime.now,
 ) -> int:
     parser = argparse.ArgumentParser(description="Run Simone on a test-topic set in Langfuse.")
-    parser.add_argument("split", choices=SPLIT_NAMES)
+    parser.add_argument("dataset", choices=list(DATASET_NAME_BY_CHOICE))
     parser.add_argument("--name", help="label for the run (default: the date and time)")
     try:
         args = parser.parse_args(argv)
     except SystemExit as stop:
         return 0 if stop.code == 0 else 1  # --help is fine; any other argument problem is 1
-    split = next(name for name in SPLIT_NAMES if name == args.split)
+    chosen_dataset_name = DATASET_NAME_BY_CHOICE[args.dataset]
     label: str | None = args.name
     if label is not None and not label.strip():
         print("--name must not be blank")
@@ -137,7 +148,7 @@ def main(
             print(PUSH_FIRST)
             return 2
         run = run_experiment(
-            split,
+            chosen_dataset_name,
             name=name,
             deps=ready.deps,
             langfuse=ready.langfuse,

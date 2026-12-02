@@ -21,6 +21,8 @@ from simone.evals.topics import SplitName, TopicRow
 type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 
 SPLIT_NAMES: tuple[SplitName, ...] = ("dev", "validation", "heldout")
+# The hard topics the scriptwriter is stress-tested on; Simone runs on them like any other set.
+STRESS_TEST_DATASET_NAME = "simone/scriptwriter-stress-test"
 DESCRIPTIONS: dict[SplitName, str] = {
     "dev": "Simone test topics: development set (iterate on prompts against these).",
     "validation": "Simone test topics: validation set (check changes before accepting them).",

@@ -22,8 +22,7 @@ from langfuse.experiment import TaskFunction
 
 from simone.db.briefs_repo import BriefRecord, create_running_brief, get_brief
 from simone.db.connection import SessionFactory
-from simone.evals.datasets import JsonValue, dataset_name
-from simone.evals.topics import SplitName
+from simone.evals.datasets import JsonValue
 from simone.pipeline.run import PipelineRunner
 
 logger = logging.getLogger(__name__)
@@ -136,7 +135,7 @@ def _fetch(langfuse: ExperimentClient, name: str) -> ExperimentDataset:
 
 
 def run_experiment(
-    split: SplitName,
+    dataset_name: str,
     *,
     name: str,
     deps: ExperimentDeps,
@@ -144,13 +143,15 @@ def run_experiment(
     max_concurrency: int,
     on_item: Callable[[ItemOutcome], None] | None = None,
 ) -> ExperimentRun:
-    """Run every item of ``simone/v1/<split>``; a failing topic is a result, not a crash.
+    """Run every item of the dataset ``dataset_name``; a failing topic is a result, not a crash.
+
+    ``dataset_name`` is the full Langfuse name: ``simone/v1/<split>`` for a split, or
+    ``STRESS_TEST_DATASET_NAME`` for the scriptwriter stress-test topics.
 
     ``name`` labels the run; Langfuse appends a timestamp, so a reused label never merges into
     an earlier run. ``on_item`` is called once per finished item.
     """
-    full_name = dataset_name(1, split)
-    dataset = _fetch(langfuse, full_name)
+    dataset = _fetch(langfuse, dataset_name)
     lock = threading.Lock()
     outcomes: list[ItemOutcome] = []
 
@@ -195,13 +196,13 @@ def run_experiment(
     result = dataset.run_experiment(
         name=name,
         run_name=None,
-        description=f"Simone outputs on {full_name}",
+        description=f"Simone outputs on {dataset_name}",
         task=task,
         max_concurrency=max_concurrency,
-        metadata={"dataset": full_name},
+        metadata={"dataset": dataset_name},
     )
     with lock:
         items = list(outcomes)
     return ExperimentRun(
-        dataset_name=full_name, run_name=result.run_name, url=result.experiment_url, items=items
+        dataset_name=dataset_name, run_name=result.run_name, url=result.experiment_url, items=items
     )

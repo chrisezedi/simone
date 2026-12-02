@@ -70,7 +70,8 @@ def test_default_name_is_the_local_date_and_time() -> None:
 
 
 @pytest.mark.parametrize(
-    "argv", [[], ["prod"], ["dev", "extra"], ["dev", "--name"], ["dev", "--name", "  "]]
+    "argv",
+    [[], ["prod"], ["stress"], ["dev", "extra"], ["dev", "--name"], ["dev", "--name", "  "]],
 )
 def test_bad_arguments_exit_1(argv: list[str]) -> None:
     assert main(argv, setup=never_built, now=lambda: NOW) == 1
@@ -104,6 +105,26 @@ def test_the_default_name_is_used_when_none_is_given() -> None:
     fixture = two_topics()
     assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 0
     assert fixture.langfuse.datasets["simone/v1/dev"].calls[0]["name"] == "2026-11-25 14:30"
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected_dataset_name"),
+    [
+        ("dev", "simone/v1/dev"),
+        ("validation", "simone/v1/validation"),
+        ("heldout", "simone/v1/heldout"),
+        ("stress-test", "simone/scriptwriter-stress-test"),
+    ],
+)
+def test_each_choice_runs_on_its_own_dataset(choice: str, expected_dataset_name: str) -> None:
+    langfuse, _ = langfuse_with(
+        dataset_item({"topic": "why we procrastinate"}), dataset_name=expected_dataset_name
+    )
+    fixture = Fixture(langfuse=langfuse)
+
+    assert main([choice, "--name", "round-1"], setup=fixture.setup, now=lambda: NOW) == 0
+    assert fixture.langfuse.asked == [expected_dataset_name]
+    assert fixture.langfuse.datasets[expected_dataset_name].calls[0]["name"] == "round-1"
 
 
 @pytest.mark.parametrize(
