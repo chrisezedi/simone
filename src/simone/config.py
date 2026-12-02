@@ -94,6 +94,9 @@ JEV_MODEL = "typesafe/jev-1.14"
 # its verdict on at most this share of facts.
 JUDGE_MIN_AGREEMENT = 0.95
 JUDGE_MAX_FLIP_RATE = 0.05
+# ADR 0027: the fewest fails a scriptwriter judge's test set needs before the judge can be trusted
+# (the owner expects to raise it).
+SCRIPT_JUDGE_MIN_FAILS = 5
 
 
 class ConfigError(Exception):
