@@ -40,6 +40,7 @@ from tests.scriptwriter.test_write_script import make_script
 AIRPLANE_MODE_TOPIC = "What happens to your phone when you turn on airplane mode?"
 WEATHERNEXT_TOPIC = "What does Google's new WeatherNext 3 weather dataset release change?"
 DATASET_NAME = "scriptwriter/v2/dev"
+STRESS_TEST_DATASET_NAME = "scriptwriter/stress-test"
 WRITE_SCRIPT_PROMPT = FetchedPrompt(
     name="scriptwriter/write_script", version=4, text="You write scripts for reels."
 )
@@ -258,8 +259,10 @@ def function_name(function: object) -> str:
     return name
 
 
-def langfuse_with_dataset(dataset_items: list[DatasetItem]) -> FakeExperimentLangfuse:
-    return FakeExperimentLangfuse(datasets={DATASET_NAME: FakeDataset(items=dataset_items)})
+def langfuse_with_dataset(
+    dataset_items: list[DatasetItem], dataset_name: str = DATASET_NAME
+) -> FakeExperimentLangfuse:
+    return FakeExperimentLangfuse(datasets={dataset_name: FakeDataset(items=dataset_items)})
 
 
 @dataclass
@@ -280,6 +283,7 @@ def run_on(
         finished_briefs = FinishedBriefs()
     run_scriptwriter_on_dataset(
         run_name="baseline",
+        dataset_name=DATASET_NAME,
         dataset_items_to_run=dataset_items,
         dataset_brief_count=len(dataset_items),
         langfuse_client=langfuse_client,
@@ -498,6 +502,7 @@ def test_the_summary_holds_the_full_run_name_the_link_and_the_counts() -> None:
 
     run_summary = run_scriptwriter_on_dataset(
         run_name="baseline",
+        dataset_name=DATASET_NAME,
         dataset_items_to_run=two_briefs(),
         dataset_brief_count=2,
         langfuse_client=langfuse_with_dataset(two_briefs()),
@@ -520,6 +525,7 @@ def test_a_brief_skipped_by_langfuse_shows_as_not_reported() -> None:
 
     run_summary = run_scriptwriter_on_dataset(
         run_name="baseline",
+        dataset_name=DATASET_NAME,
         dataset_items_to_run=two_briefs(),
         dataset_brief_count=2,
         langfuse_client=langfuse_client,
@@ -541,6 +547,7 @@ def test_a_report_callback_that_raises_does_not_stop_the_run_or_lose_the_count()
 
     run_summary = run_scriptwriter_on_dataset(
         run_name="baseline",
+        dataset_name=DATASET_NAME,
         dataset_items_to_run=two_briefs(),
         dataset_brief_count=2,
         langfuse_client=langfuse_client,
@@ -598,6 +605,7 @@ def run_and_summarise(
 ) -> ScriptwriterRunSummary:
     return run_scriptwriter_on_dataset(
         run_name="baseline",
+        dataset_name=DATASET_NAME,
         dataset_items_to_run=dataset_items,
         dataset_brief_count=len(dataset_items),
         langfuse_client=langfuse_client,
@@ -688,6 +696,7 @@ def test_a_limited_run_says_in_its_details_how_many_of_the_datasets_briefs_it_co
 
     run_scriptwriter_on_dataset(
         run_name="trial",
+        dataset_name=DATASET_NAME,
         dataset_items_to_run=two_briefs()[:1],
         dataset_brief_count=2,
         langfuse_client=langfuse_client,
@@ -699,3 +708,24 @@ def test_a_limited_run_says_in_its_details_how_many_of_the_datasets_briefs_it_co
     run_metadata = langfuse_client.experiment_calls[0].metadata
     assert run_metadata is not None
     assert run_metadata["briefs"] == "1 of 2"
+
+
+def test_a_run_on_the_stress_test_dataset_names_that_dataset_in_its_details() -> None:
+    langfuse_client = langfuse_with_dataset(two_briefs(), STRESS_TEST_DATASET_NAME)
+
+    run_scriptwriter_on_dataset(
+        run_name="stress",
+        dataset_name=STRESS_TEST_DATASET_NAME,
+        dataset_items_to_run=two_briefs(),
+        dataset_brief_count=2,
+        langfuse_client=langfuse_client,
+        llm_client=FakeLLMClient(),
+        prompt=WRITE_SCRIPT_PROMPT,
+        on_brief_finished=FinishedBriefs().record,
+    )
+
+    experiment_call = langfuse_client.experiment_calls[0]
+    assert experiment_call.description == "Scriptwriter outputs on scriptwriter/stress-test"
+    assert experiment_call.metadata is not None
+    assert experiment_call.metadata["dataset"] == "scriptwriter/stress-test"
+    assert experiment_call.metadata["briefs"] == "2 of 2"

@@ -52,6 +52,8 @@ SCRIPTWRITER_DATASET_ID = "scriptwriter-dataset-id"
 RUN_DATASET_ID = "scriptwriter-v2-dataset-id"
 RUN_DATASET_NAME = "scriptwriter/v2/dev"
 HISTORY_DATASET_NAME = "scriptwriter/v1/dev"
+STRESS_TEST_DATASET_ID = "scriptwriter-stress-test-dataset-id"
+STRESS_TEST_DATASET_NAME = "scriptwriter/stress-test"
 OTHER_DATASET_ID = "simone-dataset-id"
 WEATHERNEXT_DATASET_ITEM_ID = "scriptwriter-v1-b_01M89HGYD4D9XBC1KHZ493YY6G"
 EL_NINO_DATASET_ITEM_ID = "scriptwriter-v1-b_01M8M8DCZ08ZSGDS9MSGE4MQQ1"
@@ -378,7 +380,11 @@ def test_a_newer_run_with_the_same_label_on_another_dataset_is_ignored() -> None
     run = find_scriptwriter_run(langfuse_client, "baseline")
 
     assert run.details.run_name == "baseline - 2026-11-30T14:10:06.060550Z"
-    assert langfuse_client.requested_dataset_names == [RUN_DATASET_NAME, HISTORY_DATASET_NAME]
+    assert langfuse_client.requested_dataset_names == [
+        RUN_DATASET_NAME,
+        STRESS_TEST_DATASET_NAME,
+        HISTORY_DATASET_NAME,
+    ]
     for request in langfuse_client.api.experiments.experiment_list_requests:
         assert request["dataset_id"] == SCRIPTWRITER_DATASET_ID
 
@@ -471,6 +477,37 @@ def test_a_label_on_both_datasets_finds_the_newest_run_across_both() -> None:
 
     assert run.details.run_name == "rerun - 2026-12-02T09:00:00.000000Z"
     assert run.dataset_item_ids_in_order == ("scriptwriter-v2-a",)
+
+
+def add_stress_test_dataset(
+    datasets_by_name: dict[str, FakeDataset],
+    dataset_item_ids: tuple[str, ...] = (WEATHERNEXT_DATASET_ITEM_ID, EL_NINO_DATASET_ITEM_ID),
+) -> None:
+    """Add scriptwriter/stress-test, holding these items in this order."""
+    dataset_items = [make_dataset_item(dataset_item_id) for dataset_item_id in dataset_item_ids]
+    datasets_by_name[STRESS_TEST_DATASET_NAME] = FakeDataset(
+        id=STRESS_TEST_DATASET_ID, items=dataset_items
+    )
+
+
+def test_a_run_on_the_stress_test_dataset_is_found_with_its_brief_order() -> None:
+    langfuse_client = make_langfuse_client(
+        experiments=[
+            make_experiment(
+                "stress - 2026-12-02T11:00:00.000000Z",
+                "2026-12-02T11:00:00Z",
+                dataset_id=STRESS_TEST_DATASET_ID,
+            )
+        ]
+    )
+    add_stress_test_dataset(
+        langfuse_client.datasets_by_name, ("scriptwriter-stress-b", "scriptwriter-stress-a")
+    )
+
+    run = find_scriptwriter_run(langfuse_client, "stress")
+
+    assert run.details.run_name == "stress - 2026-12-02T11:00:00.000000Z"
+    assert run.dataset_item_ids_in_order == ("scriptwriter-stress-b", "scriptwriter-stress-a")
 
 
 def test_no_dataset_at_all_raises_run_not_found() -> None:

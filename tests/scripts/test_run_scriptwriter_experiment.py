@@ -24,11 +24,14 @@ from tests.scripts.test_build_scriptwriter_review_page import (
 )
 from tests.scriptwriter.test_review_page_data import (
     RUN_METADATA,
+    STRESS_TEST_DATASET_ID,
+    add_stress_test_dataset,
     el_nino_experiment_item,
     make_experiment,
     weathernext_experiment_item,
 )
 from tests.scriptwriter.test_run_on_dataset import (
+    STRESS_TEST_DATASET_NAME,
     FakeExperimentLangfuse,
     FakeLLMClient,
     langfuse_with_dataset,
@@ -189,6 +192,8 @@ def printed_lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
         ["--name", RUN_LABEL, "--limit", "0"],
         ["--name", RUN_LABEL, "--limit", "two"],
         ["--name", RUN_LABEL, "extra"],
+        ["--name", RUN_LABEL, "--dataset"],
+        ["--name", RUN_LABEL, "--dataset", "v1-dev"],
     ],
 )
 def test_a_missing_or_blank_name_or_a_bad_limit_exits_1_without_connecting(
@@ -321,6 +326,48 @@ def test_a_missing_dataset_stops_the_run_at_step_2_before_any_model_call(
     ) in capsys.readouterr().out
     assert services.llm_client.system_messages == []
     assert not PAGE_PATH.exists()
+
+
+def test_without_a_dataset_the_scripts_are_written_on_v2_dev() -> None:
+    services = FakeServices()
+
+    assert run_command(["--name", RUN_LABEL], services) == 0
+    assert services.experiment_langfuse.datasets_asked_for == ["scriptwriter/v2/dev"]
+
+
+def test_dataset_stress_test_writes_the_scripts_and_builds_the_page_on_that_dataset(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Both the scriptwriter run and the review page's run lookup see only the stress dataset.
+    stress_test_run = make_experiment(
+        FULL_RUN_NAME,
+        "2026-11-30T14:30:00Z",
+        dataset_id=STRESS_TEST_DATASET_ID,
+        metadata=RUN_METADATA,
+    )
+    review_page_langfuse = make_review_page_langfuse(
+        [stress_test_run],
+        [
+            moved_into_run(weathernext_experiment_item(), stress_test_run),
+            moved_into_run(el_nino_experiment_item(), stress_test_run),
+        ],
+    )
+    review_page_langfuse.datasets_by_name.clear()
+    add_stress_test_dataset(review_page_langfuse.datasets_by_name)
+    services = FakeServices(
+        experiment_langfuse=langfuse_with_dataset(two_briefs(), STRESS_TEST_DATASET_NAME),
+        review_page_langfuse=review_page_langfuse,
+    )
+
+    exit_code = run_command(["--name", RUN_LABEL, "--dataset", "stress-test"], services)
+
+    assert exit_code == 0
+    assert services.experiment_langfuse.datasets_asked_for == ["scriptwriter/stress-test"]
+    run_metadata = services.experiment_langfuse.experiment_calls[0].metadata
+    assert run_metadata is not None
+    assert run_metadata["dataset"] == "scriptwriter/stress-test"
+    assert PAGE_PATH.is_file()
+    assert f"Wrote {PAGE_PATH} · Found 2 of 2 briefs" in capsys.readouterr().out
 
 
 # --- step 3: building the review page -----------------------------------------------------------

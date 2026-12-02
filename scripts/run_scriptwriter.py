@@ -1,12 +1,15 @@
 """Run the scriptwriter over the test briefs as a Langfuse experiment, to read its scripts.
 
     uv run --env-file .env python -m scripts.run_scriptwriter [--name baseline] [--limit 1]
+        [--dataset stress-test]
 
-    --name    a label for the run (default: the date and time); Langfuse adds a timestamp
-    --limit   write scripts for only the first N briefs, for a cheap trial (default: all)
+    --name     a label for the run (default: the date and time); Langfuse adds a timestamp
+    --limit    write scripts for only the first N briefs, for a cheap trial (default: all)
+    --dataset  v2-dev (default, ``scriptwriter/v2/dev``) or stress-test
+               (``scriptwriter/stress-test``)
 
 Where it sits in the flow: brief → model input → script → storyboard markdown → **Langfuse**.
-Each brief in ``scriptwriter/v2/dev`` gets a script, saved as its dataset item's output with the
+Each brief in the chosen dataset gets a script, saved as its dataset item's output with the
 STORYBOARD.md text written from it (see ``scriptwriter.run_on_dataset``).
 
 Before anything runs it checks, in this order: the settings; that
@@ -30,6 +33,8 @@ from pathlib import Path
 from scripts.push_prompts import PROMPTS_FOLDER
 from scriptwriter.code_check_evaluators import describe_check_tallies
 from scriptwriter.run_on_dataset import (
+    SCRIPTWRITER_RUN_DATASET_NAME,
+    SCRIPTWRITER_STRESS_TEST_DATASET_NAME,
     BriefOutcome,
     ScriptwriterLangfuseClient,
     ScriptwriterRunSummary,
@@ -45,6 +50,13 @@ from scriptwriter.write_script import ScriptwriterLLMClient
 from simone.config import SCRIPTWRITER_PINS, ConfigError, Settings, load_settings_from_env
 from simone.llm.client import LLMClient
 from simone.pipeline.prompt_store import PromptFetcher
+
+# What --dataset accepts, and the Langfuse dataset each choice runs on.
+DATASET_NAME_BY_DATASET_CHOICE = {
+    "v2-dev": SCRIPTWRITER_RUN_DATASET_NAME,
+    "stress-test": SCRIPTWRITER_STRESS_TEST_DATASET_NAME,
+}
+DEFAULT_DATASET_CHOICE = "v2-dev"
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,7 @@ class CommandLineArguments:
 
     run_name: str | None  # --name
     max_briefs_to_write: int | None  # --limit
+    dataset_name: str  # the Langfuse dataset --dataset names (argparse refuses any other value)
 
 
 @dataclass(frozen=True)
@@ -86,10 +99,12 @@ class RunOptions:
 
     ``run_name`` is the name we give Langfuse (``--name`` or the date and time); Langfuse adds
     a timestamp to it. ``max_briefs_to_write`` is ``--limit``; ``None`` runs every brief.
+    ``dataset_name`` is the Langfuse dataset the briefs come from (``--dataset``).
     """
 
     run_name: str
     max_briefs_to_write: int | None
+    dataset_name: str
 
 
 def default_run_name(now: datetime) -> str:
@@ -171,26 +186,29 @@ def describe_unexpected_startup_error(error: Exception) -> str:
 
 
 def read_run_options(argv: Sequence[str] | None, now: Callable[[], datetime]) -> RunOptions:
-    """The run's name and how many briefs to write.
+    """The run's name, how many briefs to write, and the dataset they come from.
 
     Raises ``ArgumentsStopTheRunError`` after --help or for bad arguments.
     """
     command_line_arguments = parse_command_line(argv)
     check_run_options(command_line_arguments)
-    max_briefs_to_write = command_line_arguments.max_briefs_to_write
-    if command_line_arguments.run_name is None:
-        return RunOptions(run_name=default_run_name(now()), max_briefs_to_write=max_briefs_to_write)
+    run_name = command_line_arguments.run_name
+    if run_name is None:
+        run_name = default_run_name(now())
     return RunOptions(
-        run_name=command_line_arguments.run_name.strip(), max_briefs_to_write=max_briefs_to_write
+        run_name=run_name.strip(),
+        max_briefs_to_write=command_line_arguments.max_briefs_to_write,
+        dataset_name=command_line_arguments.dataset_name,
     )
 
 
 def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
-    """Read --name and --limit as typed. Raises ``ArgumentsStopTheRunError`` after --help or
-    for an argument argparse can't read."""
+    """Read --name, --limit and --dataset as typed. Raises ``ArgumentsStopTheRunError`` after
+    --help or for an argument argparse can't read, such as an unknown --dataset."""
     parser = argparse.ArgumentParser(description="Run the scriptwriter on the test briefs.")
     parser.add_argument("--name", help="label for the run (default: the date and time)")
     parser.add_argument("--limit", type=int, help="only the first N briefs (default: all)")
+    add_dataset_argument(parser)
     try:
         parsed_arguments = parser.parse_args(argv)
     except SystemExit as argparse_stop:
@@ -201,7 +219,22 @@ def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
         raise ArgumentsStopTheRunError(1) from None
     run_name: str | None = parsed_arguments.name
     max_briefs_to_write: int | None = parsed_arguments.limit
-    return CommandLineArguments(run_name=run_name, max_briefs_to_write=max_briefs_to_write)
+    dataset_choice: str = parsed_arguments.dataset
+    return CommandLineArguments(
+        run_name=run_name,
+        max_briefs_to_write=max_briefs_to_write,
+        dataset_name=DATASET_NAME_BY_DATASET_CHOICE[dataset_choice],
+    )
+
+
+def add_dataset_argument(parser: argparse.ArgumentParser) -> None:
+    """Add --dataset; argparse itself refuses a value that isn't one of the choices."""
+    parser.add_argument(
+        "--dataset",
+        choices=list(DATASET_NAME_BY_DATASET_CHOICE),
+        default=DEFAULT_DATASET_CHOICE,
+        help=f"the briefs to write scripts for (default: {DEFAULT_DATASET_CHOICE})",
+    )
 
 
 def check_run_options(command_line_arguments: CommandLineArguments) -> None:
@@ -247,7 +280,7 @@ def check_then_run(
         check_scriptwriter_prompt_matches_production(prompts_folder, connections.prompt_fetcher)
         prompt = fetch_write_script_prompt(connections.prompt_fetcher)
         dataset_items = fetch_dataset_items_to_run(
-            connections.langfuse_client, run_options.max_briefs_to_write
+            connections.langfuse_client, run_options.dataset_name, run_options.max_briefs_to_write
         )
     except ScriptwriterStartupError:
         raise
@@ -255,7 +288,7 @@ def check_then_run(
         raise ScriptwriterStartupError(describe_unexpected_startup_error(error)) from None
     print_line(
         f"Writing {len(dataset_items.items)} scripts as '{run_options.run_name}' "
-        f"with {prompt.name} v{prompt.version}"
+        f"with {prompt.name} v{prompt.version} on {run_options.dataset_name}"
     )
 
     def print_brief_outcome(brief_outcome: BriefOutcome) -> None:
@@ -263,6 +296,7 @@ def check_then_run(
 
     return run_scriptwriter_on_dataset(
         run_name=run_options.run_name,
+        dataset_name=run_options.dataset_name,
         dataset_items_to_run=dataset_items.items,
         dataset_brief_count=dataset_items.dataset_brief_count,
         langfuse_client=connections.langfuse_client,

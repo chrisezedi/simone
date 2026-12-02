@@ -20,6 +20,7 @@ from simone.llm.errors import LLMCallError
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief, weathernext_brief
 from tests.scriptwriter.test_run_on_dataset import (
     AIRPLANE_MODE_TOPIC,
+    STRESS_TEST_DATASET_NAME,
     WEATHERNEXT_TOPIC,
     FakeExperimentLangfuse,
     FakeLLMClient,
@@ -89,6 +90,8 @@ def run_command(arguments: list[str], services: FakeServices) -> int:
         ["--limit", "two"],
         ["--limit", "0"],
         ["--limit", "-3"],
+        ["--dataset"],
+        ["--dataset", "v1-dev"],
     ],
 )
 def test_bad_arguments_exit_1_without_connecting(arguments: list[str]) -> None:
@@ -128,6 +131,42 @@ def test_without_a_limit_every_brief_is_run() -> None:
         "item-airplane-mode",
         "item-weathernext",
     ]
+
+
+def test_without_a_dataset_the_run_is_on_v2_dev() -> None:
+    services = FakeServices()
+
+    assert run_command([], services) == 0
+    assert services.langfuse_client.datasets_asked_for == ["scriptwriter/v2/dev"]
+    run_metadata = services.langfuse_client.experiment_calls[0].metadata
+    assert run_metadata is not None
+    assert run_metadata["dataset"] == "scriptwriter/v2/dev"
+
+
+def test_dataset_stress_test_runs_on_the_stress_test_dataset() -> None:
+    services = FakeServices(
+        langfuse_client=langfuse_with_dataset(two_briefs(), STRESS_TEST_DATASET_NAME)
+    )
+
+    assert run_command(["--dataset", "stress-test", "--limit", "1"], services) == 0
+    assert services.langfuse_client.datasets_asked_for == ["scriptwriter/stress-test"]
+    run_metadata = services.langfuse_client.experiment_calls[0].metadata
+    assert run_metadata is not None
+    assert run_metadata["dataset"] == "scriptwriter/stress-test"
+    assert run_metadata["briefs"] == "1 of 2"
+
+
+def test_a_missing_stress_test_dataset_says_how_to_build_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = FakeServices(langfuse_client=FakeExperimentLangfuse())
+
+    assert run_command(["--dataset", "stress-test"], services) == 2
+    assert (
+        "Couldn't start: dataset scriptwriter/stress-test not found in Langfuse. Create it with "
+        "`uv run --env-file .env python -m scripts.create_scriptwriter_stress_dataset "
+        "--run <simone run name> --apply`"
+    ) in capsys.readouterr().out
 
 
 # --- a finished run -----------------------------------------------------------------------------

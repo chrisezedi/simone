@@ -53,6 +53,7 @@ from scriptwriter.brief_to_model_input import (
 from scriptwriter.run_on_dataset import (
     SCRIPTWRITER_HISTORY_DATASET_NAMES,
     SCRIPTWRITER_RUN_DATASET_NAME,
+    SCRIPTWRITER_STRESS_TEST_DATASET_NAME,
 )
 from scriptwriter.script_form import HardWord, ScriptFrame
 from scriptwriter.write_script import FailedScriptOutput
@@ -63,9 +64,11 @@ from simone.pipeline.schemas import GatedBrief
 # so starting the search a month earlier finds every run with its real start time.
 EARLIEST_SCRIPTWRITER_RUN_START = datetime(2026, 11, 1, tzinfo=UTC)
 
-# Runs are looked for on these datasets: new runs' dataset first, then the older ones.
+# Runs are looked for on these datasets: the datasets new runs use first (v2, then the stress
+# test), then the older ones.
 SCRIPTWRITER_DATASET_NAMES_TO_SEARCH = (
     SCRIPTWRITER_RUN_DATASET_NAME,
+    SCRIPTWRITER_STRESS_TEST_DATASET_NAME,
     *SCRIPTWRITER_HISTORY_DATASET_NAMES,
 )
 
@@ -260,9 +263,9 @@ def find_scriptwriter_run(
 ) -> ScriptwriterRun:
     """The run with this full name, or the newest run with this label.
 
-    Runs are looked for on the run dataset (v2) and the history datasets (v1), so older runs are
-    still found. A dataset that doesn't exist yet is skipped. The briefs' order comes from the
-    found run's own dataset.
+    Runs are looked for on the run dataset (v2), the stress-test dataset and the history datasets
+    (v1), so runs on any of them, and older runs, are found. A dataset that doesn't exist yet is
+    skipped. The briefs' order comes from the found run's own dataset.
     Raises ``ScriptwriterRunNotFoundError`` when there is none.
     """
     matching_runs: list[ExperimentOnDataset] = []
@@ -287,13 +290,15 @@ def find_scriptwriter_run(
 def list_existing_scriptwriter_datasets(
     langfuse_client: ReviewPageLangfuseClient,
 ) -> list[ScriptwriterDatasetForReview]:
-    """The run dataset and the history datasets that exist in Langfuse, in that order."""
+    """The datasets of ``SCRIPTWRITER_DATASET_NAMES_TO_SEARCH`` that exist in Langfuse, in that
+    order."""
     existing_datasets: list[ScriptwriterDatasetForReview] = []
     for dataset_name in SCRIPTWRITER_DATASET_NAMES_TO_SEARCH:
         try:
             existing_datasets.append(langfuse_client.get_dataset(dataset_name))
         except NotFoundError:
-            # Not created yet (v2 before its --apply): older runs must still be findable.
+            # Not created yet (v2 or the stress test before its --apply): runs on the others
+            # must still be findable.
             continue
     return existing_datasets
 

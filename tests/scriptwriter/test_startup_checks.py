@@ -15,6 +15,8 @@ from scriptwriter.startup_checks import (
 )
 from simone.pipeline.prompt_store import FetchedPrompt
 from tests.scriptwriter.test_run_on_dataset import (
+    DATASET_NAME,
+    STRESS_TEST_DATASET_NAME,
     FakeExperimentLangfuse,
     langfuse_with_dataset,
     two_briefs,
@@ -90,7 +92,9 @@ def test_a_prompt_that_cannot_be_fetched_stops_the_run() -> None:
 
 
 def test_every_dataset_item_is_run_when_there_is_no_maximum() -> None:
-    dataset_items_to_run = fetch_dataset_items_to_run(langfuse_with_dataset(two_briefs()), None)
+    dataset_items_to_run = fetch_dataset_items_to_run(
+        langfuse_with_dataset(two_briefs()), DATASET_NAME, None
+    )
 
     assert dataset_items_to_run.dataset_brief_count == 2
     assert [dataset_item.id for dataset_item in dataset_items_to_run.items] == [
@@ -100,7 +104,9 @@ def test_every_dataset_item_is_run_when_there_is_no_maximum() -> None:
 
 
 def test_a_maximum_runs_only_the_first_dataset_items() -> None:
-    dataset_items_to_run = fetch_dataset_items_to_run(langfuse_with_dataset(two_briefs()), 1)
+    dataset_items_to_run = fetch_dataset_items_to_run(
+        langfuse_with_dataset(two_briefs()), DATASET_NAME, 1
+    )
 
     assert [dataset_item.id for dataset_item in dataset_items_to_run.items] == [
         "item-airplane-mode"
@@ -110,7 +116,9 @@ def test_a_maximum_runs_only_the_first_dataset_items() -> None:
 
 
 def test_a_maximum_above_the_dataset_size_runs_every_dataset_item() -> None:
-    dataset_items_to_run = fetch_dataset_items_to_run(langfuse_with_dataset(two_briefs()), 50)
+    dataset_items_to_run = fetch_dataset_items_to_run(
+        langfuse_with_dataset(two_briefs()), DATASET_NAME, 50
+    )
 
     assert len(dataset_items_to_run.items) == 2
 
@@ -134,4 +142,41 @@ def test_a_missing_empty_or_unreachable_dataset_stops_the_run(
     langfuse_client: FakeExperimentLangfuse, expected_reason: str
 ) -> None:
     with pytest.raises(ScriptwriterStartupError, match=expected_reason):
-        fetch_dataset_items_to_run(langfuse_client, None)
+        fetch_dataset_items_to_run(langfuse_client, DATASET_NAME, None)
+
+
+def test_the_dataset_asked_for_is_the_one_chosen() -> None:
+    langfuse_client = langfuse_with_dataset(two_briefs(), STRESS_TEST_DATASET_NAME)
+
+    dataset_items_to_run = fetch_dataset_items_to_run(
+        langfuse_client, STRESS_TEST_DATASET_NAME, None
+    )
+
+    assert langfuse_client.datasets_asked_for == [STRESS_TEST_DATASET_NAME]
+    assert dataset_items_to_run.dataset_brief_count == 2
+
+
+@pytest.mark.parametrize(
+    ("langfuse_client", "expected_reason"),
+    [
+        (
+            FakeExperimentLangfuse(),
+            r"dataset scriptwriter/stress-test not found in Langfuse\. Create it with "
+            r"`uv run --env-file \.env python -m scripts\.create_scriptwriter_stress_dataset "
+            r"--run <simone run name> --apply`",
+        ),
+        (
+            langfuse_with_dataset([], STRESS_TEST_DATASET_NAME),
+            "dataset scriptwriter/stress-test has no items",
+        ),
+        (
+            FakeExperimentLangfuse(dataset_error=ConnectionError("refused")),
+            r"could not fetch dataset scriptwriter/stress-test from Langfuse \(ConnectionError\)",
+        ),
+    ],
+)
+def test_a_missing_empty_or_unreachable_stress_test_dataset_names_it_and_its_builder(
+    langfuse_client: FakeExperimentLangfuse, expected_reason: str
+) -> None:
+    with pytest.raises(ScriptwriterStartupError, match=expected_reason):
+        fetch_dataset_items_to_run(langfuse_client, STRESS_TEST_DATASET_NAME, None)

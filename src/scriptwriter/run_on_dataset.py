@@ -1,7 +1,8 @@
 """Run the scriptwriter over the test briefs as one Langfuse experiment.
 
 Where it sits in the flow: brief → model input → script → storyboard markdown → **Langfuse**.
-Each dataset item of the run dataset (``scriptwriter/v2/dev``) holds one brief. Langfuse runs
+Each dataset item of the chosen dataset (``scriptwriter/v2/dev`` by default, or
+``scriptwriter/stress-test``) holds one brief. Langfuse runs
 our task once per dataset item; the task writes that brief's script (``write_script``) and
 returns the output, which Langfuse saves as the dataset item's output. The checks that must
 pass before this run starts are in ``startup_checks``.
@@ -63,11 +64,13 @@ from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
 
 logger = logging.getLogger(__name__)
 
-# New runs always go on the run dataset: the 15 passed briefs without the facts the owner graded
-# false (ADR 0023). The history datasets are only read, so the review page still finds older runs.
+# New runs go on the run dataset by default: the 15 passed briefs without the facts the owner
+# graded false (ADR 0023). They can go on the stress-test dataset instead: the gated briefs of
+# Simone's hard stress-test topics (ADR 0026). The history datasets are only read, so the review
+# page still finds older runs.
 SCRIPTWRITER_RUN_DATASET_NAME = "scriptwriter/v2/dev"
+SCRIPTWRITER_STRESS_TEST_DATASET_NAME = "scriptwriter/stress-test"
 SCRIPTWRITER_HISTORY_DATASET_NAMES = ("scriptwriter/v1/dev",)
-RUN_DESCRIPTION = f"Scriptwriter outputs on {SCRIPTWRITER_RUN_DATASET_NAME}"
 # 15 briefs finish quickly at 5 at a time, and the LLM client retries rate limits itself.
 MAX_BRIEFS_WRITTEN_AT_ONCE = 5
 # Long enough to name what went wrong, short enough that a huge message can't fill the output.
@@ -173,6 +176,7 @@ class ScriptwriterRunSummary:
 def run_scriptwriter_on_dataset(
     *,
     run_name: str,
+    dataset_name: str,
     dataset_items_to_run: Sequence[DatasetItem],
     dataset_brief_count: int,
     langfuse_client: ScriptwriterLangfuseClient,
@@ -183,6 +187,8 @@ def run_scriptwriter_on_dataset(
     """Write a script for each given dataset item, as one Langfuse experiment named ``run_name``.
 
     Langfuse adds a timestamp to the name, so reusing a name never merges two runs.
+    ``dataset_name`` is the dataset the items come from; the run's description and details
+    name it.
     ``dataset_brief_count`` is how many briefs the whole dataset has; the run's details say
     "1 of 15" for a trial run on fewer, so it isn't mistaken for a full run.
     ``on_brief_finished`` is called once for each brief as soon as it finishes; if it raises,
@@ -203,10 +209,18 @@ def run_scriptwriter_on_dataset(
         record_brief_outcome=record_brief_outcome,
     )
     run_metadata = build_run_metadata(
-        prompt, briefs_run_count=len(dataset_items_to_run), dataset_brief_count=dataset_brief_count
+        prompt,
+        dataset_name=dataset_name,
+        briefs_run_count=len(dataset_items_to_run),
+        dataset_brief_count=dataset_brief_count,
     )
     finished_experiment = start_langfuse_experiment(
-        langfuse_client, run_name, dataset_items_to_run, write_script_task, run_metadata
+        langfuse_client,
+        run_name,
+        describe_run(dataset_name),
+        dataset_items_to_run,
+        write_script_task,
+        run_metadata,
     )
     return ScriptwriterRunSummary(
         run_name=finished_experiment.run_name,
@@ -220,6 +234,7 @@ def run_scriptwriter_on_dataset(
 def start_langfuse_experiment(
     langfuse_client: ScriptwriterLangfuseClient,
     run_name: str,
+    run_description: str,
     dataset_items_to_run: Sequence[DatasetItem],
     write_script_task: TaskFunction,
     run_metadata: dict[str, str],
@@ -231,7 +246,7 @@ def start_langfuse_experiment(
     # Each DatasetItem carries its dataset ID, which is what links the run to the dataset.
     return langfuse_client.run_experiment(
         name=run_name,
-        description=RUN_DESCRIPTION,
+        description=run_description,
         data=list(dataset_items_to_run),
         task=write_script_task,
         # One evaluator per check, so a check that crashes loses only its own score.
@@ -242,8 +257,13 @@ def start_langfuse_experiment(
     )
 
 
+def describe_run(dataset_name: str) -> str:
+    """The run's description in Langfuse, e.g. "Scriptwriter outputs on scriptwriter/v2/dev"."""
+    return f"Scriptwriter outputs on {dataset_name}"
+
+
 def build_run_metadata(
-    prompt: FetchedPrompt, *, briefs_run_count: int, dataset_brief_count: int
+    prompt: FetchedPrompt, *, dataset_name: str, briefs_run_count: int, dataset_brief_count: int
 ) -> dict[str, str]:
     """What produced this run's scripts, so two runs can be compared knowing what changed.
 
@@ -255,7 +275,7 @@ def build_run_metadata(
         "provider": write_script_model_pin.provider,
         "reasoning_effort": write_script_model_pin.reasoning_effort,
         "prompt": f"{prompt.name} v{prompt.version}",
-        "dataset": SCRIPTWRITER_RUN_DATASET_NAME,
+        "dataset": dataset_name,
         "briefs": f"{briefs_run_count} of {dataset_brief_count}",
     }
 

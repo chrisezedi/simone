@@ -2,9 +2,13 @@
 
     uv run --env-file .env python -m scripts.run_scriptwriter_experiment --name scriptwriter-v2
     uv run --env-file .env python -m scripts.run_scriptwriter_experiment --name trial --limit 1
+    uv run --env-file .env python -m scripts.run_scriptwriter_experiment --name stress \\
+        --dataset stress-test
 
-    --name    a label for the run (required); Langfuse adds a timestamp to it
-    --limit   write scripts for only the first N briefs, for a cheap trial (default: all)
+    --name     a label for the run (required); Langfuse adds a timestamp to it
+    --limit    write scripts for only the first N briefs, for a cheap trial (default: all)
+    --dataset  v2-dev (default, ``scriptwriter/v2/dev``) or stress-test
+               (``scriptwriter/stress-test``); the review page finds the run on either
 
 One command for the three steps of trying a scriptwriter prompt change. Each step reuses the
 command that does it on its own:
@@ -42,10 +46,12 @@ from scripts.build_scriptwriter_review_page import (
 )
 from scripts.push_prompts import PROMPTS_FOLDER, describe_push_failure, git_commit_message
 from scripts.run_scriptwriter import (
+    DATASET_NAME_BY_DATASET_CHOICE,
     ArgumentsStopTheRunError,
     CommandLineArguments,
     RunOptions,
     ScriptwriterConnections,
+    add_dataset_argument,
     build_scriptwriter_connections,
     build_scriptwriter_llm_client,
     check_run_options,
@@ -209,7 +215,7 @@ def run_the_three_steps(
 
 
 def read_run_options(argv: Sequence[str] | None) -> RunOptions:
-    """The run's name and how many briefs to write.
+    """The run's name, how many briefs to write, and the dataset they come from.
 
     Raises ``ArgumentsStopTheRunError`` after --help or for bad arguments, including a missing
     or blank --name.
@@ -223,18 +229,20 @@ def read_run_options(argv: Sequence[str] | None) -> RunOptions:
     return RunOptions(
         run_name=run_name.strip(),
         max_briefs_to_write=command_line_arguments.max_briefs_to_write,
+        dataset_name=command_line_arguments.dataset_name,
     )
 
 
 def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
-    """Read --name and --limit as typed. Raises ``ArgumentsStopTheRunError`` after --help or
-    for an argument argparse can't read."""
+    """Read --name, --limit and --dataset as typed. Raises ``ArgumentsStopTheRunError`` after
+    --help or for an argument argparse can't read, such as an unknown --dataset."""
     parser = argparse.ArgumentParser(
         description="Push the scriptwriter prompt, run it on the test briefs, build the page."
     )
     # Required, unlike run_scriptwriter's: the page's file name is made from it.
     parser.add_argument("--name", required=True, help="label for the run")
     parser.add_argument("--limit", type=int, help="only the first N briefs (default: all)")
+    add_dataset_argument(parser)
     try:
         parsed_arguments = parser.parse_args(argv)
     except SystemExit as argparse_stop:
@@ -245,7 +253,12 @@ def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
         raise ArgumentsStopTheRunError(1) from None
     run_name: str = parsed_arguments.name
     max_briefs_to_write: int | None = parsed_arguments.limit
-    return CommandLineArguments(run_name=run_name, max_briefs_to_write=max_briefs_to_write)
+    dataset_choice: str = parsed_arguments.dataset
+    return CommandLineArguments(
+        run_name=run_name,
+        max_briefs_to_write=max_briefs_to_write,
+        dataset_name=DATASET_NAME_BY_DATASET_CHOICE[dataset_choice],
+    )
 
 
 # --- step 1: pushing the scriptwriter prompt ------------------------------------------------------
