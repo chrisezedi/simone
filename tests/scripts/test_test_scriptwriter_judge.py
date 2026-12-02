@@ -1,0 +1,435 @@
+"""The test_scriptwriter_judge command: push the judge prompts, run one test, print the report.
+
+Every service is a fake (the prompt fake of ``push_prompts``, the experiment fake of the
+scriptwriter run, and a datasets and projects API), so nothing here touches the network or a
+paid model.
+"""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+import pytest
+from langfuse.api import DatasetItem, NotFoundError, PaginatedDatasets
+from langfuse.experiment import EvaluatorFunction, RunEvaluatorFunction, TaskFunction
+from langfuse.model import ChatPromptClient, TextPromptClient
+
+from scripts.test_scriptwriter_judge import JudgeTestConnections, main
+from scriptwriter.script_judges import JudgeVerdict
+from simone.config import SCRIPT_JUDGE_PINS, ConfigError
+from simone.db.briefs_repo import Pins
+from simone.llm.errors import LLMCallError
+from tests.scripts.test_build_scriptwriter_review_page import FakeProjectsApi
+from tests.scriptwriter.test_judge_test_run import (
+    FakeJudgeClient,
+    make_set_dataset_item,
+)
+from tests.scriptwriter.test_run_on_dataset import (
+    FakeDataset,
+    FakeExperimentLangfuse,
+    FakeFinishedLangfuseExperiment,
+)
+from tests.test_prompt_sync import FakeLangfuse as FakePromptLangfuse
+from tests.test_prompt_sync import make_agent_folder, text_client, write
+
+JUDGE = "hook_grabs_attention"
+PROMPT_NAME = f"scriptwriter-judges/{JUDGE}"
+PROMPT_TEXT = "You grade the hook."
+SET_1 = f"scriptwriter/judges/{JUDGE}/set-1"
+SET_2 = f"scriptwriter/judges/{JUDGE}/set-2"
+BASE_URL = "https://langfuse.example"
+PROJECT_ID = "project-1"
+SECRET_IN_ERROR = "secret response body sk-123"
+
+
+def set_items(dataset_name: str) -> list[DatasetItem]:
+    """Three scripts: two fails (owner, gemini) and a pass, all from the given set."""
+    items = [
+        make_set_dataset_item(
+            "trace-a", key_grade="fail", key_reason="opens on a date", graded_by="owner"
+        ),
+        make_set_dataset_item("trace-b", key_grade="fail", graded_by="gemini"),
+        make_set_dataset_item("trace-c", key_grade="pass", graded_by="gemini"),
+    ]
+    return [item.model_copy(update={"dataset_name": dataset_name}) for item in items]
+
+
+@dataclass
+class FakeDatasetsListApi:
+    """Lists dataset names two to a page, as Langfuse pages its list."""
+
+    names: list[str]
+    page_size: int = 2
+
+    def list(self, *, page: int | None = None, limit: int | None = None) -> PaginatedDatasets:
+        page_number = page or 1
+        start = (page_number - 1) * self.page_size
+        names_on_page = self.names[start : start + self.page_size]
+        total_pages = max(1, -(-len(self.names) // self.page_size))
+        return PaginatedDatasets.model_validate(
+            {
+                "data": [
+                    {
+                        "id": name,
+                        "name": name,
+                        "metadata": None,
+                        "project_id": PROJECT_ID,
+                        "created_at": "2026-12-02T12:00:00Z",
+                        "updated_at": "2026-12-02T12:00:00Z",
+                    }
+                    for name in names_on_page
+                ],
+                "meta": {
+                    "page": page_number,
+                    "limit": self.page_size,
+                    "total_items": len(self.names),
+                    "total_pages": total_pages,
+                },
+            }
+        )
+
+
+@dataclass
+class FakeJudgeTestApi:
+    datasets: FakeDatasetsListApi
+    projects: FakeProjectsApi
+
+
+@dataclass
+class FakeJudgeTestLangfuse:
+    """The one Langfuse client: prompts (with older versions kept), datasets and experiments."""
+
+    prompts: FakePromptLangfuse
+    experiments: FakeExperimentLangfuse
+    api: FakeJudgeTestApi
+    earlier_prompt_texts: dict[tuple[str, int], str] = field(default_factory=dict)
+    prompt_versions_asked_for: list[int | None] = field(default_factory=list)
+
+    def get_prompt(
+        self,
+        name: str,
+        *,
+        version: int | None = None,
+        label: str | None = None,
+        type: Literal["text"] = "text",
+        cache_ttl_seconds: int | None = None,
+    ) -> TextPromptClient | ChatPromptClient:
+        self.prompt_versions_asked_for.append(version)
+        if version is None:
+            return self.prompts.get_prompt(
+                name, label=label, type=type, cache_ttl_seconds=cache_ttl_seconds
+            )
+        if name in self.prompts.live and self.prompts.live[name][0] == version:
+            return text_client(name, version, self.prompts.live[name][1])
+        if (name, version) in self.earlier_prompt_texts:
+            return text_client(name, version, self.earlier_prompt_texts[(name, version)])
+        raise NotFoundError(body=SECRET_IN_ERROR)
+
+    def create_prompt(
+        self,
+        *,
+        name: str,
+        prompt: str,
+        labels: list[str],
+        type: Literal["text"],
+        commit_message: str | None,
+    ) -> TextPromptClient:
+        return self.prompts.create_prompt(
+            name=name, prompt=prompt, labels=labels, type=type, commit_message=commit_message
+        )
+
+    def get_dataset(self, name: str) -> FakeDataset:
+        return self.experiments.get_dataset(name)
+
+    def run_experiment(
+        self,
+        *,
+        name: str,
+        description: str | None,
+        data: list[DatasetItem],
+        task: TaskFunction,
+        evaluators: list[EvaluatorFunction],
+        run_evaluators: list[RunEvaluatorFunction],
+        max_concurrency: int,
+        metadata: dict[str, str] | None,
+    ) -> FakeFinishedLangfuseExperiment:
+        return self.experiments.run_experiment(
+            name=name,
+            description=description,
+            data=data,
+            task=task,
+            evaluators=evaluators,
+            run_evaluators=run_evaluators,
+            max_concurrency=max_concurrency,
+            metadata=metadata,
+        )
+
+    def update_current_span(self, *, metadata: dict[str, float | None]) -> None:
+        self.experiments.update_current_span(metadata=metadata)
+
+
+def judge_says(verdict: Literal["pass", "fail"]) -> FakeJudgeClient:
+    return FakeJudgeClient(
+        verdict=JudgeVerdict(
+            verdict=verdict,
+            failed_condition=1 if verdict == "fail" else None,
+            reason=f"the judge says {verdict}",
+            ending_starts_at=None,
+        )
+    )
+
+
+@dataclass
+class FakeServices:
+    langfuse: FakeJudgeTestLangfuse = field(
+        default_factory=lambda: FakeJudgeTestLangfuse(
+            prompts=FakePromptLangfuse(live={PROMPT_NAME: (2, "an older prompt")}),
+            experiments=FakeExperimentLangfuse(
+                datasets={
+                    SET_1: FakeDataset(items=set_items(SET_1)),
+                    SET_2: FakeDataset(items=set_items(SET_2)),
+                }
+            ),
+            api=FakeJudgeTestApi(
+                datasets=FakeDatasetsListApi(names=["scriptwriter/v2/dev", SET_1, SET_2]),
+                projects=FakeProjectsApi(project_ids=[PROJECT_ID]),
+            ),
+        )
+    )
+    llm_client: FakeJudgeClient = field(default_factory=lambda: judge_says("fail"))
+    pins_connected_with: list[Pins] = field(default_factory=list)
+    traces_sent: int = 0
+
+    def connect(self, judge_pins: Pins) -> JudgeTestConnections:
+        self.pins_connected_with.append(judge_pins)
+        return JudgeTestConnections(
+            llm_client=self.llm_client,
+            langfuse_client=self.langfuse,
+            langfuse_base_url=BASE_URL,
+            send_pending_traces_to_langfuse=self.record_traces_sent,
+        )
+
+    def record_traces_sent(self) -> None:
+        self.traces_sent += 1
+
+
+@pytest.fixture(autouse=True)
+def prompts_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A prompts folder with Simone's, the scriptwriter's and the judges' prompts."""
+    prompts_folder = tmp_path / "prompts"
+    prompts_folder.mkdir()
+    write(prompts_folder, {"extract.md": "You extract facts."})
+    write(make_agent_folder(prompts_folder, "scriptwriter"), {"write_script.md": "Write."})
+    write(make_agent_folder(prompts_folder, "scriptwriter-judges"), {f"{JUDGE}.md": PROMPT_TEXT})
+    monkeypatch.setattr("scripts.test_scriptwriter_judge.PROMPTS_FOLDER", prompts_folder)
+    return prompts_folder
+
+
+def run_command(arguments: list[str], services: FakeServices) -> int:
+    return main(arguments, connect=services.connect, commit_message=lambda: "abc1234")
+
+
+def never_connected(judge_pins: Pins) -> JudgeTestConnections:
+    raise AssertionError("bad arguments must not connect to anything")
+
+
+# --- arguments ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["--judge", "made_up_judge"],
+        ["--judge", JUDGE, "--set", "0"],
+        ["--judge", JUDGE, "--set", "two"],
+        ["--judge", JUDGE, "--prompt-version", "0"],
+        ["--judge", JUDGE, "--name", "   "],
+    ],
+)
+def test_bad_arguments_exit_1_without_connecting(arguments: list[str]) -> None:
+    assert main(arguments, connect=never_connected) == 1
+
+
+def test_help_exits_0() -> None:
+    assert main(["--help"], connect=never_connected) == 0
+
+
+# --- startup ------------------------------------------------------------------------------------
+
+
+def test_a_full_run_pushes_the_prompt_runs_the_newest_set_and_prints_the_report(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = FakeServices()
+    assert run_command(["--judge", JUDGE, "--name", "hook-judge-v1"], services) == 0
+    output = capsys.readouterr().out
+    assert f"{PROMPT_NAME}: pushed v3" in output
+    calls = services.langfuse.experiments.experiment_calls
+    assert len(calls) == 1
+    assert calls[0].name == "hook-judge-v1"
+    assert calls[0].dataset_item_ids == [item.id for item in set_items(SET_2)]
+    assert calls[0].metadata == {
+        "judge": JUDGE,
+        "prompt": f"{PROMPT_NAME} v3",
+        "prompt_version": "3",
+        "model": "anthropic/claude-sonnet-5.5",
+        "provider": "anthropic",
+        "set": SET_2,
+    }
+    assert services.llm_client.calls[0][1] == PROMPT_TEXT
+    assert (
+        "Judge: hook_grabs_attention · prompt v3 · anthropic/claude-sonnet-5.5 · test set 2"
+        in output
+    )
+    assert "Improving run: one run" in output
+    assert f"{BASE_URL}/project/{PROJECT_ID}/traces/trace-c" in output
+    assert services.traces_sent == 1
+
+
+def test_only_the_judges_prompts_are_pushed() -> None:
+    services = FakeServices()
+    run_command(["--judge", JUDGE], services)
+    assert [created.name for created in services.langfuse.prompts.created] == [PROMPT_NAME]
+
+
+def test_the_scores_are_written_on_items_and_run() -> None:
+    services = FakeServices()
+    run_command(["--judge", JUDGE], services)
+    experiments = services.langfuse.experiments
+    first_item_scores = experiments.item_scores_by_dataset_item_id[set_items(SET_2)[0].id]
+    assert [(e.name, e.value) for e in first_item_scores] == [
+        ("verdict", "fail"),
+        ("agreement", "agree"),
+    ]
+    assert {e.name: e.value for e in experiments.run_scores} == {
+        "fails_caught": 1.0,
+        "passes_kept": 0.0,
+    }
+
+
+def test_set_and_prompt_version_can_be_chosen() -> None:
+    services = FakeServices()
+    services.langfuse.earlier_prompt_texts[(PROMPT_NAME, 1)] = "the first prompt"
+    assert run_command(["--judge", JUDGE, "--set", "1", "--prompt-version", "1"], services) == 0
+    call = services.langfuse.experiments.experiment_calls[0]
+    assert call.dataset_item_ids == [item.id for item in set_items(SET_1)]
+    assert call.metadata is not None and call.metadata["prompt_version"] == "1"
+    assert services.llm_client.calls[0][1] == "the first prompt"
+
+
+def test_model_overrides_only_the_chosen_judges_pin() -> None:
+    services = FakeServices()
+    run_command(["--judge", JUDGE, "--model", "openai/gpt-6.2-sol"], services)
+    pins = services.pins_connected_with[0]
+    assert pins.steps["judge_hook_grabs_attention"].model == "openai/gpt-6.2-sol"
+    assert pins.steps["judge_hook_grabs_attention"].provider == "openai"
+    assert (
+        pins.steps["judge_easy_to_understand"]
+        == SCRIPT_JUDGE_PINS.steps["judge_easy_to_understand"]
+    )
+    call = services.langfuse.experiments.experiment_calls[0]
+    assert call.metadata is not None and call.metadata["model"] == "openai/gpt-6.2-sol"
+
+
+def test_without_model_the_pins_are_the_config_pins() -> None:
+    services = FakeServices()
+    run_command(["--judge", JUDGE], services)
+    assert services.pins_connected_with == [SCRIPT_JUDGE_PINS]
+
+
+def test_a_missing_prompt_version_exits_2_before_any_judge_call(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = FakeServices()
+    assert run_command(["--judge", JUDGE, "--prompt-version", "9"], services) == 2
+    output = capsys.readouterr().out
+    assert "Couldn't start" in output and PROMPT_NAME in output
+    assert SECRET_IN_ERROR not in output
+    assert services.llm_client.calls == []
+    assert services.langfuse.experiments.experiment_calls == []
+
+
+def test_a_missing_set_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
+    services = FakeServices()
+    assert run_command(["--judge", JUDGE, "--set", "7"], services) == 2
+    output = capsys.readouterr().out
+    assert "Couldn't start" in output and f"{JUDGE}/set-7" in output
+    assert services.langfuse.experiments.experiment_calls == []
+
+
+def test_no_set_at_all_exits_2_naming_the_build_command(capsys: pytest.CaptureFixture[str]) -> None:
+    services = FakeServices()
+    services.langfuse.api.datasets.names = ["scriptwriter/v2/dev"]
+    assert run_command(["--judge", JUDGE], services) == 2
+    assert "build_scriptwriter_judge_test_set" in capsys.readouterr().out
+
+
+def test_an_empty_set_exits_2() -> None:
+    services = FakeServices()
+    services.langfuse.experiments.datasets[SET_2] = FakeDataset(items=[])
+    assert run_command(["--judge", JUDGE], services) == 2
+    assert services.langfuse.experiments.experiment_calls == []
+
+
+def test_the_highest_set_number_wins_across_pages() -> None:
+    services = FakeServices()
+    set_10 = f"scriptwriter/judges/{JUDGE}/set-10"
+    services.langfuse.api.datasets.names = [set_10, SET_1, "scriptwriter/v2/dev", SET_2]
+    services.langfuse.experiments.datasets[set_10] = FakeDataset(items=set_items(set_10))
+    assert run_command(["--judge", JUDGE], services) == 0
+    call = services.langfuse.experiments.experiment_calls[0]
+    assert call.metadata is not None and call.metadata["set"] == set_10
+
+
+def test_missing_settings_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
+    def connect_without_settings(judge_pins: Pins) -> JudgeTestConnections:
+        raise ConfigError("LANGFUSE_BASE_URL is not set")
+
+    assert main(["--judge", JUDGE], connect=connect_without_settings) == 2
+    assert "LANGFUSE_BASE_URL is not set" in capsys.readouterr().out
+
+
+def test_a_failed_push_exits_2_without_leaking_error_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = FakeServices()
+    services.langfuse.prompts.create_error = RuntimeError(SECRET_IN_ERROR)
+    assert run_command(["--judge", JUDGE], services) == 2
+    output = capsys.readouterr().out
+    assert "RuntimeError" in output and SECRET_IN_ERROR not in output
+    assert services.langfuse.experiments.experiment_calls == []
+
+
+def test_an_unexpected_connect_error_exits_2_without_its_text(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def broken_connect(judge_pins: Pins) -> JudgeTestConnections:
+        raise RuntimeError(SECRET_IN_ERROR)
+
+    assert main(["--judge", JUDGE], connect=broken_connect) == 2
+    output = capsys.readouterr().out
+    assert "RuntimeError" in output and SECRET_IN_ERROR not in output
+
+
+# --- the run ------------------------------------------------------------------------------------
+
+
+def test_a_judge_error_is_couldnt_judge_and_the_run_still_exits_0(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = FakeServices()
+    services.llm_client = FakeJudgeClient(
+        error=LLMCallError("judge_hook_grabs_attention", "timeout", SECRET_IN_ERROR)
+    )
+    assert run_command(["--judge", JUDGE], services) == 0
+    output = capsys.readouterr().out
+    assert "Couldn't judge: 3 scripts (left out of both rates)" in output
+    assert SECRET_IN_ERROR not in output
+
+
+def test_the_judges_cost_reaches_the_report(capsys: pytest.CaptureFixture[str]) -> None:
+    services = FakeServices()
+    services.llm_client.cost_per_call_usd = 0.01
+    assert run_command(["--judge", JUDGE], services) == 0
+    assert "Judges' cost: $0.0300" in capsys.readouterr().out
