@@ -1,0 +1,19 @@
+{
+  "round": 1,
+  "topics": [
+    {"topic": "How do mRNA vaccines teach your body to fight a virus?", "kind": "technical_jargon", "topic_type": "evergreen"},
+    {"topic": "What is quantitative easing, and how does a central bank create money?", "kind": "technical_jargon", "topic_type": "evergreen"},
+    {"topic": "How does a nuclear reactor turn atoms into electricity?", "kind": "many_steps", "topic_type": "evergreen"},
+    {"topic": "How does your body turn a sandwich into energy?", "kind": "many_steps", "topic_type": "evergreen"},
+    {"topic": "Is coffee good or bad for you?", "kind": "it_depends", "topic_type": "evergreen"},
+    {"topic": "Is screen time bad for children?", "kind": "it_depends", "topic_type": "evergreen"},
+    {"topic": "Why did the Titanic sink?", "kind": "famous_topic", "topic_type": "evergreen"},
+    {"topic": "How did the Apollo 11 astronauts get to the Moon and back?", "kind": "famous_topic", "topic_type": "evergreen"},
+    {"topic": "Does intermittent fasting help you live longer?", "kind": "weak_evidence", "topic_type": "evergreen"},
+    {"topic": "Can playing music to plants help them grow?", "kind": "weak_evidence", "topic_type": "evergreen"},
+    {"topic": "Is red wine good for your heart?", "kind": "disputed_claims", "topic_type": "evergreen"},
+    {"topic": "Did the Library of Alexandria really burn down in one fire?", "kind": "disputed_claims", "topic_type": "evergreen"},
+    {"topic": "How much money did the 2026 FIFA World Cup make?", "kind": "number_heavy_news", "topic_type": "current"},
+    {"topic": "How fast are electric car sales growing in 2026?", "kind": "number_heavy_news", "topic_type": "current"}
+  ]
+}
