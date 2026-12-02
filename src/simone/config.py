@@ -115,6 +115,32 @@ SCRIPT_JUDGE_MIN_FAILS = 5
 # it catches and of its passes it keeps. Below 10 fails, 90% means every fail.
 SCRIPT_JUDGE_MIN_FAILS_CAUGHT = 0.90
 SCRIPT_JUDGE_MIN_PASSES_KEPT = 0.90
+# ADR 0027: the final check runs a judge this many times on every script of its set. A script
+# flips when its answers are not all the same; a judge is trusted only while at most this share
+# of scripts flip (owner, 2026-12-02: the same measure and bar as Simone's JUDGE_MAX_FLIP_RATE).
+SCRIPT_JUDGE_FINAL_CHECK_RUNS = 5
+SCRIPT_JUDGE_MAX_FLIP_RATE = 0.05
+
+
+@dataclass(frozen=True)
+class LockedScriptJudge:
+    """A scriptwriter judge that passed its final check (ADR 0028): the exact prompt version,
+    model and test set it passed on. ``fails_in_test_set`` below ``SCRIPT_JUDGE_MIN_FAILS``
+    means it is "trusted on few fails"."""
+
+    prompt_version: int
+    model: str
+    reasoning_effort: str
+    test_set: int
+    fails_in_test_set: int
+
+
+# The trusted scriptwriter judges, by judge name. A judge missing here is untrusted and doesn't
+# run in experiments. An entry is added (or its version changed) only in a commit, after a final
+# check says trusted; the check prints the entry to paste. Its model and reasoning must match
+# the judge's step in SCRIPT_JUDGE_PINS (checked by scriptwriter.script_judges'
+# find_locked_judge_problems).
+LOCKED_SCRIPT_JUDGES: dict[str, LockedScriptJudge] = {}
 
 
 class ConfigError(Exception):

@@ -14,14 +14,17 @@ from scriptwriter.script_judges import (
     JUDGE_STEP_BY_JUDGE_NAME,
     JudgeVerdict,
     ScriptJudgeName,
+    find_locked_judge_problems,
     judge_script,
 )
 from simone.config import (
     JUDGE_TRUE_PIN,
+    LOCKED_SCRIPT_JUDGES,
     PINS,
     SCRIPT_JUDGE_MIN_FAILS_CAUGHT,
     SCRIPT_JUDGE_MIN_PASSES_KEPT,
     SCRIPT_JUDGE_PINS,
+    LockedScriptJudge,
 )
 from simone.llm.errors import StepName
 from simone.pipeline.prompt_store import FetchedPrompt
@@ -148,3 +151,55 @@ def test_the_script_judge_pins_are_never_copied_onto_simones_briefs() -> None:
 def test_the_improving_bars_are_ninety_percent() -> None:
     assert SCRIPT_JUDGE_MIN_FAILS_CAUGHT == 0.90
     assert SCRIPT_JUDGE_MIN_PASSES_KEPT == 0.90
+
+
+# --- the locked (trusted) judges in config ------------------------------------------------------
+
+
+def make_locked_hook_judge(
+    *, model: str = "anthropic/claude-sonnet-5.5", reasoning_effort: str = "medium"
+) -> LockedScriptJudge:
+    return LockedScriptJudge(
+        prompt_version=3,
+        model=model,
+        reasoning_effort=reasoning_effort,
+        test_set=3,
+        fails_in_test_set=11,
+    )
+
+
+def test_a_locked_judge_that_matches_its_step_pin_has_no_problems() -> None:
+    locked_judges = {"hook_grabs_attention": make_locked_hook_judge()}
+
+    assert find_locked_judge_problems(locked_judges, SCRIPT_JUDGE_PINS) == []
+
+
+def test_a_locked_judge_whose_model_differs_from_its_step_pin_is_a_problem() -> None:
+    locked_judges = {"hook_grabs_attention": make_locked_hook_judge(model="openai/gpt-6.2-sol")}
+
+    problems = find_locked_judge_problems(locked_judges, SCRIPT_JUDGE_PINS)
+
+    assert len(problems) == 1
+    assert "hook_grabs_attention" in problems[0]
+    assert "model" in problems[0]
+
+
+def test_a_locked_judge_whose_reasoning_differs_from_its_step_pin_is_a_problem() -> None:
+    locked_judges = {"hook_grabs_attention": make_locked_hook_judge(reasoning_effort="high")}
+
+    problems = find_locked_judge_problems(locked_judges, SCRIPT_JUDGE_PINS)
+
+    assert len(problems) == 1
+    assert "reasoning" in problems[0]
+
+
+def test_a_locked_judge_with_an_unknown_name_is_a_problem() -> None:
+    locked_judges = {"hook_judge": make_locked_hook_judge()}
+
+    problems = find_locked_judge_problems(locked_judges, SCRIPT_JUDGE_PINS)
+
+    assert problems == ['"hook_judge" is not a scriptwriter judge name']
+
+
+def test_the_locked_judges_in_config_have_no_problems() -> None:
+    assert find_locked_judge_problems(LOCKED_SCRIPT_JUDGES, SCRIPT_JUDGE_PINS) == []
