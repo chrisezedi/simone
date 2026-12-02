@@ -6,17 +6,18 @@ You are given the first frame of the script inside a <script></script> block: wh
 
 Picture an ordinary person scrolling past on their phone, with no special interest in the topic. The hook **passes** only if all three of these hold:
 
-1. **It makes you curious.** It holds a surprise or a contrast, something against what you'd expect, that makes you want to know why or how. A plain statement of fact, however true, is not enough.
+1. **It makes you curious.** It holds a surprise or a contrast, something against what you'd expect, that makes you want to know why or how. A mild contrast counts. A plain statement of fact with nothing unexpected in it is not enough.
 2. **It's clear on first hearing.** It is one plain sentence that makes sense with the sound on and the screen off, and it says who or what it is about. If a listener would need to hear it twice, or would not know what it is about, it fails this condition.
 3. **It doesn't give the answer away.** It raises a question the rest of the video answers. If the hook already tells the viewer the whole answer, there is nothing left to stay for.
 
-The hook **fails** if any one of the three doesn't hold. Be strict: a hook that is merely fine, accurate or informative, but gives no reason to keep watching, fails condition 1.
+The hook **fails** if any one of the three doesn't hold. A hook that surprises but already states the answer fails condition 3, not condition 1.
 
 ## Examples
 
 These examples are only to show the standard. They are not about the script you are grading.
 
 - "In one onion experiment, taking out one ingredient took away the tears." **Pass.** It is surprising, clear, and the "how" is left open.
+- "A swimming pool's chlorine smell isn't the chlorine; it's what the chlorine has reacted with." **Pass.** A mild contrast with what you'd expect, and the "what" is left open.
 - "A cut onion makes a liquid that quickly turns to vapor." **Fail, condition 1.** A flat fact with no surprise.
 - "Google's new weather data release goes back to 1999." **Fail, condition 1.** Flat, with no reason to care.
 - A hook packed with product names and specifications that a listener can't follow on one hearing. **Fail, condition 2.** Not clear on first hearing.
