@@ -48,11 +48,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from langfuse.api import GetScoresV3Response
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 from pydantic_core import ErrorDetails
 
 from scripts.load_topics import langfuse_from_env
+from scriptwriter.existing_scores import (
+    LangfuseScoresApi,
+    find_trace_ids_with_the_score,
+    read_scores_on_traces,
+)
 from scriptwriter.review_page_data import (
     LangfuseApiWithExperiments,
     ReviewPageLangfuseClient,
@@ -69,29 +73,12 @@ ANSWER_KEY_SCORE_NAMES = (
 )
 ENDING_SCORE_NAME = "human-ending-pays-off-hook"
 SCORE_DATA_TYPE: Literal["CATEGORICAL"] = "CATEGORICAL"
-# "subject" brings back the trace each score is on.
-SCORE_FIELD_GROUPS = "subject"
-SCORES_PAGE_SIZE = 100
 # Langfuse saves a score a little after it is sent: read back every 5 seconds, 6 times at most.
 READ_BACK_WAIT_SECONDS = 5.0
 READ_BACK_ATTEMPTS = 6
 
 
 # --- the parts of the Langfuse client this command uses -------------------------------------------
-
-
-class LangfuseScoresApi(Protocol):
-    """Langfuse's ``api.scores``: only ``get_many``, which lists scores a page at a time."""
-
-    def get_many(
-        self,
-        *,
-        limit: int | None = None,
-        cursor: str | None = None,
-        fields: str | None = None,
-        name: str | None = None,
-        trace_id: str | None = None,
-    ) -> GetScoresV3Response: ...
 
 
 class LangfuseApiForSavingGrades(LangfuseApiWithExperiments, Protocol):
@@ -174,35 +161,6 @@ class GradeToSave:
     grade: Literal["pass", "fail"]
     comment: str | None
     score_id: str
-
-
-# --- one score, as this command reads it ----------------------------------------------------------
-
-
-class ScoreSubject(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    kind: str
-    id: str
-    trace_id: str | None = Field(default=None, alias="traceId")
-
-
-class ScoreOnTrace(BaseModel):
-    """The fields of a Langfuse score this command needs."""
-
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-    id: str
-    subject: ScoreSubject | None = None
-
-    @property
-    def trace_id(self) -> str | None:
-        """The trace the score is on (an observation's score is on its trace too)."""
-        if self.subject is None:
-            return None
-        if self.subject.kind == "trace":
-            return self.subject.id
-        return self.subject.trace_id
 
 
 # --- the command ----------------------------------------------------------------------------------
@@ -484,31 +442,6 @@ def make_score_id(trace_id: str, score_name: str) -> str:
 # --- scores already in Langfuse -------------------------------------------------------------------
 
 
-def read_scores_on_traces(
-    langfuse_client: SaveGradesLangfuseClient, score_name: str, trace_ids: list[str]
-) -> list[ScoreOnTrace]:
-    """Every score with this name on these traces, page by page."""
-    every_score: list[ScoreOnTrace] = []
-    if not trace_ids:
-        return every_score
-    cursor: str | None = None
-    while True:
-        scores_page = langfuse_client.api.scores.get_many(
-            name=score_name,
-            trace_id=",".join(trace_ids),
-            fields=SCORE_FIELD_GROUPS,
-            limit=SCORES_PAGE_SIZE,
-            cursor=cursor,
-        )
-        every_score += [
-            ScoreOnTrace.model_validate_json(langfuse_score.json())
-            for langfuse_score in scores_page.data
-        ]
-        cursor = scores_page.meta.cursor
-        if not cursor or not scores_page.data:
-            return every_score
-
-
 def find_scripts_that_already_have_the_score(
     langfuse_client: SaveGradesLangfuseClient,
     score_name: str,
@@ -516,8 +449,9 @@ def find_scripts_that_already_have_the_score(
 ) -> list[str]:
     """One problem per script whose trace already has a score with this name."""
     trace_ids = [gradable_script.trace_id for gradable_script in gradable_scripts]
-    existing_scores = read_scores_on_traces(langfuse_client, score_name, trace_ids)
-    trace_ids_with_the_score = {existing_score.trace_id for existing_score in existing_scores}
+    trace_ids_with_the_score = find_trace_ids_with_the_score(
+        langfuse_client.api.scores, score_name, trace_ids
+    )
     problems: list[str] = []
     for gradable_script in gradable_scripts:
         if gradable_script.trace_id in trace_ids_with_the_score:
@@ -584,7 +518,9 @@ def read_back_until_every_score_exists(
         trace_ids = [missing_grade.script.trace_id for missing_grade in missing_grades]
         found_score_ids = {
             found_score.id
-            for found_score in read_scores_on_traces(langfuse_client, score_name, trace_ids)
+            for found_score in read_scores_on_traces(
+                langfuse_client.api.scores, score_name, trace_ids
+            )
         }
         missing_grades = [
             missing_grade

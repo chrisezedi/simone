@@ -15,6 +15,11 @@ Without --apply it only reads: the scripts to grade, in order, the failed ones i
 and which of them the queue (if it exists) doesn't hold yet. The score configs are looked up
 either way, so a missing one is caught before --apply.
 
+Either way it first reads which scripts' traces already have each --scores score (from anyone:
+another model's grades, or an earlier queue). A script that already has every one of them is
+left out and listed ("Already graded, left out"), so the owner can't grade it twice. A script
+that has only some of them is still added, with a warning naming the ones it already has.
+
 With --apply it refuses if a score config doesn't exist (archived ones don't count), creates
 the queue ``<run label>-grading`` with those configs or reuses the queue with that name,
 and adds each script's trace that isn't in the queue yet, in script order. Running it again
@@ -45,6 +50,7 @@ from langfuse.api import (
     ScoreConfigs,
 )
 
+from scriptwriter.existing_scores import LangfuseScoresApi, find_trace_ids_with_the_score
 from scriptwriter.review_page_data import (
     LANGFUSE_PAGE_SIZE,
     LangfuseApiWithExperiments,
@@ -93,13 +99,17 @@ class LangfuseScoreConfigsApi(Protocol):
 
 
 class LangfuseApiForGradingQueue(LangfuseApiWithExperiments, Protocol):
-    """The client's ``api``: ``experiments`` for the run, plus queues and score configs."""
+    """The client's ``api``: ``experiments`` for the run, plus queues, score configs and the
+    scores already given."""
 
     @property
     def annotation_queues(self) -> LangfuseAnnotationQueuesApi: ...
 
     @property
     def score_configs(self) -> LangfuseScoreConfigsApi: ...
+
+    @property
+    def scores(self) -> LangfuseScoresApi: ...
 
 
 class GradingQueueLangfuseClient(ReviewPageLangfuseClient, Protocol):
@@ -132,6 +142,23 @@ class CommandLineArguments:
 class FoundScoreConfig:
     name: str
     config_id: str
+
+
+@dataclass(frozen=True)
+class ScriptWithSomeScores:
+    """A script to add whose trace already has some (not all) of the --scores scores."""
+
+    script: NumberedScript
+    score_names_it_already_has: list[str]
+
+
+@dataclass(frozen=True)
+class ScriptsToQueue:
+    """The gradable scripts split by the scores they already have, in script order."""
+
+    scripts_to_add: list[NumberedScript]
+    scripts_with_some_scores: list[ScriptWithSomeScores]
+    scripts_already_graded: list[NumberedScript]
 
 
 @dataclass(frozen=True)
@@ -171,6 +198,9 @@ def main(
         score_configs = find_score_configs(
             langfuse_client, command_line_arguments.score_config_names
         )
+        scripts_to_queue = sort_scripts_by_scores_they_already_have(
+            langfuse_client, run_scripts, command_line_arguments.score_config_names
+        )
     except (ConfigError, CouldNotStartError, ScriptwriterRunNotFoundError) as known_error:
         # These messages are ours and hold no key or response body.
         print(f"Couldn't start: {known_error}")
@@ -179,10 +209,11 @@ def main(
         print(f"Couldn't start: {describe_unexpected_error(error)}")
         return 2
     queue_name = make_queue_name(run_scripts)
-    print_scripts(run_scripts, queue_name, score_configs)
+    print_scripts(run_scripts, scripts_to_queue, queue_name, score_configs)
+    print_scripts_already_graded(scripts_to_queue, command_line_arguments.score_config_names)
     if not command_line_arguments.should_write:
         try:
-            print_what_would_be_added(langfuse_client, queue_name, run_scripts)
+            print_what_would_be_added(langfuse_client, queue_name, scripts_to_queue.scripts_to_add)
         except Exception as error:
             print(f"Couldn't read {queue_name}: {describe_unexpected_error(error)}")
             return 2
@@ -190,7 +221,9 @@ def main(
         return 0
     try:
         queue = find_or_create_queue(langfuse_client, queue_name, run_scripts, score_configs)
-        queue_additions = add_scripts_not_in_queue(langfuse_client, queue, run_scripts)
+        queue_additions = add_scripts_not_in_queue(
+            langfuse_client, queue, scripts_to_queue.scripts_to_add
+        )
     except Exception as error:
         print(
             f"Couldn't finish filling {queue_name}: {describe_unexpected_error(error)}. "
@@ -322,6 +355,43 @@ def list_trace_ids_in_queue(langfuse_client: GradingQueueLangfuseClient, queue_i
         page += 1
 
 
+def sort_scripts_by_scores_they_already_have(
+    langfuse_client: GradingQueueLangfuseClient,
+    run_scripts: ScriptwriterRunScripts,
+    score_names: tuple[str, ...],
+) -> ScriptsToQueue:
+    """Read which gradable scripts' traces already have each score, and split the scripts into
+    the ones to add (with or without some of the scores) and the ones that have them all."""
+    gradable_scripts = [script for script in run_scripts.scripts if script.can_be_graded]
+    trace_ids = [script.trace_id for script in gradable_scripts if script.trace_id is not None]
+    trace_ids_by_score_name = {
+        score_name: find_trace_ids_with_the_score(langfuse_client.api.scores, score_name, trace_ids)
+        for score_name in score_names
+    }
+    scripts_to_add: list[NumberedScript] = []
+    scripts_with_some_scores: list[ScriptWithSomeScores] = []
+    scripts_already_graded: list[NumberedScript] = []
+    for numbered_script in gradable_scripts:
+        score_names_it_already_has = [
+            score_name
+            for score_name in score_names
+            if numbered_script.trace_id in trace_ids_by_score_name[score_name]
+        ]
+        if len(score_names_it_already_has) == len(score_names):
+            scripts_already_graded.append(numbered_script)
+            continue
+        scripts_to_add.append(numbered_script)
+        if score_names_it_already_has:
+            scripts_with_some_scores.append(
+                ScriptWithSomeScores(numbered_script, score_names_it_already_has)
+            )
+    return ScriptsToQueue(
+        scripts_to_add=scripts_to_add,
+        scripts_with_some_scores=scripts_with_some_scores,
+        scripts_already_graded=scripts_already_graded,
+    )
+
+
 # --- writing --------------------------------------------------------------------------------------
 
 
@@ -381,13 +451,13 @@ def warn_if_score_configs_differ(
 def add_scripts_not_in_queue(
     langfuse_client: GradingQueueLangfuseClient,
     queue: AnnotationQueue,
-    run_scripts: ScriptwriterRunScripts,
+    scripts_to_add: list[NumberedScript],
 ) -> QueueAdditions:
-    """Add the trace of each gradable script not in the queue yet, in script order."""
+    """Add the trace of each script to add that isn't in the queue yet, in script order."""
     trace_ids_in_queue = list_trace_ids_in_queue(langfuse_client, queue.id)
     added_scripts: list[NumberedScript] = []
     scripts_already_in_queue: list[NumberedScript] = []
-    for numbered_script in run_scripts.scripts:
+    for numbered_script in scripts_to_add:
         # can_be_graded says the same, but mypy needs the trace ID checked here to narrow it.
         if not numbered_script.can_be_graded or numbered_script.trace_id is None:
             continue
@@ -410,23 +480,45 @@ def add_scripts_not_in_queue(
 
 
 def print_scripts(
-    run_scripts: ScriptwriterRunScripts, queue_name: str, score_configs: list[FoundScoreConfig]
+    run_scripts: ScriptwriterRunScripts,
+    scripts_to_queue: ScriptsToQueue,
+    queue_name: str,
+    score_configs: list[FoundScoreConfig],
 ) -> None:
-    """The run, the queue, the score configs, the scripts to grade and the ones left out."""
-    gradable_scripts = [script for script in run_scripts.scripts if script.can_be_graded]
+    """The run, the queue, the score configs, the scripts to grade and the failed ones left
+    out. Scripts already graded are listed by ``print_scripts_already_graded``."""
+    scripts_to_add = scripts_to_queue.scripts_to_add
     print(f"Run: {run_scripts.run.details.run_name}")
     print(f"Queue: {queue_name}")
     print(f"Score configs: {', '.join(score_config.name for score_config in score_configs)}")
-    print(f"Scripts to grade: {len(gradable_scripts)} of {len(run_scripts.scripts)}")
-    for numbered_script in gradable_scripts:
+    print(f"Scripts to grade: {len(scripts_to_add)} of {len(run_scripts.scripts)}")
+    for numbered_script in scripts_to_add:
         print(f"  {numbered_script.number}. {numbered_script.topic}")
     print_scripts_left_out(run_scripts)
+
+
+def print_scripts_already_graded(
+    scripts_to_queue: ScriptsToQueue, score_names: tuple[str, ...]
+) -> None:
+    """The scripts left out because they have every score already, and a warning for each
+    script added that has some of them; nothing when no script has any."""
+    if scripts_to_queue.scripts_already_graded:
+        script_numbers = ", ".join(
+            str(script.number) for script in scripts_to_queue.scripts_already_graded
+        )
+        print(f"Already graded, left out: {script_numbers} ({', '.join(score_names)})")
+    for script_with_some_scores in scripts_to_queue.scripts_with_some_scores:
+        print(
+            f"Warning: script {script_with_some_scores.script.number} already has "
+            f"{', '.join(script_with_some_scores.score_names_it_already_has)}; "
+            "grade only the others"
+        )
 
 
 def print_what_would_be_added(
     langfuse_client: GradingQueueLangfuseClient,
     queue_name: str,
-    run_scripts: ScriptwriterRunScripts,
+    scripts_to_add: list[NumberedScript],
 ) -> None:
     """For the dry run: which scripts --apply would add, given what the queue already holds.
     Only reads."""
@@ -438,9 +530,7 @@ def print_what_would_be_added(
         trace_ids_in_queue = list_trace_ids_in_queue(langfuse_client, existing_queue.id)
     script_numbers_to_add: list[str] = []
     already_in_queue_count = 0
-    for numbered_script in run_scripts.scripts:
-        if not numbered_script.can_be_graded:
-            continue
+    for numbered_script in scripts_to_add:
         if numbered_script.trace_id in trace_ids_in_queue:
             already_in_queue_count += 1
         else:

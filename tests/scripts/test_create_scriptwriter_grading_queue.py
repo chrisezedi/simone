@@ -27,6 +27,7 @@ from langfuse.api import (
 
 from scripts.create_scriptwriter_grading_queue import TRACE_OBJECT_TYPE, main
 from simone.config import ConfigError
+from tests.scripts.test_save_scriptwriter_grades import FakeScoresApi, make_stored_score
 from tests.scriptwriter.test_review_page_data import (
     FakeDataset,
     FakeExperimentsApi,
@@ -46,6 +47,8 @@ EL_NINO_TRACE_ID = "3120722f9a72cd346953b3b278b5d7f9"
 MARATHON_TRACE_ID = "c4dd2243a6f3e8ebf10e95d80c2d509b"
 EASY_TO_UNDERSTAND_CONFIG_ID = "config-easy"
 GROUNDING_CONFIG_ID = "config-grounding"
+EASY_TO_UNDERSTAND = "human-easy-to-understand"
+GROUNDING = "human-script-grounding"
 SECRET_IN_ERROR = "secret response body"
 FAKE_PAGE_SIZE = 2
 TIMESTAMP = "2026-12-02T10:00:00Z"
@@ -187,6 +190,7 @@ class FakeGradingQueueApi:
     experiments: FakeExperimentsApi
     annotation_queues: FakeAnnotationQueuesApi
     score_configs: FakeScoreConfigsApi
+    scores: FakeScoresApi
 
 
 @dataclass
@@ -235,6 +239,7 @@ def langfuse_with_stress_run() -> FakeGradingQueueLangfuse:
             score_configs=FakeScoreConfigsApi(
                 score_configs=two_score_configs_and_an_unrelated_one()
             ),
+            scores=FakeScoresApi(),
         ),
         datasets_by_name=data_test_langfuse.datasets_by_name,
     )
@@ -389,6 +394,108 @@ def test_scores_chooses_other_score_configs() -> None:
     assert exit_code == 0
     [created_queue] = langfuse_client.api.annotation_queues.created_queues
     assert created_queue.score_config_ids == [GROUNDING_CONFIG_ID]
+
+
+# --- scripts that already have the scores ------------------------------------------------------
+
+
+def give_score(langfuse_client: FakeGradingQueueLangfuse, score_name: str, trace_id: str) -> None:
+    langfuse_client.api.scores.stored_scores.append(
+        make_stored_score(
+            score_id=f"{trace_id}-{score_name}", score_name=score_name, trace_id=trace_id
+        )
+    )
+
+
+def test_a_script_with_every_listed_score_is_left_out_and_listed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    langfuse_client = langfuse_with_stress_run()
+    # Unrelated scores first, so the one that matters is on the second page.
+    give_score(langfuse_client, EASY_TO_UNDERSTAND, "another-trace")
+    give_score(langfuse_client, GROUNDING, WEATHERNEXT_TRACE_ID)
+    give_score(langfuse_client, EASY_TO_UNDERSTAND, WEATHERNEXT_TRACE_ID)
+
+    exit_code = run_command(
+        ["--run", RUN_LABEL, "--scores", EASY_TO_UNDERSTAND, "--apply"], langfuse_client
+    )
+
+    assert exit_code == 0
+    [created_queue] = langfuse_client.api.annotation_queues.created_queues
+    assert langfuse_client.api.annotation_queues.added_queue_items == [
+        AddedQueueItem(created_queue.id, EL_NINO_TRACE_ID, TRACE_OBJECT_TYPE)
+    ]
+    printed = capsys.readouterr().out
+    assert f"Already graded, left out: 2 ({EASY_TO_UNDERSTAND})" in printed
+    assert "Added 1 script" in printed
+
+
+def test_a_script_with_some_of_the_scores_is_added_with_a_warning(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    langfuse_client = langfuse_with_stress_run()
+    give_score(langfuse_client, GROUNDING, EL_NINO_TRACE_ID)
+
+    assert run_command(["--run", RUN_LABEL, "--apply"], langfuse_client) == 0
+
+    added_trace_ids = [
+        added.object_id for added in langfuse_client.api.annotation_queues.added_queue_items
+    ]
+    assert added_trace_ids == [WEATHERNEXT_TRACE_ID, EL_NINO_TRACE_ID]
+    printed = capsys.readouterr().out
+    assert f"script 3 already has {GROUNDING}; grade only the others" in printed
+    assert "Already graded, left out" not in printed
+
+
+def test_a_dry_run_leaves_out_the_scripts_already_graded(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    langfuse_client = langfuse_with_stress_run()
+    give_score(langfuse_client, EASY_TO_UNDERSTAND, WEATHERNEXT_TRACE_ID)
+
+    assert run_command(["--run", RUN_LABEL, "--scores", EASY_TO_UNDERSTAND], langfuse_client) == 0
+
+    printed = capsys.readouterr().out
+    assert f"Already graded, left out: 2 ({EASY_TO_UNDERSTAND})" in printed
+    assert "Scripts to grade: 1 of 3" in printed
+    assert "  2. What does Google" not in printed
+    assert "Would add 1 (3); 0 in the queue already" in printed
+    assert langfuse_client.api.annotation_queues.added_queue_items == []
+
+
+def test_with_nothing_graded_every_script_is_added_and_each_score_name_is_read(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    langfuse_client = langfuse_with_stress_run()
+    give_score(langfuse_client, EASY_TO_UNDERSTAND, "another-trace")
+
+    assert run_command(["--run", RUN_LABEL, "--apply"], langfuse_client) == 0
+
+    assert len(langfuse_client.api.annotation_queues.added_queue_items) == 2
+    printed = capsys.readouterr().out
+    assert "Already graded" not in printed
+    assert "already has" not in printed
+    read_score_names = {request.name for request in langfuse_client.api.scores.requests}
+    assert read_score_names == {EASY_TO_UNDERSTAND, GROUNDING}
+    for request in langfuse_client.api.scores.requests:
+        assert request.trace_id is not None
+        assert set(request.trace_id.split(",")) == {WEATHERNEXT_TRACE_ID, EL_NINO_TRACE_ID}
+
+
+@pytest.mark.parametrize("extra_arguments", [[], ["--apply"]])
+def test_a_langfuse_error_while_reading_scores_exits_2_without_printing_it(
+    extra_arguments: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    langfuse_client = langfuse_with_stress_run()
+    langfuse_client.api.scores.error = RuntimeError(SECRET_IN_ERROR)
+
+    assert run_command(["--run", RUN_LABEL, *extra_arguments], langfuse_client) == 2
+
+    printed = capsys.readouterr().out
+    assert SECRET_IN_ERROR not in printed
+    assert "RuntimeError" in printed
+    assert langfuse_client.api.annotation_queues.created_queues == []
+    assert langfuse_client.api.annotation_queues.added_queue_items == []
 
 
 # --- refusals and errors ------------------------------------------------------------------------
