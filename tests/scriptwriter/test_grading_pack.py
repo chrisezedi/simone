@@ -8,10 +8,17 @@ import html
 from datetime import UTC, datetime
 
 from scriptwriter.grading_pack import (
+    EASY_TO_UNDERSTAND_ANSWER_SHAPE,
+    EASY_TO_UNDERSTAND_FAIL_CONDITIONS,
+    EASY_TO_UNDERSTAND_GRADING_RUBRIC,
+    EASY_TO_UNDERSTAND_MAIN_POINT_TEST,
+    EASY_TO_UNDERSTAND_QUESTION,
+    EASY_TO_UNDERSTAND_UNCOMMON_WORDS,
     ENDING_ANSWER_SHAPE,
     ENDING_RUBRIC_CONDITIONS,
     ENDING_RUBRIC_EXAMPLES,
     render_ending_grading_pack,
+    render_grading_pack,
 )
 from scriptwriter.review_page_data import SavedScript, ScriptwriterRunDetails
 from scriptwriter.run_scripts import NumberedScript
@@ -278,3 +285,97 @@ def test_everything_from_the_run_is_escaped() -> None:
     assert "<script>" not in page_html
     assert "&lt;script&gt;" in page_html
     assert "problem &lt;script&gt;" in page_html
+
+
+# --- the easy_to_understand page ------------------------------------------------------------------
+
+
+def easy_page_text_of(scripts: list[NumberedScript]) -> str:
+    return html.unescape(
+        render_grading_pack(EASY_TO_UNDERSTAND_GRADING_RUBRIC, run_details(), scripts)
+    )
+
+
+def test_the_easy_page_asks_for_easy_to_understand_only_and_not_the_ending() -> None:
+    page_text = easy_page_text_of(three_scripts())
+
+    assert "Grade every script below on easy_to_understand only" in page_text
+    assert "one JSON block" in page_text
+    assert "ending_pays_off_hook" not in page_text
+    assert "It pays off the hook." not in page_text
+
+
+def test_the_easy_answer_shape_has_no_ending_starts_at() -> None:
+    page_text = easy_page_text_of(three_scripts())
+
+    assert EASY_TO_UNDERSTAND_ANSWER_SHAPE == (
+        '[{"script": 1, "topic": "...", "grade": "pass" | "fail", "reason": "..."}]'
+    )
+    assert EASY_TO_UNDERSTAND_ANSWER_SHAPE in page_text
+    assert "ending_starts_at" not in page_text
+
+
+def test_the_easy_page_holds_the_question_the_main_point_test_and_the_uncommon_words_rule() -> None:
+    page_text = easy_page_text_of(three_scripts())
+
+    assert EASY_TO_UNDERSTAND_QUESTION in page_text
+    assert EASY_TO_UNDERSTAND_MAIN_POINT_TEST in page_text
+    assert "10% of our brains" in EASY_TO_UNDERSTAND_MAIN_POINT_TEST
+    assert EASY_TO_UNDERSTAND_UNCOMMON_WORDS in page_text
+    assert "NASA, Google or Wi-Fi" in EASY_TO_UNDERSTAND_UNCOMMON_WORDS
+    assert "does not count" in EASY_TO_UNDERSTAND_UNCOMMON_WORDS
+
+
+def test_the_easy_page_holds_both_fail_conditions_and_that_one_or_two_words_can_pass() -> None:
+    page_text = easy_page_text_of(three_scripts())
+
+    assert len(EASY_TO_UNDERSTAND_FAIL_CONDITIONS) == 2
+    for fail_condition in EASY_TO_UNDERSTAND_FAIL_CONDITIONS:
+        assert fail_condition in page_text
+    assert "3 or more unexplained uncommon words" in page_text
+    assert "fails the main point test" in page_text
+    assert "One or two unexplained uncommon words can still pass." in page_text
+
+
+def test_the_easy_task_says_a_fail_names_the_condition_and_quotes_each_uncommon_word() -> None:
+    page_text = easy_page_text_of(three_scripts())
+
+    assert "reason is required on a fail" in page_text
+    assert "names the condition that failed" in page_text
+    assert "each unexplained uncommon word" in page_text
+    assert "quotes the words" in page_text
+    assert "copy its topic exactly" in page_text
+    assert "the numbers shown" in page_text
+
+
+def test_the_easy_page_shows_the_same_frames_and_leaves_out_the_same_fields() -> None:
+    page_text = easy_page_text_of(three_scripts())
+
+    assert "brain-2 on-screen text" in page_text
+    assert "robot-1 voiceover" in page_text
+    assert "Script 1" not in page_text
+    assert "credits (402)" in page_text[page_text.index("Not included") :]
+    for left_out_text in [PLANNING_ANSWER, PLANNING_CLOSING_LINE, FRAME_TITLE, FACT_TAG]:
+        assert left_out_text not in page_text
+
+
+def test_the_easy_page_renders_a_script_saved_before_version_2() -> None:
+    version_1_script = SavedScript.model_validate(
+        {
+            "message": "v1 message",
+            "arc": "v1 arc",
+            "frames": [make_frame("version-1").model_dump()],
+        }
+    )
+    old_script = NumberedScript(
+        number=1,
+        topic="Old topic",
+        trace_id="trace-1",
+        saved_script=version_1_script,
+        problem=None,
+    )
+
+    page_text = easy_page_text_of([old_script])
+
+    assert "version-1 voiceover" in page_text
+    assert "v1 message" not in page_text

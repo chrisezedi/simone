@@ -37,6 +37,7 @@ EL_NINO_TOPIC = "El nino"
 MARATHON_TOPIC = "How did the 1904 Olympic marathon become one of the strangest races in history?"
 ENDING = "human-ending-pays-off-hook"
 GROUNDING = "human-script-grounding"
+EASY = "human-easy-to-understand"
 FAKE_PAGE_SIZE = 2
 TIMESTAMP = "2026-12-02T10:00:00Z"
 
@@ -359,6 +360,29 @@ def test_a_score_other_than_the_ending_has_no_ending_line_and_no_comment_on_a_ba
     comments = [created.comment for created in langfuse_client.created_scores]
     assert comments == [None, '"5 degrees" is not in the brief']
     assert {created.name for created in langfuse_client.created_scores} == {GROUNDING}
+
+
+def test_an_easy_to_understand_answer_without_ending_starts_at_is_saved(tmp_path: Path) -> None:
+    easy_answer: list[dict[str, JsonValue]] = [
+        {"script": 2, "topic": WEATHERNEXT_TOPIC, "grade": "pass", "reason": ""},
+        {
+            "script": 3,
+            "topic": EL_NINO_TOPIC,
+            "grade": "fail",
+            "reason": 'Uncommon words: "ENSO", "SST", "teleconnection" are not explained.',
+        },
+    ]
+    langfuse_client = langfuse_with_stress_run()
+    answer_file = write_answer_file(tmp_path, easy_answer)
+
+    assert run_command(langfuse_client, answer_file, score_name=EASY, should_apply=True) == 0
+
+    assert [created.value for created in langfuse_client.created_scores] == ["pass", "fail"]
+    assert [created.comment for created in langfuse_client.created_scores] == [
+        None,
+        'Uncommon words: "ENSO", "SST", "teleconnection" are not explained.',
+    ]
+    assert {created.name for created in langfuse_client.created_scores} == {EASY}
 
 
 def test_apply_waits_until_scores_can_be_read_back(

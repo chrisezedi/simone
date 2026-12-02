@@ -1,16 +1,20 @@
-"""Build the ending grading page of one scriptwriter run, for the owner to hand to Gemini.
+"""Build the grading page of one scriptwriter run for one rubric, for the owner to hand to Gemini.
 
-    uv run --env-file .env python -m scripts.build_scriptwriter_grading_pack --run NAME
+    uv run --env-file .env python -m scripts.build_scriptwriter_grading_pack --run NAME \\
+        [--rubric ending_pays_off_hook | easy_to_understand]
 
-    --run NAME   the run's full name, or its label (the newest run with that label wins)
+    --run NAME      the run's full name, or its label (the newest run with that label wins)
+    --rubric NAME   the rubric to grade on (default ending_pays_off_hook); each rubric's page,
+                    task and answer shape are in ``scriptwriter.grading_pack.GRADING_RUBRICS``
 
-Where it sits in the flow: scriptwriter run → **ending grading page** → Gemini's JSON answer →
+Where it sits in the flow: scriptwriter run → **grading page** → Gemini's JSON answer →
 ``scripts.save_scriptwriter_grades``. It only reads from Langfuse and calls no model, so it
 costs nothing to run.
 
 Steps: read the settings; find the run and number its scripts as the review page does
 (``scriptwriter.run_scripts``); write the page (``scriptwriter.grading_pack``) to
-``reviews/<run start date>-<run label>-ending-grading-pack.html``.
+``reviews/<run start date>-<run label>-<rubric>-grading-pack.html``, where <rubric> is
+``ending`` or ``easy-to-understand``.
 
 Prints the page's path, the run, how many scripts are on the page and how many were left out
 (failed, or with no trace to put a grade on).
@@ -28,7 +32,7 @@ from pathlib import Path
 from langfuse import Langfuse
 
 from scripts.build_scriptwriter_review_page import REVIEWS_FOLDER, safe_file_name
-from scriptwriter.grading_pack import render_ending_grading_pack
+from scriptwriter.grading_pack import GRADING_RUBRICS, GradingRubric, render_grading_pack
 from scriptwriter.review_page_data import (
     ReviewPageLangfuseClient,
     ScriptwriterRun,
@@ -37,7 +41,8 @@ from scriptwriter.review_page_data import (
 from scriptwriter.run_scripts import ScriptwriterRunScripts, read_run_scripts
 from simone.config import ConfigError, load_settings_from_env
 
-GRADING_PACK_FILE_SUFFIX = "-ending-grading-pack.html"
+GRADING_PACK_FILE_SUFFIX = "-grading-pack.html"
+DEFAULT_RUBRIC_NAME = "ending_pays_off_hook"
 
 # How long one Langfuse call may take before it counts as failed.
 LANGFUSE_TIMEOUT_SECONDS = 30
@@ -55,6 +60,7 @@ class ArgumentsStopTheCommandError(Exception):
 @dataclass(frozen=True)
 class CommandLineArguments:
     run_name_or_label: str
+    grading_rubric: GradingRubric
 
 
 def connect_to_langfuse() -> ReviewPageLangfuseClient:
@@ -90,8 +96,9 @@ def main(
     except Exception as error:
         print(f"Couldn't start: {describe_unexpected_error(error)}")
         return 2
-    page_path = grading_pack_page_path(run_scripts.run)
-    write_grading_pack(page_path, run_scripts)
+    grading_rubric = command_line_arguments.grading_rubric
+    page_path = grading_pack_page_path(run_scripts.run, grading_rubric)
+    write_grading_pack(page_path, run_scripts, grading_rubric)
     print_what_was_written(page_path, run_scripts)
     return 0
 
@@ -102,12 +109,19 @@ def describe_unexpected_error(error: Exception) -> str:
 
 
 def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
-    """Read --run. Raises ``ArgumentsStopTheCommandError`` after --help or for bad arguments."""
+    """Read --run and --rubric. Raises ``ArgumentsStopTheCommandError`` after --help or for
+    bad arguments (an unknown rubric among them)."""
     parser = argparse.ArgumentParser(
-        description="Build the ending grading page of a scriptwriter run, for Gemini."
+        description="Build the grading page of a scriptwriter run for one rubric, for Gemini."
     )
     parser.add_argument(
         "--run", required=True, help="the run's full name, or its label (the newest run wins)"
+    )
+    parser.add_argument(
+        "--rubric",
+        choices=list(GRADING_RUBRICS),
+        default=DEFAULT_RUBRIC_NAME,
+        help=f"the rubric to grade on (default {DEFAULT_RUBRIC_NAME})",
     )
     try:
         parsed_arguments = parser.parse_args(argv)
@@ -118,25 +132,32 @@ def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
             raise ArgumentsStopTheCommandError(0) from None
         raise ArgumentsStopTheCommandError(1) from None
     run_name_or_label: str = parsed_arguments.run
+    rubric_name: str = parsed_arguments.rubric
     if not run_name_or_label.strip():
         print("the run name or label must not be blank")
         raise ArgumentsStopTheCommandError(1)
-    return CommandLineArguments(run_name_or_label=run_name_or_label.strip())
+    return CommandLineArguments(
+        run_name_or_label=run_name_or_label.strip(), grading_rubric=GRADING_RUBRICS[rubric_name]
+    )
 
 
-def grading_pack_page_path(run: ScriptwriterRun) -> Path:
-    """``reviews/<run start date>-<run label>-ending-grading-pack.html``.
+def grading_pack_page_path(run: ScriptwriterRun, grading_rubric: GradingRubric) -> Path:
+    """``reviews/<run start date>-<run label>-<rubric>-grading-pack.html``, e.g.
+    ``...-ending-grading-pack.html`` or ``...-easy-to-understand-grading-pack.html``.
 
     The date is the UTC date, as on the review page's file name.
     """
     run_date = run.details.started_at.astimezone(UTC).date().isoformat()
     run_label = safe_file_name(run.details.run_name)
-    return REVIEWS_FOLDER / f"{run_date}-{run_label}{GRADING_PACK_FILE_SUFFIX}"
+    rubric_part = grading_rubric.file_name_part
+    return REVIEWS_FOLDER / f"{run_date}-{run_label}-{rubric_part}{GRADING_PACK_FILE_SUFFIX}"
 
 
-def write_grading_pack(page_path: Path, run_scripts: ScriptwriterRunScripts) -> None:
+def write_grading_pack(
+    page_path: Path, run_scripts: ScriptwriterRunScripts, grading_rubric: GradingRubric
+) -> None:
     """Write the page (making its folder when needed)."""
-    page_html = render_ending_grading_pack(run_scripts.run.details, run_scripts.scripts)
+    page_html = render_grading_pack(grading_rubric, run_scripts.run.details, run_scripts.scripts)
     page_path.parent.mkdir(parents=True, exist_ok=True)
     page_path.write_text(page_html, encoding="utf-8")
 

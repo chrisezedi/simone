@@ -30,6 +30,9 @@ RUN_LABEL = "scriptwriter-v3-on-stress-test-round-1"
 EXPECTED_PAGE_PATH = Path(
     "reviews/2026-12-02-scriptwriter-v3-on-stress-test-round-1-ending-grading-pack.html"
 )
+EXPECTED_EASY_PAGE_PATH = Path(
+    "reviews/2026-12-02-scriptwriter-v3-on-stress-test-round-1-easy-to-understand-grading-pack.html"
+)
 SECRET_IN_ERROR = "secret response body"
 
 
@@ -68,7 +71,16 @@ def work_in_temporary_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize(
-    "arguments", [[], ["--run"], ["--run", "  "], [RUN_LABEL], ["--run", RUN_LABEL, "extra"]]
+    "arguments",
+    [
+        [],
+        ["--run"],
+        ["--run", "  "],
+        [RUN_LABEL],
+        ["--run", RUN_LABEL, "extra"],
+        ["--run", RUN_LABEL, "--rubric", "hook_grabs_attention"],
+        ["--run", RUN_LABEL, "--rubric"],
+    ],
 )
 def test_bad_arguments_exit_1_without_connecting(arguments: list[str]) -> None:
     assert main(arguments, connect=never_connected) == 1
@@ -106,6 +118,33 @@ def test_the_page_holds_the_written_scripts_and_lists_the_failed_one(
     assert "Script 1" not in page_html
     assert "Not included" in page_html
     assert "ending_pays_off_hook" in page_html
+
+
+def test_the_easy_to_understand_rubric_writes_its_own_page(
+    work_in_temporary_folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code = run_command(
+        ["--run", RUN_LABEL, "--rubric", "easy_to_understand"], langfuse_with_three_script_run()
+    )
+
+    assert exit_code == 0
+    assert str(EXPECTED_EASY_PAGE_PATH) in capsys.readouterr().out
+    assert not (work_in_temporary_folder / EXPECTED_PAGE_PATH).exists()
+    page_html = (work_in_temporary_folder / EXPECTED_EASY_PAGE_PATH).read_text(encoding="utf-8")
+    assert "easy_to_understand" in page_html
+    assert "ending_starts_at" not in page_html
+    assert "Script 2" in page_html
+
+
+def test_the_ending_rubric_can_be_named_and_keeps_its_file_name(
+    work_in_temporary_folder: Path,
+) -> None:
+    exit_code = run_command(
+        ["--run", RUN_LABEL, "--rubric", "ending_pays_off_hook"], langfuse_with_three_script_run()
+    )
+
+    assert exit_code == 0
+    assert (work_in_temporary_folder / EXPECTED_PAGE_PATH).is_file()
 
 
 # --- couldn't start -------------------------------------------------------------------------------
