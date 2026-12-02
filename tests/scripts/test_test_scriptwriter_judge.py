@@ -13,12 +13,14 @@ import pytest
 from langfuse.api import DatasetItem, NotFoundError, PaginatedDatasets
 from langfuse.experiment import EvaluatorFunction, RunEvaluatorFunction, TaskFunction
 from langfuse.model import ChatPromptClient, TextPromptClient
+from pydantic import BaseModel
 
 from scripts.test_scriptwriter_judge import JudgeTestConnections, main
 from scriptwriter.script_judges import JudgeVerdict
 from simone.config import SCRIPT_JUDGE_PINS, ConfigError
+from simone.costs import add_cost
 from simone.db.briefs_repo import Pins
-from simone.llm.errors import LLMCallError
+from simone.llm.errors import LLMCallError, StepName
 from tests.scripts.test_build_scriptwriter_review_page import FakeProjectsApi
 from tests.scriptwriter.test_judge_test_run import (
     FakeJudgeClient,
@@ -37,6 +39,7 @@ PROMPT_NAME = f"scriptwriter-judges/{JUDGE}"
 PROMPT_TEXT = "You grade the hook."
 SET_1 = f"scriptwriter/judges/{JUDGE}/set-1"
 SET_2 = f"scriptwriter/judges/{JUDGE}/set-2"
+SET_3 = f"scriptwriter/judges/{JUDGE}/set-3"
 BASE_URL = "https://langfuse.example"
 PROJECT_ID = "project-1"
 SECRET_IN_ERROR = "secret response body sk-123"
@@ -104,6 +107,9 @@ class FakeJudgeTestLangfuse:
     api: FakeJudgeTestApi
     earlier_prompt_texts: dict[tuple[str, int], str] = field(default_factory=dict)
     prompt_versions_asked_for: list[int | None] = field(default_factory=list)
+    # Which experiment (1 for the first) raises instead of running; None: every one runs.
+    experiment_number_that_raises: int | None = None
+    experiments_started: int = 0
 
     def get_prompt(
         self,
@@ -153,6 +159,9 @@ class FakeJudgeTestLangfuse:
         max_concurrency: int,
         metadata: dict[str, str] | None,
     ) -> FakeFinishedLangfuseExperiment:
+        self.experiments_started += 1
+        if self.experiments_started == self.experiment_number_that_raises:
+            raise RuntimeError(SECRET_IN_ERROR)
         return self.experiments.run_experiment(
             name=name,
             description=description,
@@ -179,6 +188,52 @@ def judge_says(verdict: Literal["pass", "fail"]) -> FakeJudgeClient:
     )
 
 
+FINAL_CHECK_FAIL_TRACE_IDS = ["fail-1", "fail-2", "fail-3", "fail-4", "fail-5"]
+FINAL_CHECK_PASS_TRACE_IDS = ["pass-1", "pass-2"]
+
+
+def final_check_set_items() -> list[DatasetItem]:
+    """Set 3: five fails and two passes, enough fails for the judge to be trusted."""
+    items = [
+        make_set_dataset_item(trace_id, key_grade="fail") for trace_id in FINAL_CHECK_FAIL_TRACE_IDS
+    ] + [
+        make_set_dataset_item(trace_id, key_grade="pass") for trace_id in FINAL_CHECK_PASS_TRACE_IDS
+    ]
+    return [item.model_copy(update={"dataset_name": SET_3}) for item in items]
+
+
+class JudgeClientWithVerdictsPerRun:
+    """Answers each script with its own verdicts, one per run in run order; a script not listed
+    gets the answer key's grade every run. A script's set input names its trace ID."""
+
+    def __init__(self, verdicts_by_trace_id: dict[str, list[Literal["pass", "fail"]]]) -> None:
+        self.verdicts_by_trace_id = verdicts_by_trace_id
+        self.calls_by_trace_id: dict[str, int] = {}
+        self.cost_per_call_usd: float | None = None
+        self.calls: list[tuple[StepName, str, str]] = []
+
+    def structured[T: BaseModel](
+        self, step: StepName, *, system: str, user: str, schema: type[T]
+    ) -> T:
+        self.calls.append((step, system, user))
+        add_cost("llm", self.cost_per_call_usd)
+        trace_id = user.split("Scene: ", 1)[1]
+        run_index = self.calls_by_trace_id.get(trace_id, 0)
+        self.calls_by_trace_id[trace_id] = run_index + 1
+        default_verdict: Literal["pass", "fail"] = (
+            "fail" if trace_id in FINAL_CHECK_FAIL_TRACE_IDS else "pass"
+        )
+        verdicts = self.verdicts_by_trace_id.get(trace_id, [default_verdict] * 5)
+        verdict = verdicts[run_index]
+        judge_verdict = JudgeVerdict(
+            verdict=verdict,
+            failed_condition=1 if verdict == "fail" else None,
+            reason=f"the judge says {verdict}",
+            ending_starts_at=None,
+        )
+        return schema.model_validate(judge_verdict.model_dump())
+
+
 @dataclass
 class FakeServices:
     langfuse: FakeJudgeTestLangfuse = field(
@@ -196,7 +251,9 @@ class FakeServices:
             ),
         )
     )
-    llm_client: FakeJudgeClient = field(default_factory=lambda: judge_says("fail"))
+    llm_client: FakeJudgeClient | JudgeClientWithVerdictsPerRun = field(
+        default_factory=lambda: judge_says("fail")
+    )
     pins_connected_with: list[Pins] = field(default_factory=list)
     traces_sent: int = 0
 
@@ -433,3 +490,124 @@ def test_the_judges_cost_reaches_the_report(capsys: pytest.CaptureFixture[str]) 
     services.llm_client.cost_per_call_usd = 0.01
     assert run_command(["--judge", JUDGE], services) == 0
     assert "Judges' cost: $0.0300" in capsys.readouterr().out
+
+
+# --- the final check (--final) ------------------------------------------------------------------
+
+
+def final_check_services(
+    verdicts_by_trace_id: dict[str, list[Literal["pass", "fail"]]] | None = None,
+) -> FakeServices:
+    services = FakeServices()
+    services.langfuse.experiments.datasets[SET_3] = FakeDataset(items=final_check_set_items())
+    services.langfuse.api.datasets.names.append(SET_3)
+    services.llm_client = JudgeClientWithVerdictsPerRun(verdicts_by_trace_id or {})
+    return services
+
+
+def test_final_runs_five_experiments_with_final_names_and_metadata(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = final_check_services()
+    run_command(["--judge", JUDGE, "--name", "hook-judge-v3", "--final"], services)
+    calls = services.langfuse.experiments.experiment_calls
+    assert [call.name for call in calls] == [
+        f"hook-judge-v3 final {run_number} of 5" for run_number in range(1, 6)
+    ]
+    for run_number, call in enumerate(calls, start=1):
+        assert call.dataset_item_ids == [item.id for item in final_check_set_items()]
+        assert call.metadata == {
+            "judge": JUDGE,
+            "prompt": f"{PROMPT_NAME} v3",
+            "prompt_version": "3",
+            "model": "anthropic/claude-sonnet-5.5",
+            "provider": "anthropic",
+            "set": SET_3,
+            "final_check": "hook-judge-v3",
+            "final_check_run": f"{run_number} of 5",
+        }
+        assert call.description is not None and f"run {run_number} of 5" in call.description
+        assert call.evaluator_names == ["evaluate_verdict_and_agreement"]
+        assert call.run_evaluator_names == ["evaluate_fails_caught_and_passes_kept"]
+
+
+def test_final_starts_up_once_before_the_runs(capsys: pytest.CaptureFixture[str]) -> None:
+    improving_services = final_check_services()
+    run_command(["--judge", JUDGE], improving_services)
+    services = final_check_services()
+    run_command(["--judge", JUDGE, "--final"], services)
+    assert [created.name for created in services.langfuse.prompts.created] == [PROMPT_NAME]
+    # The push and the prompt fetch ask Langfuse exactly as often as one improving run does.
+    assert (
+        services.langfuse.prompt_versions_asked_for
+        == improving_services.langfuse.prompt_versions_asked_for
+    )
+    assert services.langfuse.experiments.datasets_asked_for == [SET_3]
+    assert services.pins_connected_with == [SCRIPT_JUDGE_PINS]
+    assert services.traces_sent == 1
+
+
+def test_a_trusted_final_check_exits_0_and_prints_the_lock_entry(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = final_check_services()
+    services.llm_client.cost_per_call_usd = 0.01
+    assert run_command(["--judge", JUDGE, "--name", "hook-judge-v3", "--final"], services) == 0
+    output = capsys.readouterr().out
+    for run_number in range(1, 6):
+        assert f"Run {run_number} of 5 done" in output
+    assert "Final check: 5 runs" in output
+    assert "Trusted." in output
+    assert '"hook_grabs_attention": LockedScriptJudge(' in output
+    assert 'reasoning_effort="medium"' in output
+    assert "test_set=3, fails_in_test_set=5," in output
+    assert "Judges' cost (5 runs): $0.3500" in output
+    assert "Run 1 of 5: https://lf/run" in output
+    # Only the final report: no improving report for each run.
+    assert "Improving run" not in output
+
+
+def test_a_final_check_with_too_many_flips_exits_3(capsys: pytest.CaptureFixture[str]) -> None:
+    services = final_check_services({"fail-1": ["fail", "pass", "fail", "fail", "pass"]})
+    assert run_command(["--judge", JUDGE, "--final"], services) == 3
+    output = capsys.readouterr().out
+    assert 'Not trusted: misses "flip rate".' in output
+    assert "fail  pass  fail  fail  pass" in output
+    assert "LockedScriptJudge(" not in output
+
+
+def test_a_final_check_trusted_only_on_few_fails_exits_3(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = FakeServices()
+    services.llm_client = JudgeClientWithVerdictsPerRun(
+        {"trace-a": ["fail"] * 5, "trace-b": ["fail"] * 5, "trace-c": ["pass"] * 5}
+    )
+    assert run_command(["--judge", JUDGE, "--final"], services) == 3
+    output = capsys.readouterr().out
+    assert "Trusted on few fails (2)" in output
+    assert '"hook_grabs_attention": LockedScriptJudge(' in output
+
+
+def test_a_final_check_that_stops_on_run_3_exits_2_with_no_verdict(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = final_check_services()
+    services.langfuse.experiment_number_that_raises = 3
+    assert run_command(["--judge", JUDGE, "--final"], services) == 2
+    output = capsys.readouterr().out
+    assert "2 of 5 runs finished" in output
+    assert "RuntimeError" in output
+    assert SECRET_IN_ERROR not in output
+    assert "Trusted" not in output and "Not trusted" not in output
+    assert services.traces_sent == 1
+
+
+def test_final_uses_the_model_override_in_the_lock_entry(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    services = final_check_services()
+    assert (
+        run_command(["--judge", JUDGE, "--model", "openai/gpt-6.2-sol", "--final"], services) == 0
+    )
+    assert 'model="openai/gpt-6.2-sol"' in capsys.readouterr().out

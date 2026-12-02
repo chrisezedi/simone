@@ -1,13 +1,16 @@
-"""Test one scriptwriter judge against the answer key: one improving run, then the report.
+"""Test one scriptwriter judge against the answer key: one improving run, or the final check.
 
     uv run --env-file .env python -m scripts.test_scriptwriter_judge \\
         --judge hook_grabs_attention --name hook-judge-v1
+    uv run --env-file .env python -m scripts.test_scriptwriter_judge \\
+        --judge hook_grabs_attention --name hook-judge-v3 --final
 
     --judge           the judge to test (required)
     --set N           the test set to run on (default: the highest set number of this judge)
     --prompt-version  the judge prompt version (default: its production version, after the push)
     --model           an OpenRouter model ID to try instead of the judge's pin
     --name            a label for the run (default: the date and time); Langfuse adds a timestamp
+    --final           run the final check (five runs) instead of one improving run
 
 Before anything is paid for, in this order: the settings; the judges' prompt files are pushed
 (only ``prompts/scriptwriter-judges/``, never Simone's or the scriptwriter's; an unchanged
@@ -20,8 +23,19 @@ the run gets ``fails_caught`` and ``passes_kept``. The report is printed from th
 This is the improving mode: one run can't make a judge trusted (that is the final check's job),
 so a missed bar is shown but doesn't change the exit code.
 
-Exit codes: 0 the report was printed, 1 bad arguments, 2 couldn't start (settings, Langfuse,
-prompt, set) or the run stopped.
+With ``--final``, after the same startup (done once), the judge runs
+``SCRIPT_JUDGE_FINAL_CHECK_RUNS`` (5) times on the same set, prompt and model, one experiment
+after another, named ``<name> final 1 of 5`` and so on; each run's metadata adds
+``final_check`` (the name) and ``final_check_run`` (``k of 5``), and each run keeps its own
+scores. Only a progress line is printed per run, then one final-check report
+(``scriptwriter.judge_final_check``): the four bars, the flip rate included, the verdict, the
+scripts that flipped and, when trusted, the ``LOCKED_SCRIPT_JUDGES`` entry to paste. A final
+check is all five runs or nothing: when a run stops, the runs finished are counted and there is
+no verdict.
+
+Exit codes: 0 the improving report was printed, or the final check says trusted; 1 bad
+arguments; 2 couldn't start (settings, Langfuse, prompt, set) or the run stopped; 3 the final
+check ran and the judge is not trusted, or is trusted only on few fails.
 """
 
 import argparse
@@ -36,7 +50,13 @@ from langfuse.api import DatasetItem, NotFoundError, PaginatedDatasets
 from scripts.build_scriptwriter_review_page import LangfuseProjectsApi
 from scripts.push_prompts import PROMPTS_FOLDER, describe_push_failure, git_commit_message
 from scripts.run_scriptwriter import default_run_name
+from scriptwriter.judge_final_check import (
+    FinalCheckDescription,
+    build_final_check_report,
+    check_final_runs,
+)
 from scriptwriter.judge_test_run import (
+    JudgedSetItem,
     JudgeTestRunDescription,
     LangfuseTraceUrlBuilder,
     NumberedSetItem,
@@ -56,7 +76,12 @@ from scriptwriter.script_judges import (
     ScriptJudgeName,
 )
 from scriptwriter.write_script import ScriptwriterLLMClient
-from simone.config import SCRIPT_JUDGE_PINS, ConfigError, load_settings_from_env
+from simone.config import (
+    SCRIPT_JUDGE_FINAL_CHECK_RUNS,
+    SCRIPT_JUDGE_PINS,
+    ConfigError,
+    load_settings_from_env,
+)
 from simone.costs import metered
 from simone.db.briefs_repo import Pins, StepPin
 from simone.llm.client import LLMClient
@@ -156,6 +181,7 @@ class JudgeTestOptions:
     prompt_version: int | None
     model: str | None
     run_name: str
+    is_final_check: bool
 
 
 @dataclass(frozen=True)
@@ -213,7 +239,15 @@ def prepare_then_run(
         print(f"Couldn't start: {startup_error}")
         return 2
     try:
+        if options.is_final_check:
+            return run_final_check_and_print_report(connections, options, judge_pins, ready_test)
         run_judge_test_and_print_report(connections, options, judge_pins, ready_test)
+    except FinalCheckStoppedError as stopped:
+        print(
+            f"The final check stopped: {stopped.runs_finished} of {stopped.run_count} runs "
+            f"finished ({stopped.error_type_name}); no verdict"
+        )
+        return 2
     except Exception as error:
         # Its message could hold a key or a response body, so only its type is printed.
         print(f"The run stopped: {type(error).__name__}")
@@ -234,6 +268,9 @@ def read_options(argv: Sequence[str] | None, now: Callable[[], datetime]) -> Jud
     )
     parser.add_argument("--model", help="an OpenRouter model ID instead of the judge's pin")
     parser.add_argument("--name", help="label for the run (default: the date and time)")
+    parser.add_argument(
+        "--final", action="store_true", help="run the final check (five runs) instead"
+    )
     try:
         parsed_arguments = parser.parse_args(argv)
     except SystemExit as argparse_stop:
@@ -245,6 +282,7 @@ def read_options(argv: Sequence[str] | None, now: Callable[[], datetime]) -> Jud
     prompt_version: int | None = parsed_arguments.prompt_version
     model: str | None = parsed_arguments.model
     run_name: str | None = parsed_arguments.name
+    is_final_check: bool = parsed_arguments.final
     if set_number is not None and set_number < 1:
         print("--set must be 1 or more")
         raise ArgumentsStopTheCommandError(1)
@@ -263,6 +301,7 @@ def read_options(argv: Sequence[str] | None, now: Callable[[], datetime]) -> Jud
         prompt_version=prompt_version,
         model=model.strip() if model is not None else None,
         run_name=run_name.strip() if run_name is not None else default_run_name(now()),
+        is_final_check=is_final_check,
     )
 
 
@@ -464,6 +503,60 @@ def build_run_metadata(
     }
 
 
+@dataclass(frozen=True)
+class FinishedJudgeTestRun:
+    """One finished experiment: every set item with the judge's result, and the run's link."""
+
+    judged_set_items: list[JudgedSetItem]
+    run_link: str
+
+
+def run_judge_once_on_the_set(
+    connections: JudgeTestConnections,
+    judge_name: ScriptJudgeName,
+    ready_test: ReadyJudgeTest,
+    *,
+    run_name: str,
+    run_description: str,
+    run_metadata: dict[str, str],
+) -> FinishedJudgeTestRun:
+    """Run the judge on every script of the set as one experiment, with its item and run
+    scores, and pair each set item with the judge's result."""
+    # The client's run_experiment with the set's own items, which links the run to the set.
+    finished_experiment = connections.langfuse_client.run_experiment(
+        name=run_name,
+        description=run_description,
+        data=ready_test.dataset_items,
+        task=build_judge_task(
+            judge_name, llm_client=connections.llm_client, prompt=ready_test.prompt
+        ),
+        evaluators=[evaluate_verdict_and_agreement],
+        run_evaluators=[evaluate_fails_caught_and_passes_kept],
+        max_concurrency=MAX_SCRIPTS_JUDGED_AT_ONCE,
+        metadata=run_metadata,
+    )
+    outputs_by_item_id: dict[str, object] = {}
+    for item_result in finished_experiment.item_results:
+        if isinstance(item_result.item, DatasetItem):
+            outputs_by_item_id[item_result.item.id] = item_result.output
+    return FinishedJudgeTestRun(
+        judged_set_items=pair_set_items_with_outputs(ready_test.set_items, outputs_by_item_id),
+        run_link=finished_experiment.experiment_url or finished_experiment.run_name,
+    )
+
+
+def describe_judge_test_run(
+    judge_name: ScriptJudgeName, ready_test: ReadyJudgeTest, run_metadata: dict[str, str]
+) -> JudgeTestRunDescription:
+    return JudgeTestRunDescription(
+        judge_name=judge_name,
+        prompt_version=ready_test.prompt.version,
+        model=run_metadata["model"],
+        set_name=ready_test.set_name,
+        set_number=ready_test.set_number,
+    )
+
+
 def run_judge_test_and_print_report(
     connections: JudgeTestConnections,
     options: JudgeTestOptions,
@@ -481,40 +574,104 @@ def run_judge_test_and_print_report(
         flush=True,
     )
     with metered() as cost_meter:
-        # The client's run_experiment with the set's own items, which links the run to the set.
-        finished_experiment = connections.langfuse_client.run_experiment(
-            name=options.run_name,
-            description=f"Judge test (improving run) of {judge_name} on {ready_test.set_name}",
-            data=ready_test.dataset_items,
-            task=build_judge_task(
-                judge_name, llm_client=connections.llm_client, prompt=ready_test.prompt
+        finished_run = run_judge_once_on_the_set(
+            connections,
+            judge_name,
+            ready_test,
+            run_name=options.run_name,
+            run_description=(
+                f"Judge test (improving run) of {judge_name} on {ready_test.set_name}"
             ),
-            evaluators=[evaluate_verdict_and_agreement],
-            run_evaluators=[evaluate_fails_caught_and_passes_kept],
-            max_concurrency=MAX_SCRIPTS_JUDGED_AT_ONCE,
-            metadata=run_metadata,
+            run_metadata=run_metadata,
         )
-    outputs_by_item_id: dict[str, object] = {}
-    for item_result in finished_experiment.item_results:
-        if isinstance(item_result.item, DatasetItem):
-            outputs_by_item_id[item_result.item.id] = item_result.output
-    judged_set_items = pair_set_items_with_outputs(ready_test.set_items, outputs_by_item_id)
-    description = JudgeTestRunDescription(
-        judge_name=judge_name,
-        prompt_version=ready_test.prompt.version,
-        model=run_metadata["model"],
-        set_name=ready_test.set_name,
-        set_number=ready_test.set_number,
-    )
     report_lines = build_judge_test_report(
-        description,
-        judged_set_items,
+        describe_judge_test_run(judge_name, ready_test, run_metadata),
+        finished_run.judged_set_items,
         cost_usd=cost_meter.summary()["total"],
-        run_link=finished_experiment.experiment_url or finished_experiment.run_name,
+        run_link=finished_run.run_link,
         langfuse_trace_url_for=ready_test.langfuse_trace_url_for,
     )
     print()
     print("\n".join(report_lines))
+
+
+# --- the final check ------------------------------------------------------------------------------
+
+
+class FinalCheckStoppedError(Exception):
+    """A run of the final check raised: the check has no verdict. Holds only the error's type
+    name, since its message could hold a key or a response body."""
+
+    def __init__(self, runs_finished: int, run_count: int, error_type_name: str) -> None:
+        super().__init__(f"{runs_finished} of {run_count} runs finished ({error_type_name})")
+        self.runs_finished = runs_finished
+        self.run_count = run_count
+        self.error_type_name = error_type_name
+
+
+def run_final_check_and_print_report(
+    connections: JudgeTestConnections,
+    options: JudgeTestOptions,
+    judge_pins: Pins,
+    ready_test: ReadyJudgeTest,
+) -> int:
+    """Run the judge ``SCRIPT_JUDGE_FINAL_CHECK_RUNS`` times on the set, one experiment after
+    another, then print the final report. Returns 0 when trusted, 3 when not (or only on few
+    fails); raises ``FinalCheckStoppedError`` when a run raises."""
+    judge_name = options.judge_name
+    run_count = SCRIPT_JUDGE_FINAL_CHECK_RUNS
+    improving_run_metadata = build_run_metadata(
+        judge_name, judge_pins, ready_test.prompt, ready_test.set_name
+    )
+    print(
+        f"{ready_test.set_name}: final check, judging {len(ready_test.set_items)} scripts "
+        f"{run_count} times as '{options.run_name}' "
+        f"({improving_run_metadata['prompt']}, {improving_run_metadata['model']})",
+        flush=True,
+    )
+    finished_runs: list[FinishedJudgeTestRun] = []
+    with metered() as cost_meter:
+        for run_number in range(1, run_count + 1):
+            run_position = f"{run_number} of {run_count}"
+            try:
+                finished_run = run_judge_once_on_the_set(
+                    connections,
+                    judge_name,
+                    ready_test,
+                    run_name=f"{options.run_name} final {run_position}",
+                    run_description=(
+                        f"Judge test (final check run {run_position}) of {judge_name} "
+                        f"on {ready_test.set_name}"
+                    ),
+                    run_metadata={
+                        **improving_run_metadata,
+                        "final_check": options.run_name,
+                        "final_check_run": run_position,
+                    },
+                )
+            except Exception as error:
+                raise FinalCheckStoppedError(
+                    len(finished_runs), run_count, type(error).__name__
+                ) from None
+            finished_runs.append(finished_run)
+            print(f"Run {run_position} done", flush=True)
+    final_check_result = check_final_runs(
+        ready_test.set_items, [finished_run.judged_set_items for finished_run in finished_runs]
+    )
+    judge_pin = judge_pins.steps[JUDGE_STEP_BY_JUDGE_NAME[judge_name]]
+    report_lines = build_final_check_report(
+        FinalCheckDescription(
+            run_description=describe_judge_test_run(judge_name, ready_test, improving_run_metadata),
+            reasoning_effort=judge_pin.reasoning_effort,
+        ),
+        final_check_result,
+        cost_usd=cost_meter.summary()["total"],
+        run_links=[finished_run.run_link for finished_run in finished_runs],
+        langfuse_trace_url_for=ready_test.langfuse_trace_url_for,
+    )
+    print()
+    print("\n".join(report_lines))
+    return 0 if final_check_result.is_trusted else 3
 
 
 if __name__ == "__main__":
