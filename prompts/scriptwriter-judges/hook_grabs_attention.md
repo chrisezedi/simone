@@ -8,7 +8,7 @@ Picture an ordinary person scrolling past on their phone, with no special intere
 
 1. **It makes you curious.** It holds a surprise or a contrast, something against what you'd expect, that makes you want to know why or how. A mild contrast counts. A plain statement of fact with nothing unexpected in it is not enough.
 2. **It's clear on first hearing.** It is one plain sentence that makes sense with the sound on and the screen off, and it says who or what it is about. If a listener would need to hear it twice, or would not know what it is about, it fails this condition.
-3. **It doesn't give the answer away.** It raises a question the rest of the video answers. If the hook already tells the viewer the whole answer, there is nothing left to stay for.
+3. **It doesn't give the answer away.** It raises a question the rest of the video answers. If the hook, in its voiceover or its on-screen text, already states the video's main point, it fails, even if the why or how is still to come.
 
 The hook **fails** if any one of the three doesn't hold. A hook that surprises but already states the answer fails condition 3, not condition 1.
 
