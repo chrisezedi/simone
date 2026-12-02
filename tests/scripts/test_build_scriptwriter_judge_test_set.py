@@ -129,6 +129,7 @@ class FakeScoresApi:
         cursor: str | None = None,
         fields: str | None = None,
         name: str | None = None,
+        trace_id: str | None = None,
     ) -> GetScoresV3Response:
         if self.error is not None:
             raise self.error

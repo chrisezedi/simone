@@ -64,6 +64,7 @@ class AnswerKeyScoresApi(Protocol):
         cursor: str | None = None,
         fields: str | None = None,
         name: str | None = None,
+        trace_id: str | None = None,
     ) -> GetScoresV3Response: ...
 
 
@@ -79,7 +80,11 @@ class ScoreSubject(BaseModel):
 
 
 class AnswerKeyScore(BaseModel):
-    """The fields of a Langfuse score the answer key needs."""
+    """The fields of a Langfuse score the answer key needs.
+
+    The config ID and data type are kept because correcting a score means sending the whole
+    score again, and the correction must carry them over unchanged.
+    """
 
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
@@ -91,6 +96,8 @@ class AnswerKeyScore(BaseModel):
     comment: str | None = None
     metadata: dict[str, JsonValue] | None = None
     subject: ScoreSubject | None = None
+    config_id: str | None = Field(default=None, alias="configId")
+    data_type: str | None = Field(default=None, alias="dataType")
 
     @property
     def trace_id(self) -> str:
@@ -110,13 +117,23 @@ class AnswerKeyScore(BaseModel):
 # --- reading --------------------------------------------------------------------------------------
 
 
-def read_every_score(scores_api: AnswerKeyScoresApi, score_name: str) -> list[AnswerKeyScore]:
-    """Every score with this name, page by page."""
+class NoAnswerKeyScoreError(Exception):
+    """The trace has no answer-key score for the judge, so there is nothing to correct."""
+
+
+def read_every_score(
+    scores_api: AnswerKeyScoresApi, score_name: str, trace_id: str | None = None
+) -> list[AnswerKeyScore]:
+    """Every score with this name (only on this trace, when one is given), page by page."""
     every_score: list[AnswerKeyScore] = []
     cursor: str | None = None
     while True:
         scores_page = scores_api.get_many(
-            name=score_name, fields=SCORE_FIELD_GROUPS, limit=SCORES_PAGE_SIZE, cursor=cursor
+            name=score_name,
+            trace_id=trace_id,
+            fields=SCORE_FIELD_GROUPS,
+            limit=SCORES_PAGE_SIZE,
+            cursor=cursor,
         )
         every_score += [
             AnswerKeyScore.model_validate_json(langfuse_score.json())
@@ -143,6 +160,25 @@ def keep_latest_score_per_trace(
             )
         latest_scores.append(max(trace_scores, key=lambda score: score.timestamp))
     return latest_scores
+
+
+def find_latest_answer_key_score_on_trace(
+    scores_api: AnswerKeyScoresApi, judge_name: ScriptJudgeName, trace_id: str
+) -> AnswerKeyScore:
+    """The judge's answer-key score on this trace: the latest, if there is more than one.
+
+    Raises ``NoAnswerKeyScoreError`` when the trace has none. Warns when it has more than one.
+    """
+    score_name = find_answer_key_score_name(judge_name)
+    trace_scores = read_every_score(scores_api, score_name, trace_id=trace_id)
+    if not trace_scores:
+        raise NoAnswerKeyScoreError(f"trace {trace_id} has no {score_name} score to correct")
+    if len(trace_scores) > 1:
+        print(
+            f"Warning: trace {trace_id} has {len(trace_scores)} {score_name} scores; "
+            "only the latest is used"
+        )
+    return max(trace_scores, key=lambda score: score.timestamp)
 
 
 def find_grader(score: AnswerKeyScore) -> str:

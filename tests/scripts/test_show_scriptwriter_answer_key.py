@@ -66,6 +66,7 @@ class FakeScoresApi:
         cursor: str | None = None,
         fields: str | None = None,
         name: str | None = None,
+        trace_id: str | None = None,
     ) -> GetScoresV3Response:
         self.requests.append(ScoresRequest(name=name, fields=fields, cursor=cursor))
         if self.error is not None:
