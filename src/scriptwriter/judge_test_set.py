@@ -32,7 +32,8 @@ from scriptwriter.answer_key import (
     AnswerKeyScore,
     find_grader,
 )
-from scriptwriter.judge_input import build_judge_input
+from scriptwriter.brief_to_model_input import UNREADABLE_TOPIC
+from scriptwriter.judge_input import JUDGES_THAT_READ_THE_TOPIC, build_judge_input
 from scriptwriter.review_page_data import SavedScriptOutput, read_script_output
 from scriptwriter.script_judges import ScriptJudgeName
 
@@ -197,6 +198,12 @@ def build_item_or_explain_why_not(
             topic=topic,
             reason=f"its grade is {score.value!r}, not pass or fail",
         )
+    if judge_name in JUDGES_THAT_READ_THE_TOPIC and topic == UNREADABLE_TOPIC:
+        return LeftOutScript(
+            trace_id=score.trace_id,
+            topic=topic,
+            reason="its topic can't be read, and this judge needs it",
+        )
     script_output = read_script_output(graded_script_source.unvalidated_output)
     if not isinstance(script_output, SavedScriptOutput):
         return LeftOutScript(
@@ -212,7 +219,7 @@ def build_item_or_explain_why_not(
         graded_by=find_grader(score),
         grade=grade,
         reason=score.comment or "",
-        judge_input=build_judge_input(judge_name, script_output.script),
+        judge_input=build_judge_input(judge_name, topic, script_output.script),
     )
 
 

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pydantic import JsonValue
 
 from scriptwriter.answer_key import AnswerKeyScore, ScoreSubject, find_answer_key_score_name
+from scriptwriter.brief_to_model_input import UNREADABLE_TOPIC
 from scriptwriter.judge_test_set import (
     GradedScriptSource,
     build_judge_test_set,
@@ -15,6 +16,7 @@ from scriptwriter.judge_test_set import (
 )
 
 HOOK_SET_NAME = "scriptwriter/judges/hook_grabs_attention/set-1"
+EASY_SET_NAME = "scriptwriter/judges/easy_to_understand/set-1"
 FAILED_SCRIPT_OUTPUT: JsonValue = {"status": "error", "error_detail": "out of credits"}
 
 
@@ -63,11 +65,11 @@ def make_score(
     )
 
 
-def make_source(trace_id: str, output: object) -> GradedScriptSource:
+def make_source(trace_id: str, output: object, topic: str | None = None) -> GradedScriptSource:
     return GradedScriptSource(
         trace_id=trace_id,
         source_run="stress-test - 2026-12-02T09:00:00Z",
-        topic=f"topic of {trace_id}",
+        topic=f"topic of {trace_id}" if topic is None else topic,
         unvalidated_output=output,
     )
 
@@ -144,6 +146,52 @@ def test_the_hook_judge_input_is_only_frame_1() -> None:
     assert "second" not in judge_input
     assert "Frame 2" not in judge_input
     assert "C1" not in judge_input
+
+
+def test_the_easy_to_understand_judge_input_starts_with_the_topic() -> None:
+    judge_test_set = build_judge_test_set(
+        "easy_to_understand",
+        EASY_SET_NAME,
+        [make_score("trace-1", grade="pass")],
+        {"trace-1": make_source("trace-1", make_saved_script_output())},
+    )
+
+    judge_input = judge_test_set.items[0].input["judge_input"]
+    assert judge_input.startswith("<topic>\ntopic of trace-1\n</topic>")
+    assert "third voiceover" in judge_input
+
+
+def test_a_script_whose_topic_cant_be_read_is_left_out_of_an_easy_to_understand_set() -> None:
+    judge_test_set = build_judge_test_set(
+        "easy_to_understand",
+        EASY_SET_NAME,
+        [make_score("no-topic-trace", grade="fail")],
+        {
+            "no-topic-trace": make_source(
+                "no-topic-trace", make_saved_script_output(), topic=UNREADABLE_TOPIC
+            )
+        },
+    )
+
+    assert judge_test_set.items == ()
+    [left_out_script] = judge_test_set.left_out_scripts
+    assert left_out_script.trace_id == "no-topic-trace"
+    assert left_out_script.reason == "its topic can't be read, and this judge needs it"
+
+
+def test_a_script_whose_topic_cant_be_read_still_goes_into_a_hook_set() -> None:
+    judge_test_set = build_judge_test_set(
+        "hook_grabs_attention",
+        HOOK_SET_NAME,
+        [make_score("no-topic-trace", grade="pass")],
+        {
+            "no-topic-trace": make_source(
+                "no-topic-trace", make_saved_script_output(), topic=UNREADABLE_TOPIC
+            )
+        },
+    )
+
+    assert [item.source_trace_id for item in judge_test_set.items] == ["no-topic-trace"]
 
 
 def test_a_grade_without_a_comment_has_an_empty_reason() -> None:

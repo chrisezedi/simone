@@ -19,6 +19,7 @@ PLANNING_ARC = "PLANNING-ARC"
 FRAME_TITLE = "FRAME-TITLE-PAYOFF"
 FACT_TAG = "FACT-TAG-Q7"
 FRAME_DURATION_SECONDS = 4.25
+TOPIC = "Why do onions make us cry?"
 
 HIDDEN_MARKERS = (
     PLANNING_HOOK_OPTION,
@@ -117,20 +118,30 @@ On-screen text: first on-screen text
 </script>"""
 
 
-def test_a_whole_script_judge_reads_every_frame_in_order_with_labelled_fields() -> None:
-    judge_input = build_judge_input("easy_to_understand", version_3_saved_script())
+EXPECTED_EASY_TO_UNDERSTAND_INPUT = f"<topic>\n{TOPIC}\n</topic>\n\n{EXPECTED_WHOLE_SCRIPT_INPUT}"
 
-    assert judge_input == EXPECTED_WHOLE_SCRIPT_INPUT
+
+def test_the_easy_to_understand_judge_reads_the_topic_then_every_frame() -> None:
+    judge_input = build_judge_input("easy_to_understand", TOPIC, version_3_saved_script())
+
+    assert judge_input == EXPECTED_EASY_TO_UNDERSTAND_INPUT
+
+
+def test_the_hook_and_ending_judges_never_see_the_topic() -> None:
+    for judge_name in ("hook_grabs_attention", "ending_pays_off_hook"):
+        judge_input = build_judge_input(judge_name, TOPIC, version_3_saved_script())
+        assert TOPIC not in judge_input, judge_name
+        assert "<topic>" not in judge_input, judge_name
 
 
 def test_the_ending_judge_reads_every_frame_too() -> None:
-    judge_input = build_judge_input("ending_pays_off_hook", version_3_saved_script())
+    judge_input = build_judge_input("ending_pays_off_hook", TOPIC, version_3_saved_script())
 
     assert judge_input == EXPECTED_WHOLE_SCRIPT_INPUT
 
 
 def test_the_hook_judge_reads_only_the_first_frame() -> None:
-    judge_input = build_judge_input("hook_grabs_attention", version_3_saved_script())
+    judge_input = build_judge_input("hook_grabs_attention", TOPIC, version_3_saved_script())
 
     assert judge_input == EXPECTED_HOOK_INPUT
     assert "second" not in judge_input
@@ -139,27 +150,27 @@ def test_the_hook_judge_reads_only_the_first_frame() -> None:
 
 def test_no_judge_sees_fact_tags_titles_durations_or_planning_fields() -> None:
     for judge_name in ALL_SCRIPT_JUDGE_NAMES:
-        judge_input = build_judge_input(judge_name, version_3_saved_script())
+        judge_input = build_judge_input(judge_name, TOPIC, version_3_saved_script())
         for hidden_marker in HIDDEN_MARKERS:
             assert hidden_marker not in judge_input, (judge_name, hidden_marker)
 
 
 def test_a_version_2_saved_script_builds_the_same_input() -> None:
     assert (
-        build_judge_input("easy_to_understand", version_2_saved_script())
+        build_judge_input("ending_pays_off_hook", TOPIC, version_2_saved_script())
         == EXPECTED_WHOLE_SCRIPT_INPUT
     )
-    assert build_judge_input("hook_grabs_attention", version_2_saved_script()) == (
+    assert build_judge_input("hook_grabs_attention", TOPIC, version_2_saved_script()) == (
         EXPECTED_HOOK_INPUT
     )
 
 
 def test_a_version_1_saved_script_builds_the_same_input() -> None:
     assert (
-        build_judge_input("easy_to_understand", version_1_saved_script())
+        build_judge_input("ending_pays_off_hook", TOPIC, version_1_saved_script())
         == EXPECTED_WHOLE_SCRIPT_INPUT
     )
-    assert build_judge_input("hook_grabs_attention", version_1_saved_script()) == (
+    assert build_judge_input("hook_grabs_attention", TOPIC, version_1_saved_script()) == (
         EXPECTED_HOOK_INPUT
     )
 
@@ -175,6 +186,6 @@ def test_an_empty_on_screen_text_still_shows_its_label() -> None:
     )
     saved_script = SavedScript(message="m", arc="a", frames=[frame_with_no_text])
 
-    judge_input = build_judge_input("hook_grabs_attention", saved_script)
+    judge_input = build_judge_input("hook_grabs_attention", TOPIC, saved_script)
 
     assert "On-screen text: \n" in judge_input
