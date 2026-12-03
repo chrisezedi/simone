@@ -6,7 +6,7 @@ You are given the whole script inside a <script></script> block, frame by frame:
 
 Read the ending next to the hook. The ending **passes** only if all three of these hold:
 
-1. **It pays off the hook.** The ending itself answers, or comes back to, what the hook raised, so the viewer feels they got their answer. It doesn't need to repeat the explanation: one short line that says the answer back is enough. It fails if the answer was given only earlier in the script and the ending sums up something broader, or if the ending only repeats the hook's claim without the answer.
+1. **It pays off the hook.** The ending comes back to what the hook raised: the thing the hook was about is there, and the viewer can tell it has been answered. The gist is enough: the ending doesn't need to repeat the details or the evidence from the middle. It fails when the ending is about something other than the hook's question, such as a broader summary of the whole topic, or when it only repeats the hook's claim with nothing the video added.
 2. **It's clear on its own.** It is a plain sentence a viewer understands at once, not a muddled or compressed line.
 3. **It feels finished.** It doesn't open a new topic or leave a loose end. A question or call to action for the viewer is fine if it comes after the payoff.
 
