@@ -124,6 +124,7 @@ export type BriefOut = {
      * Removed Facts
      */
     removed_facts: Array<RemovedFactOut>;
+    script: ScriptOut | null;
 };
 
 /**
@@ -194,11 +195,11 @@ export type CardOut = {
     /**
      * Column
      */
-    column: 'researching' | 'brief_ready';
+    column: 'researching' | 'brief_ready' | 'script_ready';
     /**
      * State
      */
-    state: 'running' | 'failed_checks' | 'couldnt_finish' | 'ready';
+    state: 'running' | 'failed_checks' | 'couldnt_finish' | 'ready' | 'writing_script' | 'script_failed' | 'script_ready';
     step: CardStep | null;
     /**
      * Reason
@@ -388,6 +389,54 @@ export type RemovedFactOut = {
 };
 
 /**
+ * ScriptFrameOut
+ *
+ * One frame of a script, as the panel shows it.
+ */
+export type ScriptFrameOut = {
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Voiceover
+     */
+    voiceover: string;
+    /**
+     * Scene
+     */
+    scene: string;
+};
+
+/**
+ * ScriptOut
+ *
+ * A board brief's script: its status and, once ready, its frames in order.
+ */
+export type ScriptOut = {
+    /**
+     * Status
+     */
+    status: 'writing' | 'ready' | 'failed';
+    /**
+     * Prompt Name
+     */
+    prompt_name: string;
+    /**
+     * Prompt Version
+     */
+    prompt_version: number | null;
+    /**
+     * Frames
+     */
+    frames: Array<ScriptFrameOut>;
+    /**
+     * Failure Reason
+     */
+    failure_reason: string | null;
+};
+
+/**
  * Source
  */
 export type Source = {
@@ -451,6 +500,20 @@ export type VerdictOut = {
     reason: string | null;
 };
 
+/**
+ * WriteScriptResponse
+ */
+export type WriteScriptResponse = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Script Status
+     */
+    script_status: 'writing';
+};
+
 export type ListAllBriefsGetData = {
     body?: never;
     path?: never;
@@ -475,6 +538,10 @@ export type ListAllBriefsGetData = {
          * Cursor
          */
         cursor?: string | null;
+        /**
+         * Active
+         */
+        active?: boolean;
     };
     url: '/briefs';
 };
@@ -525,6 +592,44 @@ export type PostBriefBriefsPostResponses = {
 };
 
 export type PostBriefBriefsPostResponse = PostBriefBriefsPostResponses[keyof PostBriefBriefsPostResponses];
+
+export type PostScriptBriefsBriefIdScriptPostData = {
+    body?: never;
+    path: {
+        /**
+         * Brief Id
+         */
+        brief_id: string;
+    };
+    query?: never;
+    url: '/briefs/{brief_id}/script';
+};
+
+export type PostScriptBriefsBriefIdScriptPostErrors = {
+    /**
+     * Not Found
+     */
+    404: ErrorOut;
+    /**
+     * Conflict
+     */
+    409: ErrorOut;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorOut;
+};
+
+export type PostScriptBriefsBriefIdScriptPostError = PostScriptBriefsBriefIdScriptPostErrors[keyof PostScriptBriefsBriefIdScriptPostErrors];
+
+export type PostScriptBriefsBriefIdScriptPostResponses = {
+    /**
+     * Successful Response
+     */
+    202: WriteScriptResponse;
+};
+
+export type PostScriptBriefsBriefIdScriptPostResponse = PostScriptBriefsBriefIdScriptPostResponses[keyof PostScriptBriefsBriefIdScriptPostResponses];
 
 export type GetOneBriefsBriefIdGetData = {
     body?: never;

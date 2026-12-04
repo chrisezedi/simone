@@ -5,6 +5,7 @@ CHECKs are reviewed by hand in the revision because autogenerate does not detect
 """
 
 from datetime import datetime
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import ENUM, JSONB
@@ -13,6 +14,9 @@ from sqlmodel import Field, SQLModel
 brief_status = ENUM("running", "complete", "insufficient", "error", name="brief_status")
 topic_type = ENUM("evergreen", "current", name="topic_type")
 brief_origin = ENUM("api", "experiment", name="brief_origin")
+script_status = ENUM("writing", "ready", "failed", name="script_status")
+video_status = ENUM("making", "ready", "failed", name="video_status")
+video_step = ENUM("finding_pictures", "voicing", "timing", "rendering", "saving", name="video_step")
 
 
 def _timestamp() -> sa.Column[datetime]:
@@ -165,3 +169,136 @@ class SourcePageRow(SQLModel, table=True):
     url: str = Field(sa_type=sa.Text)
     text: str = Field(sa_type=sa.Text)
     saved_at: datetime = Field(sa_column=_timestamp())
+
+
+class ScriptRow(SQLModel, table=True):
+    """The script written for one board brief (ADR 0033): a job with its own status, so a
+    restart that cuts it off marks the script failed and never touches the brief."""
+
+    __tablename__ = "scripts"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(status = 'ready') = (script IS NOT NULL) "
+            "AND (status = 'ready') = (storyboard_markdown IS NOT NULL)",
+            name="ck_scripts_script_iff_ready",
+        ),
+        sa.CheckConstraint(
+            "(status = 'failed') = (failure_reason IS NOT NULL)",
+            name="ck_scripts_reason_iff_failed",
+        ),
+        sa.CheckConstraint(
+            "(status <> 'writing') = (finished_at IS NOT NULL)",
+            name="ck_scripts_finished_iff_not_writing",
+        ),
+        sa.CheckConstraint(
+            "status <> 'ready' OR (prompt_version IS NOT NULL AND model IS NOT NULL)",
+            name="ck_scripts_ready_has_prompt_and_model",
+        ),
+        sa.UniqueConstraint("brief_id", name="uq_scripts_brief_id"),  # one script per brief
+    )
+
+    id: int | None = Field(
+        default=None,
+        sa_column=sa.Column(sa.BigInteger, sa.Identity(always=True), primary_key=True),
+    )
+    brief_id: str = Field(
+        sa_column=sa.Column(sa.Text, sa.ForeignKey("briefs.id", ondelete="CASCADE"), nullable=False)
+    )
+    status: str = Field(sa_column=sa.Column(script_status, nullable=False))
+    # The ScriptForm as JSON, and the STORYBOARD.md text written from it; both set iff ready.
+    script: dict[str, object] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True))
+    )
+    storyboard_markdown: str | None = Field(default=None, sa_type=sa.Text)
+    prompt_name: str = Field(sa_type=sa.Text)  # "scriptwriter/write_script"
+    prompt_version: int | None = None  # set once the job has fetched the prompt
+    model: str | None = Field(default=None, sa_type=sa.Text)  # set when the job starts writing
+    failure_reason: str | None = Field(default=None, sa_type=sa.Text)  # plain words; iff failed
+    cost_usd: Decimal | None = Field(default=None, sa_column=sa.Column(sa.Numeric))
+    duration_seconds: float | None = Field(default=None, sa_column=sa.Column(sa.Float))
+    langfuse_trace_id: str | None = Field(default=None, sa_type=sa.Text)
+    started_at: datetime = Field(sa_column=_timestamp())
+    finished_at: datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime(timezone=True))
+    )  # set iff the script is no longer writing
+    created_at: datetime = Field(sa_column=_timestamp())
+    updated_at: datetime = Field(sa_column=_timestamp())
+
+
+class VideoRow(SQLModel, table=True):
+    """The video made from one board brief's script (ADRs 0034-0038): a job with its own status
+    and step. Only one video may be ``making`` at a time (``ux_videos_one_making``)."""
+
+    __tablename__ = "videos"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(status = 'making') = (current_step IS NOT NULL)",
+            name="ck_videos_step_iff_making",
+        ),
+        sa.CheckConstraint(
+            "(status = 'failed') = (failed_step IS NOT NULL) "
+            "AND (status = 'failed') = (failure_reason IS NOT NULL)",
+            name="ck_videos_failed_fields_iff_failed",
+        ),
+        sa.CheckConstraint(
+            "(status = 'ready') = (folder_path IS NOT NULL) "
+            "AND (status = 'ready') = (video_path IS NOT NULL) "
+            "AND (status = 'ready') = (credits IS NOT NULL)",
+            name="ck_videos_outputs_iff_ready",
+        ),
+        sa.CheckConstraint(
+            "(status <> 'making') = (finished_at IS NOT NULL)",
+            name="ck_videos_finished_iff_not_making",
+        ),
+        sa.UniqueConstraint("brief_id", name="uq_videos_brief_id"),  # one video per brief
+        # At most one row may be making: every making row would index the same constant.
+        sa.Index(
+            "ux_videos_one_making",
+            sa.text("(true)"),
+            unique=True,
+            postgresql_where=sa.text("status = 'making'"),
+        ),
+    )
+
+    id: int | None = Field(
+        default=None,
+        sa_column=sa.Column(sa.BigInteger, sa.Identity(always=True), primary_key=True),
+    )
+    brief_id: str = Field(
+        sa_column=sa.Column(sa.Text, sa.ForeignKey("briefs.id", ondelete="CASCADE"), nullable=False)
+    )
+    script_id: int = Field(
+        sa_column=sa.Column(
+            sa.BigInteger, sa.ForeignKey("scripts.id", ondelete="CASCADE"), nullable=False
+        )
+    )
+    status: str = Field(sa_column=sa.Column(video_status, nullable=False))
+    current_step: str | None = Field(default=None, sa_column=sa.Column(video_step))  # iff making
+    failed_step: str | None = Field(default=None, sa_column=sa.Column(video_step))  # iff failed
+    failure_reason: str | None = Field(default=None, sa_type=sa.Text)  # plain words; iff failed
+    working_dir: str = Field(sa_type=sa.Text)  # the hidden working folder for this brief
+    # The Downloads folder once the Saving step has made it; reused when Saving is retried.
+    saved_folder_path: str | None = Field(default=None, sa_type=sa.Text)
+    folder_path: str | None = Field(default=None, sa_type=sa.Text)  # iff ready
+    video_path: str | None = Field(default=None, sa_type=sa.Text)  # iff ready
+    # One entry per frame (a photo's credit, or the AI model that made the picture); iff ready.
+    credits: list[object] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True))
+    )
+    notes: list[object] | None = Field(  # e.g. "Frame 7: closest photo used, not a perfect fit"
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True))
+    )
+    # [{word, start, end}] from speech-to-text, saved for captions later; NULL until then.
+    word_timings: list[object] | None = Field(
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True))
+    )
+    cost_usd: Decimal | None = Field(default=None, sa_column=sa.Column(sa.Numeric))
+    render_seconds: float | None = Field(default=None, sa_column=sa.Column(sa.Float))
+    file_bytes: int | None = Field(default=None, sa_column=sa.Column(sa.BigInteger))
+    langfuse_trace_id: str | None = Field(default=None, sa_type=sa.Text)
+    started_at: datetime = Field(sa_column=_timestamp())
+    finished_at: datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime(timezone=True))
+    )  # set iff the video is no longer making
+    created_at: datetime = Field(sa_column=_timestamp())
+    updated_at: datetime = Field(sa_column=_timestamp())

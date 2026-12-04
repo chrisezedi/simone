@@ -15,8 +15,20 @@ from simone.pipeline.gate import NOT_ENOUGH
 from simone.pipeline.run import GATE_ERROR
 from simone.pipeline.steps import TOTAL_STEPS, step_for_key
 
-CardColumn = Literal["researching", "brief_ready"]
-CardState = Literal["running", "failed_checks", "couldnt_finish", "ready"]
+CardColumn = Literal["researching", "brief_ready", "script_ready"]
+CardState = Literal[
+    "running",
+    "failed_checks",
+    "couldnt_finish",
+    "ready",  # a passed brief with no script yet
+    "writing_script",
+    "script_failed",
+    "script_ready",
+]
+# The states of a card whose brief passed: the brief stays readable in all of them.
+PASSED_BRIEF_STATES: frozenset[CardState] = frozenset(
+    {"ready", "writing_script", "script_failed", "script_ready"}
+)
 
 NOT_ENOUGH_SOURCES = "Not enough usable sources found"
 NOT_ENOUGH_FACTS = "Not enough facts found"
@@ -51,11 +63,30 @@ def card_state(summary: BriefSummary) -> CardState:
     if summary.status == "running":
         return "running"
     if summary.status == "complete":
-        return "ready" if summary.passed else "failed_checks"
+        return _passed_brief_state(summary) if summary.passed else "failed_checks"
     if summary.status == "insufficient":
         # Judged: the judges removed too many facts. Not judged: not enough material found.
         return "failed_checks" if summary.judged_with is not None else "couldnt_finish"
     return "couldnt_finish"  # error, even when judged: a judge outage is not a failed check
+
+
+def _passed_brief_state(summary: BriefSummary) -> CardState:
+    """A passed brief's card follows its script (ADR 0033)."""
+    if summary.script_status == "writing":
+        return "writing_script"
+    if summary.script_status == "failed":
+        return "script_failed"
+    if summary.script_status == "ready":
+        return "script_ready"
+    return "ready"
+
+
+def _column(state: CardState) -> CardColumn:
+    if state == "script_ready":
+        return "script_ready"
+    if state in PASSED_BRIEF_STATES:
+        return "brief_ready"
+    return "researching"
 
 
 def card_reason(error_detail: str | None) -> str:
@@ -80,8 +111,10 @@ def card_reason(error_detail: str | None) -> str:
 
 
 def _reason(summary: BriefSummary, state: CardState) -> str | None:
-    if state in ("running", "ready"):
+    if state in ("running", "ready", "writing_script", "script_ready"):
         return None
+    if state == "script_failed":
+        return summary.script_failure_reason or WENT_WRONG  # already plain words
     if summary.status == "complete" and summary.error_detail is None:
         return FAILED_FORMAT  # complete and not passed, with no other reason written
     return card_reason(summary.error_detail)
@@ -97,7 +130,7 @@ def _step(summary: BriefSummary, state: CardState) -> CardStep | None:
 def card_for(summary: BriefSummary) -> CardOut:
     state = card_state(summary)
     return CardOut(
-        column="brief_ready" if state == "ready" else "researching",
+        column=_column(state),
         state=state,
         step=_step(summary, state),
         reason=_reason(summary, state),

@@ -8,8 +8,11 @@ import {
   cardLabel,
   columnFor,
   displayFor,
+  hasPassedBrief,
+  isActiveState,
   isCardColumn,
   isCardState,
+  scriptActionFor,
 } from "./cardDisplay"
 
 describe("isCardState", () => {
@@ -19,6 +22,9 @@ describe("isCardState", () => {
       "failed_checks",
       "couldnt_finish",
       "ready",
+      "writing_script",
+      "script_failed",
+      "script_ready",
     ]) {
       expect(isCardState(state)).toBe(true)
     }
@@ -32,9 +38,11 @@ describe("isCardState", () => {
 })
 
 describe("isCardColumn and columnFor", () => {
-  it("knows both columns", () => {
+  it("knows all three columns", () => {
     expect(isCardColumn("researching")).toBe(true)
     expect(isCardColumn("brief_ready")).toBe(true)
+    expect(isCardColumn("script_ready")).toBe(true)
+    expect(columnFor("script_ready", "script_ready")).toBe("script_ready")
   })
 
   it("puts an unknown column in Researching", () => {
@@ -67,6 +75,24 @@ describe("displayFor", () => {
       tone: "green",
       icon: "check",
       word: "Ready",
+    })
+  })
+
+  it("maps the script states to their colour, icon and words", () => {
+    expect(displayFor("writing_script")).toMatchObject({
+      tone: "orange",
+      icon: "spinner",
+      word: "Writing script…",
+    })
+    expect(displayFor("script_failed")).toMatchObject({
+      tone: "grey",
+      icon: "warning",
+      word: "Couldn't write the script",
+    })
+    expect(displayFor("script_ready")).toMatchObject({
+      tone: "green",
+      icon: "check",
+      word: "Script ready",
     })
   })
 
@@ -108,9 +134,65 @@ describe("cardLabel", () => {
 
 describe("boardSummary", () => {
   it("says what's on the board in plain words, plural only when needed", () => {
-    expect(boardSummary(2, 1)).toBe("2 researching, 1 brief ready")
-    expect(boardSummary(1, 3)).toBe("1 researching, 3 briefs ready")
-    expect(boardSummary(4, 0)).toBe("4 researching, 0 briefs ready")
-    expect(boardSummary(0, 0)).toBe("Nothing on the board yet")
+    expect(boardSummary(2, 1, 1)).toBe(
+      "2 researching, 1 brief ready, 1 script ready"
+    )
+    expect(boardSummary(1, 3, 2)).toBe(
+      "1 researching, 3 briefs ready, 2 scripts ready"
+    )
+    expect(boardSummary(4, 0, 0)).toBe(
+      "4 researching, 0 briefs ready, 0 scripts ready"
+    )
+    expect(boardSummary(0, 0, 0)).toBe("Nothing on the board yet")
+  })
+})
+
+describe("hasPassedBrief", () => {
+  it("is true for a ready brief and every state after it", () => {
+    for (const state of [
+      "ready",
+      "writing_script",
+      "script_failed",
+      "script_ready",
+    ]) {
+      expect(hasPassedBrief(state)).toBe(true)
+    }
+  })
+
+  it("is false for research states and unknown ones", () => {
+    for (const state of [
+      "running",
+      "failed_checks",
+      "couldnt_finish",
+      "scripting",
+    ]) {
+      expect(hasPassedBrief(state)).toBe(false)
+    }
+  })
+})
+
+describe("isActiveState", () => {
+  it("is true while research runs or a script is being written", () => {
+    expect(isActiveState("running")).toBe(true)
+    expect(isActiveState("writing_script")).toBe(true)
+  })
+
+  it("is false once nothing is in progress", () => {
+    for (const state of ["ready", "script_ready", "script_failed", "x"]) {
+      expect(isActiveState(state)).toBe(false)
+    }
+  })
+})
+
+describe("scriptActionFor", () => {
+  it("offers Write script on a ready brief and Retry on a failed script", () => {
+    expect(scriptActionFor("ready")).toBe("Write script")
+    expect(scriptActionFor("script_failed")).toBe("Retry")
+  })
+
+  it("offers nothing in any other state", () => {
+    for (const state of ["running", "writing_script", "script_ready", "x"]) {
+      expect(scriptActionFor(state)).toBeNull()
+    }
   })
 })

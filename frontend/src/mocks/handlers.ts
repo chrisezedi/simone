@@ -4,17 +4,28 @@ import type { BriefListOut, BriefOut } from "@/api/generated"
 
 // Handlers match `*/briefs`, so they answer whatever API address the client is pointed at.
 
-/** The list as the API would answer it: only the items in `?status=…` when that is asked for. */
+/**
+ * The list as the API would answer it: only the items in `?status=…`, and with `?active=true`
+ * only those with research running or a script being written.
+ */
 export function filterByStatus(list: BriefListOut, url: string): BriefListOut {
-  const status = new URL(url).searchParams.get("status")
-  if (status === null) return list
+  const params = new URL(url).searchParams
+  const status = params.get("status")
+  const activeOnly = params.get("active") === "true"
+  if (status === null && !activeOnly) return list
   return {
-    items: list.items.filter((item) => item.status === status),
+    items: list.items.filter(
+      (item) =>
+        (status === null || item.status === status) &&
+        (!activeOnly ||
+          item.status === "running" ||
+          item.card.state === "writing_script")
+    ),
     next_cursor: null,
   }
 }
 
-/** `GET /briefs` answering with a list typed by the generated types (honouring `?status=`). */
+/** `GET /briefs` answering with a list typed by the generated types (honouring its filters). */
 export function listHandler(list: BriefListOut | (() => BriefListOut)) {
   return http.get("*/briefs", ({ request }) =>
     HttpResponse.json(

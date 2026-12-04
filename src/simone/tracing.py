@@ -409,3 +409,131 @@ class LangfuseTracer:
                 metadata=dict(score.metadata),
                 score_id=score.score_id,
             )
+
+
+# --- board scripts ----------------------------------------------------------------------------
+
+SCRIPT_TRACE_NAME = "simone-write-script"
+
+
+class ScriptTrace(Protocol):
+    """The trace of one board script (a ``RunSpan`` satisfies it)."""
+
+    @property
+    def trace_id(self) -> str | None: ...
+    def set_output(self, output: JsonValue) -> None: ...
+    def mark_error(self, message: str) -> None: ...
+
+
+class ScriptTracer(Protocol):
+    def trace_script(
+        self, *, brief_id: str, topic: str, prompt_version: int, model: str
+    ) -> AbstractContextManager[ScriptTrace]: ...
+
+
+class NoopScriptTracer:
+    """Records nothing (tests)."""
+
+    def trace_script(
+        self, *, brief_id: str, topic: str, prompt_version: int, model: str
+    ) -> AbstractContextManager[ScriptTrace]:
+        return nullcontext(NoopRunSpan())
+
+
+class LangfuseScriptTracer:
+    """One Langfuse trace per board script (ADR 0039): named ``simone-write-script``, tagged
+    ``origin:api``, with the brief id, prompt version and model as metadata. It is never part of
+    an experiment run, so the review page, the judges and the answer key never see it.
+
+    Give it the scriptwriter ``LLMClient``'s own Langfuse client, so the model call nests under
+    the trace. A tracing failure is logged and never stops the script.
+    """
+
+    def __init__(self, langfuse: Langfuse) -> None:
+        self._langfuse = langfuse
+
+    def trace_script(
+        self, *, brief_id: str, topic: str, prompt_version: int, model: str
+    ) -> AbstractContextManager[ScriptTrace]:
+        return _guarded(
+            lambda: self._open(brief_id, topic, prompt_version, model),
+            _GuardedRun,
+            _GuardedRun(NoopRunSpan()),
+            "script trace",
+        )
+
+    @contextmanager
+    def _open(
+        self, brief_id: str, topic: str, prompt_version: int, model: str
+    ) -> Iterator[RunSpan]:
+        metadata = {"brief_id": brief_id, "prompt_version": str(prompt_version), "model": model}
+        with ExitStack() as stack:
+            stack.enter_context(
+                propagate_attributes(
+                    trace_name=SCRIPT_TRACE_NAME, tags=["origin:api"], metadata=metadata
+                )
+            )
+            root = stack.enter_context(
+                self._langfuse.start_as_current_observation(
+                    name=SCRIPT_TRACE_NAME,
+                    as_type="chain",
+                    input={"brief_id": brief_id, "topic": topic},
+                )
+            )
+            yield _LangfuseRun(self._langfuse, root, stack)
+
+
+# --- board videos -----------------------------------------------------------------------------
+
+VIDEO_TRACE_NAME = "simone-make-video"
+
+
+class VideoTracer(Protocol):
+    """Opens one trace per video. Its steps, and the voice and AI-picture calls, are stages
+    inside it (``RunSpan.stage``); the picking calls nest under them through the wrapper."""
+
+    def trace_video(self, *, brief_id: str, topic: str) -> AbstractContextManager[RunSpan]: ...
+
+
+class NoopVideoTracer:
+    """Records nothing (tests)."""
+
+    def trace_video(self, *, brief_id: str, topic: str) -> AbstractContextManager[RunSpan]:
+        return nullcontext(NoopRunSpan())
+
+
+class LangfuseVideoTracer:
+    """One Langfuse trace per video: named ``simone-make-video``, tagged ``origin:api``, with the
+    brief id as metadata. Give it the picking ``LLMClient``'s own Langfuse client, so the
+    picking calls nest under the trace. A tracing failure is logged and never stops the video.
+    """
+
+    def __init__(self, langfuse: Langfuse) -> None:
+        self._langfuse = langfuse
+
+    def trace_video(self, *, brief_id: str, topic: str) -> AbstractContextManager[RunSpan]:
+        return _guarded(
+            lambda: self._open(brief_id, topic),
+            _GuardedRun,
+            _GuardedRun(NoopRunSpan()),
+            "video trace",
+        )
+
+    @contextmanager
+    def _open(self, brief_id: str, topic: str) -> Iterator[RunSpan]:
+        with ExitStack() as stack:
+            stack.enter_context(
+                propagate_attributes(
+                    trace_name=VIDEO_TRACE_NAME,
+                    tags=["origin:api"],
+                    metadata={"brief_id": brief_id},
+                )
+            )
+            root = stack.enter_context(
+                self._langfuse.start_as_current_observation(
+                    name=VIDEO_TRACE_NAME,
+                    as_type="chain",
+                    input={"brief_id": brief_id, "topic": topic},
+                )
+            )
+            yield _LangfuseRun(self._langfuse, root, stack)

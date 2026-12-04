@@ -66,13 +66,13 @@ describe("the connection-lost bar", { timeout: 30_000 }, () => {
     await advance(BOARD_POLL_MS - 1)
     expect(screen.queryByText(BAR)).toBeNull()
 
-    // That poll and its immediate retry both fail at once (within a few ms). They are the running
+    // That poll and its immediate retry both fail at once (within a few ms). They are the active
     // poll's: the full list is only asked for on open, focus and Add topic.
     const before = api.urls.length
     await advance(SLACK_MS)
     expect(
-      api.urls.slice(before).map((url) => url.searchParams.get("status"))
-    ).toEqual(["running", "running"])
+      api.urls.slice(before).map((url) => url.searchParams.get("active"))
+    ).toEqual(["true", "true"])
     const bar = screen.getByRole("status")
     expect(bar.textContent).toMatch(
       "Connection lost, showing results from 14:32. Retrying…"

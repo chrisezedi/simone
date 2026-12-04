@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from simone.config import PINS, SCRIPTWRITER_PINS, Settings
 from simone.costs import metered
-from simone.llm.client import LLMClient, StepName
+from simone.llm.client import CallFailure, LLMClient, StepName, call_with_retry_rules
 from simone.llm.errors import LLMCallError
 
 API_KEY = "sk-or-test-SECRET-123"
@@ -462,3 +462,69 @@ def test_every_step_has_an_output_token_limit() -> None:
     from simone.llm.client import MAX_TOKENS
 
     assert set(get_args(StepName)) == set(MAX_TOKENS)
+
+
+# --- pictures in the user turn, and the shared retry rules ---------------------------------
+
+
+def test_images_follow_the_user_text_as_image_parts() -> None:
+    client, harness = build(ok(completion()))
+    client.structured(
+        "plan", system="sys", user="usr", schema=Probe, images=["data:image/jpeg;base64,AAA"]
+    )
+    assert harness.body()["messages"] == [
+        {"role": "system", "content": "sys"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "usr"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAA"}},
+            ],
+        },
+    ]
+
+
+def test_call_with_retry_rules_retries_transient_failures_with_backoff() -> None:
+    outcomes: list[str | CallFailure] = [
+        CallFailure("http", "boom", 503, "transient"),
+        CallFailure("timeout", "slow", None, "transient"),
+        "done",
+    ]
+    sleeps: list[float] = []
+    assert call_with_retry_rules(lambda: outcomes.pop(0), sleep=sleeps.append) == "done"
+    assert sleeps == [1.0, 4.0]
+
+
+def test_call_with_retry_rules_gives_up_after_three_attempts() -> None:
+    attempts: list[int] = []
+
+    def always_busy() -> str | CallFailure:
+        attempts.append(1)
+        return CallFailure("http", "busy", 503, "transient")
+
+    outcome = call_with_retry_rules(always_busy, sleep=lambda _: None)
+    assert isinstance(outcome, CallFailure)
+    assert len(attempts) == 3
+
+
+def test_call_with_retry_rules_never_retries_a_refusal() -> None:
+    attempts: list[int] = []
+
+    def refused() -> str | CallFailure:
+        attempts.append(1)
+        return CallFailure("bad_request", "no", 400, "never")
+
+    outcome = call_with_retry_rules(refused, sleep=lambda _: None)
+    assert isinstance(outcome, CallFailure)
+    assert outcome.kind == "bad_request"
+    assert len(attempts) == 1
+
+
+def test_call_with_retry_rules_honours_retry_after() -> None:
+    outcomes: list[str | CallFailure] = [
+        CallFailure("http", "slow down", 429, "transient", 7.0),
+        "ok",
+    ]
+    sleeps: list[float] = []
+    call_with_retry_rules(lambda: outcomes.pop(0), sleep=sleeps.append)
+    assert sleeps == [7.0]

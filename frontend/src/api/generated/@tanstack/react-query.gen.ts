@@ -3,8 +3,8 @@
 import { type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { getOneBriefsBriefIdGet, listAllBriefsGet, type Options, postBriefBriefsPost } from '../sdk.gen';
-import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse } from '../types.gen';
+import { getOneBriefsBriefIdGet, listAllBriefsGet, type Options, postBriefBriefsPost, postScriptBriefsBriefIdScriptPost } from '../sdk.gen';
+import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -123,6 +123,26 @@ export const postBriefBriefsPostMutation = (options?: Partial<Options<PostBriefB
     const mutationOptions: UseMutationOptions<PostBriefBriefsPostResponse, PostBriefBriefsPostError, Options<PostBriefBriefsPostData>> = {
         mutationFn: async (fnOptions) => {
             const { data } = await postBriefBriefsPost({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+/**
+ * Post Script
+ *
+ * Write the script of a passed board brief that has none, or whose script failed (the
+ * board's "Write script" and Retry buttons).
+ */
+export const postScriptBriefsBriefIdScriptPostMutation = (options?: Partial<Options<PostScriptBriefsBriefIdScriptPostData>>): UseMutationOptions<PostScriptBriefsBriefIdScriptPostResponse, PostScriptBriefsBriefIdScriptPostError, Options<PostScriptBriefsBriefIdScriptPostData>> => {
+    const mutationOptions: UseMutationOptions<PostScriptBriefsBriefIdScriptPostResponse, PostScriptBriefsBriefIdScriptPostError, Options<PostScriptBriefsBriefIdScriptPostData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await postScriptBriefsBriefIdScriptPost({
                 ...options,
                 ...fnOptions,
                 throwOnError: true

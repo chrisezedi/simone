@@ -28,13 +28,20 @@ type BoardProps = {
   onOpenCard?: (id: string) => void
 }
 
-type Columns = { researching: BriefSummaryOut[]; briefReady: BriefSummaryOut[] }
+type Columns = {
+  researching: BriefSummaryOut[]
+  briefReady: BriefSummaryOut[]
+  scriptReady: BriefSummaryOut[]
+}
 
 /** Splits the list by `card.column` (checked at run time), keeping the API's newest-first order. */
 function splitColumns(items: BriefSummaryOut[]): Columns {
-  const columns: Columns = { researching: [], briefReady: [] }
+  const columns: Columns = { researching: [], briefReady: [], scriptReady: [] }
   for (const item of items) {
-    if (columnFor(item.card.column, item.card.state) === "brief_ready") {
+    const column = columnFor(item.card.column, item.card.state)
+    if (column === "script_ready") {
+      columns.scriptReady.push(item)
+    } else if (column === "brief_ready") {
       columns.briefReady.push(item)
     } else {
       columns.researching.push(item)
@@ -68,7 +75,7 @@ export function Board({
   )
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-8 sm:py-8">
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-8 sm:py-8">
       <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 border-b border-hairline pb-5">
         <div className="flex flex-col gap-1">
           <h1 className="font-serif text-[1.75rem] leading-none font-medium tracking-[-0.015em] text-ink">
@@ -79,7 +86,8 @@ export function Board({
             <p className="text-sm text-ink-soft">
               {boardSummary(
                 columns.researching.length,
-                columns.briefReady.length
+                columns.briefReady.length,
+                columns.scriptReady.length
               )}
             </p>
           )}
@@ -137,6 +145,22 @@ export function Board({
               empty={<p>Briefs that pass their checks appear here</p>}
             >
               {columns.briefReady.map((item) => (
+                <BoardCard
+                  key={item.id}
+                  item={item}
+                  now={now}
+                  onOpen={onOpenCard}
+                />
+              ))}
+            </BoardColumn>
+            <BoardColumn
+              id="script-ready"
+              title="Script ready"
+              count={columns.scriptReady.length}
+              isEmpty={columns.scriptReady.length === 0}
+              empty={<p>Briefs whose script is written appear here</p>}
+            >
+              {columns.scriptReady.map((item) => (
                 <BoardCard
                   key={item.id}
                   item={item}
@@ -214,7 +238,7 @@ function BoardSkeleton() {
       aria-label="Loading the board"
       className="flex flex-col gap-4 md:flex-row md:gap-5"
     >
-      {[0, 1].map((column) => (
+      {[0, 1, 2].map((column) => (
         <div
           key={column}
           className="flex flex-1 flex-col gap-3 rounded-2xl border border-hairline p-4"

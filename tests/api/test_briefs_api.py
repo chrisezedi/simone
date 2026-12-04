@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue
 from sqlmodel import Session
 
-from simone.api.app import create_app
+from simone.api.app import BoardScriptWriter, create_app
 from simone.config import Settings, load_settings
 from simone.db.briefs_repo import (
     Judged,
@@ -55,8 +55,9 @@ DETAIL_FIELDS = {
     "brief",
     "verdicts",
     "removed_facts",
+    "script",
 }
-SUMMARY_FIELDS = DETAIL_FIELDS - {"brief", "verdicts", "removed_facts"}
+SUMMARY_FIELDS = DETAIL_FIELDS - {"brief", "verdicts", "removed_facts", "script"}
 PINS = Pins(steps={}, embedding_model=None)
 
 
@@ -87,12 +88,24 @@ def noop_runner(brief_id: str, topic: str) -> None:
     del brief_id, topic
 
 
+def noop_script_writer(brief_id: str) -> None:
+    del brief_id
+
+
 @contextmanager
 def client_for(
-    engine: sa.Engine, runner: PipelineRunner = noop_runner, max_runs: int = 2
+    engine: sa.Engine,
+    runner: PipelineRunner = noop_runner,
+    max_runs: int = 2,
+    script_writer: BoardScriptWriter = noop_script_writer,
+    on_startup: Callable[[], None] | None = None,
 ) -> Iterator[TestClient]:
     app = create_app(
-        settings=make_settings(max_runs), session_factory=session_factory(engine), runner=runner
+        settings=make_settings(max_runs),
+        session_factory=session_factory(engine),
+        runner=runner,
+        script_writer=script_writer,
+        on_startup=on_startup,
     )
     with TestClient(app) as client:
         yield client
@@ -301,6 +314,7 @@ class TestBackgroundRun:
             settings=make_settings(),
             session_factory=session_factory(migrated_engine),
             runner=noop_runner,
+            script_writer=noop_script_writer,
         )
         with TestClient(app):
             pass
@@ -369,7 +383,10 @@ class TestStartupCleanup:
             raise RuntimeError("down")
 
         app = create_app(
-            settings=make_settings(), session_factory=broken_factory, runner=noop_runner
+            settings=make_settings(),
+            session_factory=broken_factory,
+            runner=noop_runner,
+            script_writer=noop_script_writer,
         )
         with TestClient(app, raise_server_exceptions=False):
             pass
@@ -380,7 +397,12 @@ def test_unexpected_exception_is_a_generic_500_json(migrated_engine: sa.Engine) 
     def broken_factory() -> Session:
         raise RuntimeError("secret connection string")
 
-    app = create_app(settings=make_settings(), session_factory=broken_factory, runner=noop_runner)
+    app = create_app(
+        settings=make_settings(),
+        session_factory=broken_factory,
+        runner=noop_runner,
+        script_writer=noop_script_writer,
+    )
     with TestClient(app, raise_server_exceptions=False) as client:
         response = client.get("/briefs")
     assert response.status_code == 500
@@ -850,9 +872,9 @@ class TestCards:
     def test_a_ready_brief_counts_its_facts_the_same_in_list_and_detail(
         self, client: TestClient, migrated_engine: sa.Engine
     ) -> None:
-        brief_id = seed_gated(migrated_engine)
+        brief_id = seed_gated(migrated_engine)  # saved passed, so its script is being written
         expected = {
-            "column": "brief_ready", "state": "ready", "step": None, "reason": None,
+            "column": "brief_ready", "state": "writing_script", "step": None, "reason": None,
             "fact_count": 8,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
@@ -955,7 +977,10 @@ class TestCors:
     ) -> None:
         settings = replace(make_settings(), cors_origins=("https://board.example.com",))
         app = create_app(
-            settings=settings, session_factory=session_factory(migrated_engine), runner=noop_runner
+            settings=settings,
+            session_factory=session_factory(migrated_engine),
+            runner=noop_runner,
+            script_writer=noop_script_writer,
         )
         with TestClient(app) as client:
             allowed = client.get("/briefs", headers={"Origin": "https://board.example.com"})

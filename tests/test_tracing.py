@@ -18,8 +18,12 @@ from simone.tracing import (
     EXCERPT_CHARS,
     GuardedTracer,
     JsonValue,
+    LangfuseScriptTracer,
     LangfuseTracer,
+    LangfuseVideoTracer,
+    NoopScriptTracer,
     NoopTracer,
+    NoopVideoTracer,
     RunSpan,
     Score,
     Span,
@@ -323,3 +327,109 @@ class TestLangfuseTracer:
         with LangfuseTracer(langfuse).run(topic="t", origin="api", brief_id="b") as run:
             assert run.trace_id is None
         langfuse.shutdown()
+
+
+ScriptSpanFixture = tuple[InMemorySpanExporter, Langfuse]
+
+
+@pytest.fixture
+def script_spans() -> Iterator[ScriptSpanFixture]:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    langfuse = Langfuse(
+        public_key=f"pk-lf-unit-{uuid.uuid4().hex}",
+        secret_key="sk-lf-unit-test",
+        base_url="http://127.0.0.1:9",
+        tracer_provider=provider,
+        should_export_span=lambda span: False,
+    )
+    yield exporter, langfuse
+    langfuse.shutdown()
+
+
+class TestScriptTracer:
+    """One trace per board script, named ``simone-write-script`` and tagged ``origin:api``."""
+
+    def test_noop_records_nothing(self) -> None:
+        with NoopScriptTracer().trace_script(
+            brief_id="b_1", topic="t", prompt_version=3, model="m"
+        ) as trace:
+            assert trace.trace_id is None
+            trace.set_output({"status": "ready"})
+            trace.mark_error("x")
+
+    def test_langfuse_trace_has_its_name_tag_and_metadata(
+        self, script_spans: ScriptSpanFixture
+    ) -> None:
+        exporter, langfuse = script_spans
+        with LangfuseScriptTracer(langfuse).trace_script(
+            brief_id="b_1", topic="why cats", prompt_version=7, model="openai/gpt"
+        ) as trace:
+            assert trace.trace_id is not None
+            trace.set_output({"status": "ready"})
+        a = attrs(by_name(exporter)["simone-write-script"])
+        assert a["langfuse.trace.name"] == "simone-write-script"
+        assert json.loads(str(a["langfuse.observation.input"])) == {
+            "brief_id": "b_1",
+            "topic": "why cats",
+        }
+        assert json.loads(str(a["langfuse.observation.output"])) == {"status": "ready"}
+        tags = a["langfuse.trace.tags"]
+        assert isinstance(tags, tuple)
+        assert set(tags) == {"origin:api"}
+        assert json.loads(str(a["langfuse.trace.metadata.brief_id"])) == "b_1"
+        assert json.loads(str(a["langfuse.trace.metadata.prompt_version"])) == "7"
+        assert json.loads(str(a["langfuse.trace.metadata.model"])) == "openai/gpt"
+
+    def test_a_trace_that_cannot_open_still_runs_the_script(
+        self, script_spans: ScriptSpanFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, langfuse = script_spans
+
+        def broken(**kwargs: object) -> None:
+            raise RuntimeError("tracing down")
+
+        monkeypatch.setattr(langfuse, "start_as_current_observation", broken)
+        ran = False
+        with LangfuseScriptTracer(langfuse).trace_script(
+            brief_id="b", topic="t", prompt_version=1, model="m"
+        ) as trace:
+            ran = True
+            assert trace.trace_id is None
+        assert ran
+
+
+class TestVideoTracer:
+    """One trace per video, named ``simone-make-video`` and tagged ``origin:api``; the steps and
+    the hand-written call spans nest inside it."""
+
+    def test_noop_records_nothing(self) -> None:
+        with NoopVideoTracer().trace_video(brief_id="b_1", topic="t") as trace:
+            assert trace.trace_id is None
+            with trace.stage("voicing", "chain", input={}):
+                pass
+
+    def test_langfuse_trace_has_its_name_tag_brief_and_nested_spans(
+        self, script_spans: ScriptSpanFixture
+    ) -> None:
+        exporter, langfuse = script_spans
+        with LangfuseVideoTracer(langfuse).trace_video(brief_id="b_1", topic="why cats") as trace:
+            assert trace.trace_id is not None
+            with (
+                trace.stage("voicing", "chain", input={"brief_id": "b_1"}),
+                trace.stage("voice", "span", input={"characters": 10}) as call,
+            ):
+                call.set_output({"cost_usd": 0.0003})
+            trace.set_output({"status": "ready"})
+        spans = by_name(exporter)
+        root = attrs(spans["simone-make-video"])
+        assert root["langfuse.trace.name"] == "simone-make-video"
+        tags = root["langfuse.trace.tags"]
+        assert isinstance(tags, tuple)
+        assert set(tags) == {"origin:api"}
+        assert json.loads(str(root["langfuse.trace.metadata.brief_id"])) == "b_1"
+        step, voice = spans["voicing"], spans["voice"]
+        assert voice.parent is not None and step.parent is not None
+        assert voice.parent.span_id == step.context.span_id
+        assert step.parent.span_id == spans["simone-make-video"].context.span_id

@@ -15,6 +15,10 @@ StepName = Literal[
     "judge_hook_grabs_attention",
     "judge_ending_pays_off_hook",
     "judge_script_grounding",
+    # The video agent's picking model, pinned by VIDEO_PICKING_PINS (not PINS): a photo search
+    # for each frame, then which photo best shows it.
+    "write_photo_search",
+    "pick_video_picture",
 ]
 
 ErrorKind = Literal[

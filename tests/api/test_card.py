@@ -7,6 +7,7 @@ from pydantic import JsonValue
 
 from simone.api.card import CardOut, CardStep, card_for, card_reason
 from simone.db.briefs_repo import INTERRUPTED, BriefSummary, Status
+from simone.db.scripts_repo import ScriptStatus
 from simone.pipeline.gate import INVALID_BRIEF, NOT_ENOUGH
 from simone.pipeline.run import GATE_ERROR, ORIGIN_UNREADABLE
 from simone.pipeline.steps import BOARD_STEPS, BoardStep
@@ -24,6 +25,8 @@ def summary(
     judged: bool = False,
     current_step: str | None = None,
     fact_count: int | None = None,
+    script_status: ScriptStatus | None = None,
+    script_failure_reason: str | None = None,
 ) -> BriefSummary:
     return BriefSummary(
         id="b_1",
@@ -40,6 +43,8 @@ def summary(
         judged_with=JUDGED if judged else None,
         current_step=current_step,
         fact_count=fact_count,
+        script_status=script_status,
+        script_failure_reason=script_failure_reason,
     )
 
 
@@ -161,3 +166,47 @@ def test_a_finished_card_never_shows_a_step() -> None:
 def test_fact_count_is_passed_through() -> None:
     assert card_for(summary("complete", passed=True, fact_count=9)).fact_count == 9
     assert card_for(summary("running")).fact_count is None
+
+
+@pytest.mark.parametrize(
+    ("script_status", "state", "column"),
+    [
+        (None, "ready", "brief_ready"),
+        ("writing", "writing_script", "brief_ready"),
+        ("failed", "script_failed", "brief_ready"),
+        ("ready", "script_ready", "script_ready"),
+    ],
+)
+def test_a_passed_brief_card_follows_its_script(
+    script_status: ScriptStatus | None, state: str, column: str
+) -> None:
+    card = card_for(summary("complete", passed=True, script_status=script_status))
+    assert (card.state, card.column) == (state, column)
+
+
+def test_a_failed_script_shows_its_plain_reason() -> None:
+    card = card_for(
+        summary(
+            "complete",
+            passed=True,
+            script_status="failed",
+            script_failure_reason="The model service didn't answer",
+        )
+    )
+    assert card.reason == "The model service didn't answer"
+
+
+def test_a_failed_script_with_no_reason_says_something_went_wrong() -> None:
+    card = card_for(summary("complete", passed=True, script_status="failed"))
+    assert card.reason == "Something went wrong"
+
+
+def test_writing_and_ready_scripts_have_no_reason() -> None:
+    for script_status in ("writing", "ready"):
+        card = card_for(summary("complete", passed=True, script_status=script_status))
+        assert card.reason is None
+
+
+def test_a_script_never_changes_a_card_whose_brief_did_not_pass() -> None:
+    card = card_for(summary("complete", passed=False, script_status="ready"))
+    assert (card.state, card.column) == ("failed_checks", "researching")

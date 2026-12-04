@@ -1,16 +1,18 @@
-import { useQuery } from "@tanstack/react-query"
-import { useId, type ReactNode } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useId, type ReactNode } from "react"
 
 import type {
   BriefDocOut,
   ClaimOut,
   RemovedFactOut,
+  ScriptOut,
   Source,
 } from "@/api/generated"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 
-import { briefQueryOptions } from "./briefQuery"
+import { briefQueryKey, briefQueryOptions } from "./briefQuery"
+import { isActiveState } from "./cardDisplay"
 
 /**
  * Whether a URL from the API may become a link: only http(s). Anything else (`javascript:`,
@@ -26,22 +28,57 @@ export function isWebUrl(url: string): boolean {
 }
 
 /**
- * A ready brief, read from `GET /briefs/{id}` once. Every string from the API is rendered as
- * text by React; none of it is markup.
+ * Asks for the brief again whenever the brief on hand was read when its card was in another
+ * state: the card changed while the panel was open (e.g. "Writing script…" → "Script ready"),
+ * or the panel was closed and is reopened after it changed. So the panel never shows a script
+ * the card has outgrown.
  */
-export function BriefDetail({ id }: { id: string }) {
-  const brief = useQuery(briefQueryOptions(id))
+function useRefetchWhenCardChanges(
+  id: string,
+  cardState: string,
+  stateWhenBriefWasRead: string | undefined
+) {
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    if (stateWhenBriefWasRead === undefined) return
+    if (stateWhenBriefWasRead === cardState) return
+    void queryClient.invalidateQueries({ queryKey: briefQueryKey(id) })
+  }, [queryClient, id, cardState, stateWhenBriefWasRead])
+}
+
+/**
+ * A passed brief, read from `GET /briefs/{id}`, and its script once there is one. Every string
+ * from the API is rendered as text by React; none of it is markup.
+ */
+export function BriefDetail({
+  id,
+  cardState,
+}: {
+  id: string
+  /** The card's state on the board: the brief is refetched while active and when it changes. */
+  cardState: string
+}) {
+  const brief = useQuery(briefQueryOptions(id, isActiveState(cardState)))
+  useRefetchWhenCardChanges(id, cardState, brief.data?.card.state)
 
   if (brief.data !== undefined) {
-    return brief.data.brief === null ? (
-      <p className="px-4 pb-6 text-sm text-ink-soft">
-        This brief has no content to show
-      </p>
-    ) : (
-      <BriefBody
-        doc={brief.data.brief}
-        removedFacts={brief.data.removed_facts}
-      />
+    const script = brief.data.script
+    return (
+      <>
+        {brief.data.brief === null ? (
+          <p className="px-4 pb-6 text-sm text-ink-soft">
+            This brief has no content to show
+          </p>
+        ) : (
+          <BriefBody
+            doc={brief.data.brief}
+            removedFacts={brief.data.removed_facts}
+          />
+        )}
+        {script !== null && script.frames.length > 0 && (
+          <ScriptFrames script={script} />
+        )}
+      </>
     )
   }
   if (brief.isError && !brief.isFetching) {
@@ -156,6 +193,42 @@ function BriefBody({
           )}
         </Section>
       )}
+    </div>
+  )
+}
+
+/** The written script, frame by frame: what is said, then what is seen. */
+function ScriptFrames({ script }: { script: ScriptOut }) {
+  return (
+    <div className="flex flex-col gap-2.5 border-t border-hairline px-4 pt-5 pb-8">
+      <Section title="Script">
+        {(labelId) => (
+          <>
+            {script.prompt_version !== null && (
+              <p className="text-xs text-ink-soft">
+                Written with prompt v{script.prompt_version}
+              </p>
+            )}
+            <ol aria-labelledby={labelId} className="flex flex-col gap-3">
+              {script.frames.map((frame, index) => (
+                <li
+                  key={index}
+                  className="flex flex-col gap-1.5 rounded-lg border border-hairline bg-surface px-3.5 py-3"
+                >
+                  <span className="text-xs font-medium text-ink-soft">
+                    Frame {index + 1}: {frame.title}
+                  </span>
+                  <p className="text-sm text-ink">{frame.voiceover}</p>
+                  <p className="text-xs text-ink-soft">
+                    <span className="font-medium">Scene: </span>
+                    {frame.scene}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+      </Section>
     </div>
   )
 }

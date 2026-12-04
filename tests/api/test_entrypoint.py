@@ -3,8 +3,13 @@
 import pytest
 from fastapi import FastAPI
 
-from simone.api.app import build_app_from_environ, build_gate_factory, build_pipeline_runner
-from simone.config import JUDGE_PINS, PINS, ConfigError, load_settings
+from simone.api.app import (
+    build_app_from_environ,
+    build_board_script_writer,
+    build_gate_factory,
+    build_pipeline_runner,
+)
+from simone.config import JUDGE_PINS, PINS, SCRIPTWRITER_PINS, ConfigError, load_settings
 from simone.db.connection import make_engine, session_factory
 from simone.llm.client import LLMClient
 from simone.pipeline.prompt_store import FetchedPrompt
@@ -46,3 +51,14 @@ def test_the_gate_judges_share_the_pipeline_llm_and_the_locked_judge_pin() -> No
     assert judges.prompt == prompt
     assert judges.m3_pin == PINS.steps["judge_true"] == JUDGE_PINS.steps["judge_true"]
     assert judges.jev_model == "typesafe/jev-1.14"
+
+
+def test_the_board_script_writer_has_its_own_client_with_the_scriptwriter_pins() -> None:
+    settings = load_settings(REQUIRED)
+    built = build_board_script_writer(
+        settings, session_factory(make_engine(REQUIRED["DATABASE_URL"]))
+    )
+    assert callable(built.write)
+    assert callable(built.flush)
+    assert callable(built.warn_if_prompt_differs)
+    assert built.model == SCRIPTWRITER_PINS.steps["write_script"].model

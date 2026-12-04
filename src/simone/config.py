@@ -23,6 +23,12 @@ REQUIRED_VARIABLES = (
 )
 
 DEFAULT_MAX_CONCURRENT_RUNS = 2
+# The video agent's folders (ADRs 0035, 0038): finished videos go to Downloads for the owner to
+# pick up; each video's working folder sits outside Downloads, one subfolder per brief.
+DEFAULT_VIDEOS_DIR = Path.home() / "Downloads" / "Simone Videos"
+DEFAULT_VIDEO_WORK_DIR = Path.home() / "Library" / "Application Support" / "Simone" / "video-work"
+# How long one HyperFrames render may take before it is stopped.
+DEFAULT_RENDER_TIME_LIMIT_SECONDS = 15 * 60
 DEFAULT_PORT = 8000
 # The board at Vite's default dev address, by name or by IP (CORS matches origins exactly).
 # Hosting it elsewhere is a settings change.
@@ -96,6 +102,41 @@ SCRIPT_JUDGE_PINS = Pins(
         "judge_ending_pays_off_hook": JUDGE_TRUE_PIN,
         "judge_script_grounding": JUDGE_TRUE_PIN,
     },
+)
+
+# The video agent (ADR 0036): one cheap image-reading model writes each frame's photo search and
+# picks the photo that best shows the action, with structured answers (``require_parameters``
+# is always sent by LLMClient).
+VIDEO_PICKING_PIN = StepPin(model="google/gemini-2.5-flash-lite", provider="google-ai-studio")
+VIDEO_PICKING_PINS = Pins(
+    steps={"write_photo_search": VIDEO_PICKING_PIN, "pick_video_picture": VIDEO_PICKING_PIN},
+)
+# The AI picture made when no real photo fits a frame, marked as AI in the credits.
+VIDEO_AI_PICTURE_MODEL = "google/gemini-nano-banana-2.1"
+# HyperFrames renders the video; it is run with npx at this exact version, never installed.
+HYPERFRAMES_VERSION = "0.9.58"
+
+
+@dataclass(frozen=True)
+class VideoVoice:
+    """The narrator: one OpenRouter text-to-speech call per video (owner, 2026-12-03)."""
+
+    model: str
+    voice: str
+    instructions: str  # sent although the provider may ignore it (research, contradiction 6)
+    price_per_character_usd: float  # TTS returns no usage, so its cost is characters x price
+    name_in_credits: str
+
+
+VIDEO_VOICE = VideoVoice(
+    model="qwen/qwen-audio-3.1-tts-plus",
+    voice="xunanchuan_v3.1",
+    instructions=(
+        "A warm, calm female narrator for a short science video, in natural American English. "
+        "Statements end with a falling tone."
+    ),
+    price_per_character_usd=0.00003,
+    name_in_credits="Qwen Audio 3.1 TTS Plus",
 )
 
 # Jev (TypeSafe, via OpenRouter's Decisions API): used by the M2 eval to judge whether a passage
@@ -172,6 +213,11 @@ class Settings:
     langfuse_tracing_environment: str | None = None
     # Browser origins allowed to call the API (CORS); comma-separated in SIMONE_CORS_ORIGINS.
     cors_origins: tuple[str, ...] = DEFAULT_CORS_ORIGINS
+    # Where finished videos are saved (SIMONE_VIDEOS_DIR) and where each video's working folder
+    # lives while it is made (SIMONE_VIDEO_WORK_DIR).
+    videos_dir: Path = DEFAULT_VIDEOS_DIR
+    video_work_dir: Path = DEFAULT_VIDEO_WORK_DIR
+    render_time_limit_seconds: int = DEFAULT_RENDER_TIME_LIMIT_SECONDS
 
 
 def _clean(raw: str) -> str:
@@ -217,6 +263,11 @@ def _origins(environ: Mapping[str, str], name: str, default: tuple[str, ...]) ->
     return origins
 
 
+def _folder(environ: Mapping[str, str], name: str, default: Path) -> Path:
+    raw = _optional(environ, name)
+    return default if raw is None else Path(raw).expanduser()
+
+
 def load_settings(environ: Mapping[str, str]) -> Settings:
     """Read settings from ``environ``; raise ``ConfigError`` naming the first bad variable."""
     return Settings(
@@ -237,6 +288,15 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         port=_int(environ, "SIMONE_PORT", DEFAULT_PORT, minimum=1, maximum=65_535),
         langfuse_tracing_environment=_optional(environ, "LANGFUSE_TRACING_ENVIRONMENT"),
         cors_origins=_origins(environ, "SIMONE_CORS_ORIGINS", DEFAULT_CORS_ORIGINS),
+        videos_dir=_folder(environ, "SIMONE_VIDEOS_DIR", DEFAULT_VIDEOS_DIR),
+        video_work_dir=_folder(environ, "SIMONE_VIDEO_WORK_DIR", DEFAULT_VIDEO_WORK_DIR),
+        render_time_limit_seconds=_int(
+            environ,
+            "SIMONE_RENDER_TIME_LIMIT_SECONDS",
+            DEFAULT_RENDER_TIME_LIMIT_SECONDS,
+            minimum=1,
+            maximum=24 * 60 * 60,
+        ),
     )
 
 
@@ -254,6 +314,9 @@ EnvName = Literal[
     "SIMONE_PORT",
     "LANGFUSE_TRACING_ENVIRONMENT",
     "SIMONE_CORS_ORIGINS",
+    "SIMONE_VIDEOS_DIR",
+    "SIMONE_VIDEO_WORK_DIR",
+    "SIMONE_RENDER_TIME_LIMIT_SECONDS",
 ]
 
 
@@ -278,6 +341,9 @@ class _RawEnvironment(BaseSettings):
     simone_port: str | None = None
     langfuse_tracing_environment: str | None = None
     simone_cors_origins: str | None = None
+    simone_videos_dir: str | None = None
+    simone_video_work_dir: str | None = None
+    simone_render_time_limit_seconds: str | None = None
 
     def as_environ(self) -> dict[str, str]:
         values = self.model_dump().items()

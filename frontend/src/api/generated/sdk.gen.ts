@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses } from './types.gen';
+import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -34,6 +34,14 @@ export const postBriefBriefsPost = <ThrowOnError extends boolean = false>(option
         ...options.headers
     }
 });
+
+/**
+ * Post Script
+ *
+ * Write the script of a passed board brief that has none, or whose script failed (the
+ * board's "Write script" and Retry buttons).
+ */
+export const postScriptBriefsBriefIdScriptPost = <ThrowOnError extends boolean = false>(options: Options<PostScriptBriefsBriefIdScriptPostData, ThrowOnError>): RequestResult<PostScriptBriefsBriefIdScriptPostResponses, PostScriptBriefsBriefIdScriptPostErrors, ThrowOnError> => (options.client ?? client).post<PostScriptBriefsBriefIdScriptPostResponses, PostScriptBriefsBriefIdScriptPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/script', ...options });
 
 /**
  * Get One

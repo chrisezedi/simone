@@ -10,8 +10,23 @@ from sqlmodel import SQLModel
 
 import simone.db.models  # noqa: F401  (registers the tables on SQLModel.metadata)
 
-TABLES = {"briefs", "verdicts", "brief_events", "source_pages", "alembic_version"}
-ENUMS = {"brief_status", "topic_type", "brief_origin"}
+TABLES = {
+    "briefs",
+    "verdicts",
+    "brief_events",
+    "source_pages",
+    "scripts",
+    "videos",
+    "alembic_version",
+}
+ENUMS = {
+    "brief_status",
+    "topic_type",
+    "brief_origin",
+    "script_status",
+    "video_status",
+    "video_step",
+}
 CHECKS = {
     "briefs": {
         "ck_briefs_topic_length",
@@ -29,8 +44,26 @@ CHECKS = {
         "ck_verdicts_judge_rows_complete",
     },
     "brief_events": {"ck_brief_events_kind"},
+    "scripts": {
+        "ck_scripts_script_iff_ready",
+        "ck_scripts_reason_iff_failed",
+        "ck_scripts_finished_iff_not_writing",
+        "ck_scripts_ready_has_prompt_and_model",
+    },
+    "videos": {
+        "ck_videos_step_iff_making",
+        "ck_videos_failed_fields_iff_failed",
+        "ck_videos_outputs_iff_ready",
+        "ck_videos_finished_iff_not_making",
+    },
 }
-INDEXES = {"idx_briefs_status", "idx_briefs_updated_at", "idx_verdicts_brief", "idx_events_brief"}
+INDEXES = {
+    "idx_briefs_status",
+    "idx_briefs_updated_at",
+    "idx_verdicts_brief",
+    "idx_events_brief",
+    "ux_videos_one_making",
+}
 
 
 def table_names(engine: sa.Engine) -> set[str]:
@@ -56,7 +89,7 @@ def check_names(engine: sa.Engine, table: str) -> set[str]:
 def index_names(engine: sa.Engine) -> set[str]:
     inspector = sa.inspect(engine)
     names: set[str] = set()
-    for table in ("briefs", "verdicts", "brief_events"):
+    for table in ("briefs", "verdicts", "brief_events", "videos"):
         names |= {str(index["name"]) for index in inspector.get_indexes(table)}
     return names
 
@@ -268,3 +301,76 @@ def test_0006_fills_finished_at_from_the_first_running_event_and_downgrade_remov
     with blank_engine.connect() as connection:
         ids = connection.execute(sa.text("SELECT id FROM briefs ORDER BY id")).scalars().all()
     assert ids == ["b1", "b2", "b3", "b4"]
+
+
+def test_0007_adds_the_scripts_table_keeping_briefs_and_downgrade_removes_it(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0006")
+    with blank_engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO briefs (id, topic, origin, status, passed, brief, schema_version) "
+                "VALUES ('b1', 'Why is the sky blue?', 'api', 'complete', true, '{}', 2)"
+            )
+        )
+
+    command.upgrade(alembic_config, "0007")
+    assert "scripts" in table_names(blank_engine)
+    assert "script_status" in enum_names(blank_engine)
+    with blank_engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO scripts (brief_id, status, prompt_name) "
+                "VALUES ('b1', 'writing', 'scriptwriter/write_script')"
+            )
+        )
+
+    command.downgrade(alembic_config, "0006")
+    assert "scripts" not in table_names(blank_engine)
+    assert "script_status" not in enum_names(blank_engine)
+    with blank_engine.connect() as connection:
+        ids = connection.execute(sa.text("SELECT id FROM briefs")).scalars().all()
+    assert ids == ["b1"]
+
+
+def test_0008_adds_the_videos_table_keeping_scripts_and_downgrade_removes_it(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0007")
+    with blank_engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO briefs (id, topic, origin, status, passed, brief, schema_version) "
+                "VALUES ('b1', 'Why is the sky blue?', 'api', 'complete', true, '{}', 2)"
+            )
+        )
+
+    command.upgrade(alembic_config, "0008")
+    assert "videos" in table_names(blank_engine)
+    assert {"video_status", "video_step"} <= enum_names(blank_engine)
+    with blank_engine.begin() as connection:
+        script_id = connection.execute(
+            sa.text("SELECT id FROM scripts WHERE brief_id = 'b1'")
+        ).scalar_one_or_none()
+        if script_id is None:
+            script_id = connection.execute(
+                sa.text(
+                    "INSERT INTO scripts (brief_id, status, prompt_name) "
+                    "VALUES ('b1', 'writing', 'scriptwriter/write_script') RETURNING id"
+                )
+            ).scalar_one()
+        connection.execute(
+            sa.text(
+                "INSERT INTO videos (brief_id, script_id, status, current_step, working_dir) "
+                "VALUES ('b1', :script_id, 'making', 'finding_pictures', '/tmp/w')"
+            ),
+            {"script_id": script_id},
+        )
+
+    command.downgrade(alembic_config, "0007")
+    assert "videos" not in table_names(blank_engine)
+    assert not {"video_status", "video_step"} & enum_names(blank_engine)
+    with blank_engine.connect() as connection:
+        scripts = connection.execute(sa.text("SELECT brief_id FROM scripts")).scalars().all()
+    assert scripts == ["b1"]

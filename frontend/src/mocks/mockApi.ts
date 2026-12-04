@@ -20,6 +20,7 @@ import {
   runningCard,
   TOTAL_STEPS,
 } from "./fixtures"
+import { hasPassedBrief } from "@/board/cardDisplay"
 
 /**
  * Mock mode's fake API (ADR 0017): scripted flows that move through the steps on a timer, so
@@ -178,10 +179,10 @@ function mockBrief(item: BriefSummaryOut): BriefOut {
 }
 
 export type MockApi = {
-  /** `GET /briefs`; `status` is the `?status=` filter, as the API applies it. */
-  listBody: (now: number, status: string | null) => JsonBodyType
+  /** `GET /briefs`, with its `?status=` and `?active=true` filters applied as the API does. */
+  listBody: (now: number, url: string) => JsonBodyType
   addTopic: (topic: string, now: number) => string
-  /** `GET /briefs/{id}`: the brief of a ready card, or `undefined` (the API's 404) otherwise. */
+  /** `GET /briefs/{id}`: the brief of a passed card, or `undefined` (the API's 404) otherwise. */
   briefBody: (id: string, now: number) => BriefOut | undefined
 }
 
@@ -252,13 +253,17 @@ export function createMockApi(loadedAt: number): MockApi {
   startFlow("Whale song dialects", loadedAt - 7500, 3, { kind: "unknown" })
 
   return {
-    listBody: (now, status) => {
+    listBody: (now, url) => {
+      const params = new URL(url).searchParams
+      const status = params.get("status")
+      const activeOnly = params.get("active") === "true"
       const live = flows
         .filter((flow) => flow.startedAt <= now)
         .map((flow) => flowItem(flow, now))
       // Newest first, like the API (ids sort by creation).
       const items = [...live, ...seeded]
         .filter((item) => status === null || item.status === status)
+        .filter((item) => !activeOnly || item.status === "running")
         .sort((a, b) => b.id.localeCompare(a.id))
       return { items, next_cursor: null }
     },
@@ -268,7 +273,9 @@ export function createMockApi(loadedAt: number): MockApi {
       const item = [...flows.map((flow) => typedFlowItem(flow, now)), ...seeded]
         .filter((candidate) => candidate !== null)
         .find((candidate) => candidate.id === id)
-      return item?.card.state === "ready" ? mockBrief(item) : undefined
+      return item !== undefined && hasPassedBrief(item.card.state)
+        ? mockBrief(item)
+        : undefined
     },
   }
 }
@@ -325,9 +332,7 @@ export function mockHandlers({
     http.get("*/briefs", ({ request }) =>
       isDown()
         ? HttpResponse.error()
-        : HttpResponse.json(
-            api.listBody(now(), new URL(request.url).searchParams.get("status"))
-          )
+        : HttpResponse.json(api.listBody(now(), request.url))
     ),
     http.get("*/briefs/:id", ({ params }) => {
       if (isDown()) return HttpResponse.error()

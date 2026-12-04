@@ -15,6 +15,7 @@ import {
 import { Input } from "@/components/ui/input"
 
 import { canAddTopic, refreshBoard, useBoardSnapshot } from "./boardQuery"
+import { isActiveState } from "./cardDisplay"
 
 type AddTopicButtonProps = {
   onClick: () => void
@@ -65,8 +66,9 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
   const failureId = useId()
 
   const reachable = canAddTopic(board)
+  // Research runs and script writing share the same slots, so both count as running.
   const running =
-    board.data?.items.filter((item) => item.card.state === "running").length ??
+    board.data?.items.filter((item) => isActiveState(item.card.state)).length ??
     0
   const canSend = topic.trim() !== "" && reachable && !sending
 

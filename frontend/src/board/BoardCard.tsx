@@ -3,7 +3,15 @@ import { memo } from "react"
 import type { BriefSummaryOut } from "@/api/generated"
 import { cn } from "@/lib/utils"
 
-import { badgeText, cardLabel, displayFor } from "./cardDisplay"
+import {
+  badgeText,
+  cardLabel,
+  displayFor,
+  hasPassedBrief,
+  isActiveState,
+  scriptActionFor,
+} from "./cardDisplay"
+import { ScriptButton } from "./ScriptButton"
 import { StateBadge, TONE_CLASSES } from "./StateBadge"
 import { StateIcon } from "./StateIcon"
 import { StepTrack } from "./StepTrack"
@@ -22,6 +30,14 @@ function factLine(factCount: number | null): string | null {
   return factCount === 1 ? "1 fact" : `${factCount} facts`
 }
 
+/**
+ * The line under a passed brief: "Verified" while it waits for or is getting its script, "Script
+ * ready" once the script is written.
+ */
+function passedLine(state: string): string {
+  return state === "script_ready" ? "Script ready" : "Verified"
+}
+
 /** One topic. Renders from `card` alone; the state's look comes from `displayFor`. */
 export const BoardCard = memo(function BoardCard({
   item,
@@ -33,9 +49,16 @@ export const BoardCard = memo(function BoardCard({
   const label = cardLabel(item.topic, card)
   const tone = TONE_CLASSES[display.tone]
   const running = card.state === "running"
-  const ready = card.state === "ready"
-  // Running and ready cards are the ones to look at; the rest recede.
-  const active = running || ready
+  const writingScript = card.state === "writing_script"
+  const inProgress = isActiveState(card.state)
+  const passed = hasPassedBrief(card.state)
+  // Cards whose work is in progress or whose brief passed are the ones to look at; the rest
+  // recede.
+  const emphasised = running || passed
+  // A card that ended badly (or in a state this board doesn't know) shows its badge and reason.
+  const showsBadge =
+    !inProgress && card.state !== "ready" && card.state !== "script_ready"
+  const scriptAction = scriptActionFor(card.state)
   const facts = factLine(card.fact_count)
 
   const body = (
@@ -44,12 +67,12 @@ export const BoardCard = memo(function BoardCard({
         <h3
           className={cn(
             "font-serif text-lg font-medium tracking-[-0.005em] break-words",
-            active ? "text-ink" : "text-ink-muted"
+            emphasised ? "text-ink" : "text-ink-muted"
           )}
         >
           {item.topic}
         </h3>
-        {running && (
+        {inProgress && (
           <StateIcon
             name={display.icon}
             className={cn("mt-1 size-3.5", tone.icon)}
@@ -64,24 +87,26 @@ export const BoardCard = memo(function BoardCard({
             {badgeText(card)}
           </span>
         </div>
-      ) : ready ? null : (
-        // A receded card: its badge with the fact count beside it, then the reason.
+      ) : writingScript ? (
+        <span className="text-xs font-medium text-ink">{badgeText(card)}</span>
+      ) : showsBadge ? (
+        // A card that ended badly: its badge with the fact count beside it, then the reason.
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <StateBadge card={card} />
           {facts !== null && (
             <span className="text-xs text-ink-soft">{facts}</span>
           )}
         </div>
-      )}
+      ) : null}
       {card.reason !== null && (
         <p className="text-sm text-ink-soft">{card.reason}</p>
       )}
-      {(running || ready) && (
+      {(running || (passed && !showsBadge)) && (
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-soft">
-          {ready && (
+          {passed && (
             <span className="inline-flex items-center gap-1 font-medium text-ready-ink">
-              <StateIcon name={display.icon} className="size-3.5" />
-              Verified
+              <StateIcon name="check" className="size-3.5" />
+              {passedLine(card.state)}
             </span>
           )}
           {running && <span>{startedAgo(item.created_at, now)}</span>}
@@ -98,7 +123,7 @@ export const BoardCard = memo(function BoardCard({
       data-state={card.state}
       className={cn(
         "@container rounded-lg border border-hairline text-card-foreground motion-safe:transition-[border-color,box-shadow] motion-safe:duration-150",
-        active
+        emphasised
           ? cn(
               "border-l-2 bg-surface shadow-[0_1px_2px_rgb(27_36_48/0.05)]",
               tone.card
@@ -107,7 +132,7 @@ export const BoardCard = memo(function BoardCard({
         // A quiet border change for clickable cards; the left accent keeps its colour.
         onOpen !== undefined &&
           "hover:border-y-hairline-strong hover:border-r-hairline-strong",
-        onOpen !== undefined && !active && "hover:border-l-hairline-strong"
+        onOpen !== undefined && !emphasised && "hover:border-l-hairline-strong"
       )}
     >
       {onOpen === undefined ? (
@@ -122,6 +147,12 @@ export const BoardCard = memo(function BoardCard({
         >
           {body}
         </button>
+      )}
+      {/* Beside the open button, never inside it: a button can't hold another. */}
+      {scriptAction !== null && (
+        <div className="-mt-1 px-4 pb-3.5">
+          <ScriptButton briefId={item.id} action={scriptAction} />
+        </div>
       )}
     </article>
   )

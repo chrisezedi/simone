@@ -5,7 +5,9 @@ import type {
   BriefSummaryOut,
   CardOut,
   RemovedFactOut,
+  ScriptOut,
 } from "@/api/generated"
+import { hasPassedBrief } from "@/board/cardDisplay"
 
 /**
  * The plain-words reasons the backend writes on a card, copied from `src/simone/api/card.py`
@@ -73,6 +75,38 @@ export function readyCard(factCount: number): CardOut {
   }
 }
 
+/** A passed brief whose script is being written (still in Brief ready). */
+export function writingScriptCard(factCount: number): CardOut {
+  return {
+    column: "brief_ready",
+    state: "writing_script",
+    step: null,
+    reason: null,
+    fact_count: factCount,
+  }
+}
+
+/** A passed brief whose script failed, with the backend's plain reason. */
+export function scriptFailedCard(reason: string, factCount: number): CardOut {
+  return {
+    column: "brief_ready",
+    state: "script_failed",
+    step: null,
+    reason,
+    fact_count: factCount,
+  }
+}
+
+export function scriptReadyCard(factCount: number): CardOut {
+  return {
+    column: "script_ready",
+    state: "script_ready",
+    step: null,
+    reason: null,
+    fact_count: factCount,
+  }
+}
+
 export function failedChecksCard(
   reason: string,
   factCount: number | null
@@ -101,6 +135,9 @@ const STATUS_FOR_STATE: Record<CardOut["state"], BriefSummaryOut["status"]> = {
   ready: "complete",
   failed_checks: "complete",
   couldnt_finish: "error",
+  writing_script: "complete",
+  script_failed: "complete",
+  script_ready: "complete",
 }
 
 type ItemInput = {
@@ -133,14 +170,14 @@ export function briefItem({
     topic,
     topic_type: "evergreen",
     status: STATUS_FOR_STATE[card.state],
-    passed: card.state === "running" ? null : card.state === "ready",
+    passed: card.state === "running" ? null : hasPassedBrief(card.state),
     error_detail: null,
     schema_version: 1,
     rulebook_version: 1,
     created_at: created,
     updated_at: finished ?? created,
     finished_at: finished,
-    facts_judged: card.state === "ready",
+    facts_judged: hasPassedBrief(card.state),
     judged_with: null,
     card,
   }
@@ -154,15 +191,53 @@ export function briefList(
 }
 
 /**
- * `GET /briefs/{id}` for a list item: the item plus its brief document and removed facts. The
- * verdict rows are left empty; the board doesn't show them.
+ * `GET /briefs/{id}` for a list item: the item plus its brief document, removed facts and script.
+ * The verdict rows are left empty; the board doesn't show them.
  */
 export function briefDetail(
   item: BriefSummaryOut,
   brief: BriefDocOut | null,
-  removedFacts: RemovedFactOut[] = []
+  removedFacts: RemovedFactOut[] = [],
+  script: ScriptOut | null = null
 ): BriefOut {
-  return { ...item, brief, verdicts: [], removed_facts: removedFacts }
+  return { ...item, brief, verdicts: [], removed_facts: removedFacts, script }
+}
+
+/** The failure reasons a script job writes, copied from `src/simone/board_script_job.py`. */
+export const SCRIPT_REASONS = {
+  INTERRUPTED: "Interrupted",
+  PROMPT_UNREADABLE: "The scriptwriter prompt couldn't be read",
+  TIMEOUT: "The writing model took too long to answer",
+}
+
+/** A ready script of three frames, written with prompt `promptVersion`. */
+export function sampleScript(promptVersion: number): ScriptOut {
+  return {
+    status: "ready",
+    prompt_name: "scriptwriter/write_script",
+    prompt_version: promptVersion,
+    failure_reason: null,
+    frames: [
+      {
+        title: "Hook",
+        voiceover:
+          "Your heart beats alone. An octopus has three doing the job.",
+        scene: "An octopus drifts over a reef, its body pulsing.",
+      },
+      {
+        title: "Why three",
+        voiceover:
+          "Two push blood through the gills, one sends it round the body.",
+        scene: "A simple drawing of three hearts lights up one by one.",
+      },
+      {
+        title: "Ending",
+        voiceover:
+          "So when it swims, one heart stops, and it would rather crawl.",
+        scene: "The octopus settles on the sand and walks away.",
+      },
+    ],
+  }
 }
 
 /**

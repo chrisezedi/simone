@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, f
 
 from simone.api.card import CardOut, card_for
 from simone.db.briefs_repo import BriefRecord, BriefSummary, Status, TopicType, VerdictRow
+from simone.db.scripts_repo import ScriptRecord, ScriptRequestOutcome, ScriptStatus
 from simone.pipeline.schemas import Cited, Claim, GatedBrief, KeyPoint, Quote, Source
 from simone.rulebook import check_name
 
@@ -31,6 +32,22 @@ class CreateBriefRequest(BaseModel):
 class CreateBriefResponse(BaseModel):
     id: str
     status: Literal["running"]
+
+
+class WriteScriptResponse(BaseModel):
+    id: str
+    script_status: Literal["writing"]
+
+
+# Why ``POST /briefs/{id}/script`` refuses, in plain words (shown on the board as they are).
+SCRIPT_REFUSALS: dict[ScriptRequestOutcome, tuple[int, str]] = {
+    "no_such_brief": (404, "not found"),
+    "experiment_brief": (409, "This brief came from an experiment; it isn't on the board"),
+    "brief_not_finished": (409, "This brief's research isn't finished"),
+    "brief_not_passed": (409, "This brief didn't pass its checks, so it can't get a script"),
+    "already_writing": (409, "A script is already being written for this brief"),
+    "already_written": (409, "This brief already has a script"),
+}
 
 
 class VerdictOut(BaseModel):
@@ -291,19 +308,75 @@ def brief_doc(brief: GatedBrief, verdicts: list[VerdictRow]) -> BriefDocOut:
     )
 
 
+class ScriptFrameOut(BaseModel):
+    """One frame of a script, as the panel shows it."""
+
+    title: str
+    voiceover: str  # the words spoken
+    scene: str  # what the viewer sees
+
+
+class ScriptOut(BaseModel):
+    """A board brief's script: its status and, once ready, its frames in order."""
+
+    status: ScriptStatus
+    prompt_name: str
+    prompt_version: int | None  # "Written with prompt v{n}"
+    frames: list[ScriptFrameOut]  # empty unless the script is ready
+    failure_reason: str | None  # plain words, when the script failed
+
+    @classmethod
+    def from_record(cls, record: ScriptRecord) -> "ScriptOut":
+        return cls(
+            status=record.status,
+            prompt_name=record.prompt_name,
+            prompt_version=record.prompt_version,
+            frames=_script_frames(record.script),
+            failure_reason=record.failure_reason,
+        )
+
+
+class _StoredFrame(BaseModel):
+    title: str
+    voiceover: str
+    scene: str
+
+
+class _StoredScript(BaseModel):
+    """The part of a stored script the panel reads (extra fields are ignored)."""
+
+    frames: list[_StoredFrame]
+
+
+def _script_frames(stored: dict[str, object] | None) -> list[ScriptFrameOut]:
+    if stored is None:
+        return []
+    try:
+        script = _StoredScript.model_validate(stored)
+    except ValidationError:
+        return []
+    return [
+        ScriptFrameOut(title=f.title, voiceover=f.voiceover, scene=f.scene) for f in script.frames
+    ]
+
+
 class BriefOut(BriefSummaryOut):
     brief: BriefDocOut | None  # schema v2 plus the checked marks; v1 documents read as v2
     verdicts: list[VerdictOut]
     removed_facts: list[RemovedFactOut]  # empty when the facts were not judged
+    script: ScriptOut | None  # None: the brief has no script (yet)
 
     @classmethod
-    def from_record(cls, record: BriefRecord, source_urls: dict[str, str]) -> "BriefOut":
+    def from_record(
+        cls, record: BriefRecord, source_urls: dict[str, str], script: ScriptRecord | None
+    ) -> "BriefOut":
         summary = BriefSummaryOut.from_summary(record)
         return cls(
             **summary.model_dump(),
             brief=brief_doc(record.brief, record.verdicts) if record.brief is not None else None,
             verdicts=[VerdictOut.from_row(v, record.brief) for v in record.verdicts],
             removed_facts=removed_facts(record, source_urls),
+            script=ScriptOut.from_record(script) if script is not None else None,
         )
 
 

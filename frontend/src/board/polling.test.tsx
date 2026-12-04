@@ -13,6 +13,8 @@ import {
   failedChecksCard,
   readyCard,
   runningCard,
+  scriptReadyCard,
+  writingScriptCard,
 } from "@/mocks/fixtures"
 import { advance, SLACK_MS, useFakeTimers } from "@/test/fakeTime"
 import { renderWithQuery } from "@/test/renderBoard"
@@ -23,7 +25,7 @@ import { BOARD_LIMIT, BOARD_POLL_MS } from "./boardQuery"
 import { BoardPage } from "./BoardPage"
 
 const FULL = `limit=${BOARD_LIMIT}`
-const RUNNING = `status=running&limit=${BOARD_LIMIT}`
+const RUNNING = `active=true&limit=${BOARD_LIMIT}`
 
 /** Serves `items` (filtered by `?status=` as the API does) and records each GET's query string. */
 function serveList(items: () => BriefSummaryOut[]) {
@@ -151,6 +153,35 @@ describe("polling only what runs", { timeout: 30_000 }, () => {
 
     await advance(BOARD_POLL_MS)
     expect(gets).toEqual([FULL, RUNNING, FULL, RUNNING])
+  })
+
+  it("keeps polling while a script is being written, and moves the card to Script ready when it's done", async () => {
+    let written = false
+    const gets = serveList(() => [
+      briefItem({
+        id: "b_3",
+        topic: "Tides",
+        card: written ? scriptReadyCard(12) : writingScriptCard(12),
+      }),
+      ...finishedCards,
+    ])
+    renderWithQuery(<Board />)
+    await advance(0)
+    const briefReady = screen.getByRole("region", { name: "Brief ready" })
+    const scriptReady = screen.getByRole("region", { name: "Script ready" })
+    expect(within(briefReady).getByText("Writing script…")).toBeTruthy()
+
+    await advance(BOARD_POLL_MS + SLACK_MS)
+    expect(gets).toEqual([FULL, RUNNING])
+
+    written = true
+    await advance(BOARD_POLL_MS + SLACK_MS)
+    expect(gets).toEqual([FULL, RUNNING, RUNNING, FULL])
+    expect(within(scriptReady).getByText("Tides")).toBeTruthy()
+    expect(within(briefReady).queryByText("Tides")).toBeNull()
+
+    await advance(3 * BOARD_POLL_MS)
+    expect(gets).toEqual([FULL, RUNNING, RUNNING, FULL])
   })
 
   it("keeps checking every 3 s while Simone can't be reached on open, and stops once it can", async () => {

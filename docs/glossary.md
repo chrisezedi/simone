@@ -48,9 +48,19 @@ Domain terms used in this project. Updated as new concepts are introduced.
 | Stress test | Running the real pipeline on topics chosen to be hard for a rubric, so the scriptwriter's real mistakes give the judge tests their fails. Its topics are kept apart from Simone's own test sets. |
 | Judge test set | A frozen copy of every script graded for one rubric (`scriptwriter/judges/<judge>/set-<n>`), used by every test of that judge until the owner rebuilds it. |
 | Judge test | Running one judge over its test set and comparing it with the answer key: one run while improving its prompt, five runs for the final check that can make it trusted. |
-| Consistent | In a judge's final check, a script the judge gave the same answer on all five runs. |
+| Flip rate | In a scriptwriter judge's final check, the share of scripts whose five answers are not all the same (bar: at most 5%). |
 | Fails caught | Of the scripts the answer key fails, the share the judge also fails. |
 | Passes kept | Of the scripts the answer key passes, the share the judge also passes. |
 | Trusted judge | A scriptwriter judge whose locked prompt version met every bar in its judge test. Only trusted judges run in experiments. |
 | Trusted on few fails | A judge accepted after three stress rounds with fewer than the minimum fails; it is labelled with its fail count until a rebuilt set has enough. |
 | Locked prompt version | The judge prompt version (and model) written in config after it passed its test; the only version experiments use. |
+| Script job | Writing one board brief's script in the background; its status (writing, ready or failed) lives in the `scripts` table. |
+| Video agent | The self-contained code that turns a board script into a video: finding pictures, voicing, timing, rendering and saving. |
+| Video job | One run of the video agent for a brief; its status, step and outputs live in the `videos` table. Only one runs at a time. |
+| Working folder | A video's hidden folder outside Downloads, where each step saves its output so a retry picks up where it stopped. |
+| Picking model | The cheap vision model that chooses, for each frame, the photo that best shows the action, and its focal point. |
+| Focal point | Where the subject sits in a photo (x and y from 0 to 1), so the tall 9:16 crop centres on it. |
+| Word timings | When each spoken word starts and ends in the voice, from speech-to-text. They set the frame times, and later the captions. |
+| Credits file | `credits.txt` beside each video: every picture's title, creator, licence and source (or "AI-generated"), ready for the post's description. |
+| Video tools | What making a video needs on the machine: Node 22+, npx, FFmpeg, FFprobe and HyperFrames' Chrome. If one is missing, videos are switched off. |
+| Script ready / Video ready | The board's third and fourth columns: a card with a finished script, waiting for Make video, and a card with a finished video. |

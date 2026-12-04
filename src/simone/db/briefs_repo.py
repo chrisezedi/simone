@@ -19,7 +19,8 @@ import sqlalchemy as sa
 from pydantic import BaseModel, Field, JsonValue
 from sqlmodel import Session, col, insert, select, update
 
-from simone.db.models import BriefEventRow, BriefRow, SourcePageRow, VerdictRecordRow
+from simone.db.models import BriefEventRow, BriefRow, ScriptRow, SourcePageRow, VerdictRecordRow
+from simone.db.scripts_repo import ScriptStatus, insert_writing_script_without_commit
 from simone.pipeline.schemas import GATED_SCHEMA_VERSION, SCHEMA_VERSION, Brief, GatedBrief
 
 TopicType = Literal["evergreen", "current"]
@@ -116,6 +117,8 @@ class BriefSummary(BaseModel):
     judged_with: dict[str, JsonValue] | None = None  # None: the facts were not judged
     current_step: str | None = None  # the board step key while running; else None
     fact_count: int | None = None  # facts in the stored brief; None when there is none
+    script_status: ScriptStatus | None = None  # None: the brief has no script
+    script_failure_reason: str | None = None  # plain words, when the script failed
 
 
 class BriefRecord(BriefSummary):
@@ -364,9 +367,11 @@ def complete_brief(
     """Complete a running brief: status update, verdict rows and event in one transaction.
 
     A ``GatedBrief`` is stored as schema v2 (creation wrote v1). With ``judged`` (the gate ran),
-    its judge rows, ``judged`` event and ``judged_with`` go in the same transaction. Returns
-    ``False`` (writing nothing) when the brief is not running. Any database failure rolls
-    everything back and re-raises.
+    its judge rows, ``judged`` event and ``judged_with`` go in the same transaction. A passed
+    board brief (origin ``api``) also gets its ``writing`` script row in that transaction, so it
+    never looks as if it has no script (ADR 0039); the server submits the script job after the
+    run returns. Returns ``False`` (writing nothing) when the brief is not running. Any database
+    failure rolls everything back and re-raises.
     """
     schema_version = GATED_SCHEMA_VERSION if isinstance(brief, GatedBrief) else SCHEMA_VERSION
     stmt = (
@@ -386,14 +391,16 @@ def complete_brief(
             finished_at=sa.func.now(),  # once: the update is guarded to running briefs
             updated_at=sa.func.now(),
         )
-        .returning(col(BriefRow.id))
+        .returning(col(BriefRow.origin))
     )
     with _unit_of_work(session):
-        updated: str | None = session.execute(stmt).scalar_one_or_none()
-        if updated is None:
+        origin: str | None = session.execute(stmt).scalar_one_or_none()
+        if origin is None:
             return False
         _insert_verdict_rows(session, brief_id, verdicts)
         _insert_judged(session, brief_id, judged)
+        if origin == "api" and passed:
+            insert_writing_script_without_commit(session, brief_id)
         session.execute(
             insert(BriefEventRow).values(
                 brief_id=brief_id,
@@ -423,7 +430,34 @@ def get_brief(session: Session, brief_id: str) -> BriefRecord | None:
         .execution_options(populate_existing=True)
     ).all()
     record.verdicts = [VerdictRow.model_validate(v, from_attributes=True) for v in verdict_rows]
+    script = session.execute(
+        sa.select(col(ScriptRow.status), col(ScriptRow.failure_reason)).where(
+            col(ScriptRow.brief_id) == brief_id
+        )
+    ).first()
+    if script is not None:
+        record.script_status = script[0]
+        record.script_failure_reason = script[1]
     return record
+
+
+@dataclass(frozen=True)
+class StoredBriefDocument:
+    """A brief's topic and its document exactly as stored (JSON data, not a ``GatedBrief``)."""
+
+    topic: str
+    brief_json: JsonValue
+
+
+def get_stored_brief_document(session: Session, brief_id: str) -> StoredBriefDocument | None:
+    """The brief's stored JSON, for the scriptwriter, which validates it itself; ``None`` when
+    there is no such brief or it has no document."""
+    row = session.execute(
+        sa.select(col(BriefRow.topic), col(BriefRow.brief)).where(col(BriefRow.id) == brief_id)
+    ).first()
+    if row is None or row[1] is None:
+        return None
+    return StoredBriefDocument(topic=str(row[0]), brief_json=row[1])
 
 
 @dataclass(frozen=True)
@@ -499,8 +533,11 @@ def list_briefs(
     origin: Origin = "api",
     limit: int = 50,
     cursor: str | None = None,
+    active: bool = False,
 ) -> Page[BriefSummary]:
-    """List briefs newest first. ``cursor`` is the ``next_cursor`` of the previous page."""
+    """List briefs newest first, each with its script's status. ``cursor`` is the
+    ``next_cursor`` of the previous page. ``active`` keeps only the briefs with something in
+    progress: research running, or a script being written (what the board polls)."""
     # Summary columns only: the brief document and pins stay in the database (its facts are
     # counted there).
     claims = col(BriefRow.brief).op("->")("claims")
@@ -524,7 +561,16 @@ def list_briefs(
         col(BriefRow.judged_with),
         col(BriefRow.current_step),
         fact_count,
+        col(ScriptRow.status).label("script_status"),
+        col(ScriptRow.failure_reason).label("script_failure_reason"),
+    )
+    stmt = stmt.select_from(
+        sa.outerjoin(BriefRow, ScriptRow, col(ScriptRow.brief_id) == col(BriefRow.id))
     ).where(col(BriefRow.origin) == origin)
+    if active:
+        stmt = stmt.where(
+            sa.or_(col(BriefRow.status) == "running", col(ScriptRow.status) == "writing")
+        )
     if status is not None:
         stmt = stmt.where(col(BriefRow.status) == status)
     if passed is not None:

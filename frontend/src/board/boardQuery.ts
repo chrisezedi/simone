@@ -9,6 +9,8 @@ import {
 import { listAllBriefsGetQueryKey } from "@/api/generated/@tanstack/react-query.gen"
 import { withTimeout } from "@/api/timeout"
 
+import { isActiveState } from "./cardDisplay"
+
 /** The board shows the newest 100 `api` topics (the API's `origin` defaults to `api`). */
 export const BOARD_LIMIT = 100
 export const BOARD_POLL_MS = 3000
@@ -17,36 +19,37 @@ const listOptions: Options<ListAllBriefsGetData> = {
   query: { limit: BOARD_LIMIT },
 }
 
-const runningOptions: Options<ListAllBriefsGetData> = {
-  query: { status: "running", limit: BOARD_LIMIT },
+const activeOptions: Options<ListAllBriefsGetData> = {
+  query: { active: true, limit: BOARD_LIMIT },
 }
 
 /** The board's full list; Add topic refreshes it after a 202 (spec, Data flow 6). */
 export const boardQueryKey = listAllBriefsGetQueryKey(listOptions)
 
-/** The running-only list the board polls while something runs. */
-export const runningQueryKey = listAllBriefsGetQueryKey(runningOptions)
+/** The list of cards with work in progress, which the board polls while there are any. */
+export const activeQueryKey = listAllBriefsGetQueryKey(activeOptions)
 
 /**
- * Refreshes the full list, and only the full list: the running poll's key shares its prefix, so
+ * Refreshes the full list, and only the full list: the active poll's key shares its prefix, so
  * without `exact` it would be refetched too.
  */
 export function refreshBoard(queryClient: QueryClient): Promise<void> {
   return queryClient.invalidateQueries({ queryKey: boardQueryKey, exact: true })
 }
 
-function runningIds(list: BriefListOut | undefined): Set<string> {
+/** The cards with work in progress: research running, or a script being written. */
+function activeIds(list: BriefListOut | undefined): Set<string> {
   return new Set(
     (list?.items ?? [])
-      .filter((item) => item.card.state === "running")
+      .filter((item) => isActiveState(item.card.state))
       .map((item) => item.id)
   )
 }
 
-function onlyRunning(list: BriefListOut): BriefListOut {
-  const running = runningIds(list)
+function onlyActive(list: BriefListOut): BriefListOut {
+  const active = activeIds(list)
   return {
-    items: list.items.filter((item) => running.has(item.id)),
+    items: list.items.filter((item) => active.has(item.id)),
     next_cursor: null,
   }
 }
@@ -58,7 +61,7 @@ function onlyRunning(list: BriefListOut): BriefListOut {
  * retry, straight away, and every request times out after 5 s.
  * When a refetch fails TanStack Query keeps the last good `data`.
  *
- * Each good answer also fills the running poll's cache with the cards it shows running, so the
+ * Each good answer also fills the active poll's cache with the cards it shows in progress, so the
  * poll starts one interval later rather than asking straight away for what was just fetched.
  */
 export function boardQueryOptions() {
@@ -70,7 +73,7 @@ export function boardQueryOptions() {
         signal: withTimeout(signal),
         throwOnError: true,
       })
-      client.setQueryData(runningQueryKey, onlyRunning(data))
+      client.setQueryData(activeQueryKey, onlyActive(data))
       return data
     },
     // Only while broken: when the last fetch failed (first load or a refresh), check again every
@@ -83,28 +86,29 @@ export function boardQueryOptions() {
 }
 
 /**
- * The running poll: while at least one card runs, one `GET /briefs?status=running` every 3 s
- * (paused in hidden tabs, the library default). Its items are patched into the full list by id.
- * A card that was running and is missing from the answer has finished, so the full list is
- * fetched once to move it with its reason. When nothing runs, it is switched off (`enabled`).
+ * The active poll: while at least one card has work in progress (research running, or a script
+ * being written), one `GET /briefs?active=true` every 3 s (paused in hidden tabs, the library
+ * default). Its items are patched into the full list by id. A card that was active and is missing
+ * from the answer has finished, so the full list is fetched once to move it with its reason.
+ * When nothing is in progress, it is switched off (`enabled`).
  *
  * When the bar appears: once a poll and its one retry have both failed. The retry runs straight
  * away (`retryDelay: 0`), so a refused connection shows the bar at the poll that hit it (at most
  * 3 s after the API stops), and a hung API shows it 10 s after that poll started (two 5 s
  * timeouts), at most 13 s after the API stops.
  */
-export function runningQueryOptions(enabled: boolean) {
+export function activeQueryOptions(enabled: boolean) {
   return queryOptions({
-    queryKey: runningQueryKey,
+    queryKey: activeQueryKey,
     queryFn: async ({ signal, client }) => {
       const { data } = await listAllBriefsGet({
-        ...runningOptions,
+        ...activeOptions,
         signal: withTimeout(signal),
         throwOnError: true,
       })
       const latest = new Map(data.items.map((item) => [item.id, item]))
       const before = client.getQueryData<BriefListOut>(boardQueryKey)
-      const finished = [...runningIds(before)].some((id) => !latest.has(id))
+      const finished = [...activeIds(before)].some((id) => !latest.has(id))
       // Patch first: a patch marks the list fresh, which would undo an earlier invalidate.
       client.setQueryData<BriefListOut>(boardQueryKey, (list) =>
         list === undefined
@@ -137,11 +141,11 @@ export type BoardHealth = {
 
 function useBoard(polling: boolean): BoardHealth {
   const board = useQuery({ ...boardQueryOptions(), enabled: polling })
-  const anyRunning = runningIds(board.data).size > 0
-  const running = useQuery(runningQueryOptions(polling && anyRunning))
-  // The poll's failure only counts while something runs: once nothing does, it is switched off
-  // and its last error would otherwise never clear.
-  const pollFailed = anyRunning && running.isError
+  const anyActive = activeIds(board.data).size > 0
+  const active = useQuery(activeQueryOptions(polling && anyActive))
+  // The poll's failure only counts while something is in progress: once nothing is, it is
+  // switched off and its last error would otherwise never clear.
+  const pollFailed = anyActive && active.isError
   return {
     data: board.data,
     dataUpdatedAt: board.dataUpdatedAt,

@@ -21,7 +21,7 @@ import {
   BOARD_LIMIT,
   BOARD_POLL_MS,
   boardQueryOptions,
-  runningQueryOptions,
+  activeQueryOptions,
 } from "./boardQuery"
 
 function minutesAgo(minutes: number): Date {
@@ -357,12 +357,12 @@ describe("the board's queries", () => {
     expect(options.retryDelay).toBe(0)
   })
 
-  it("polls the running list every 3 seconds, retries once at once, and only while the tab is visible", () => {
-    const options = runningQueryOptions(true)
+  it("polls the active list every 3 seconds, retries once at once, and only while the tab is visible", () => {
+    const options = activeQueryOptions(true)
     expect(options.refetchInterval).toBe(3000)
     expect(options.retry).toBe(1)
     expect(options.retryDelay).toBe(0)
     expect(options.refetchIntervalInBackground).toBeUndefined()
-    expect(runningQueryOptions(false).enabled).toBe(false)
+    expect(activeQueryOptions(false).enabled).toBe(false)
   })
 })

@@ -6,10 +6,14 @@ from pathlib import Path
 import pytest
 
 from simone.config import (
+    HYPERFRAMES_VERSION,
     JUDGE_PINS,
     JUDGE_TRUE_PROMPT_VERSION,
     PINS,
     SCRIPTWRITER_PINS,
+    VIDEO_AI_PICTURE_MODEL,
+    VIDEO_PICKING_PINS,
+    VIDEO_VOICE,
     ConfigError,
     load_settings,
     load_settings_from_env,
@@ -265,3 +269,44 @@ def test_database_url_helpers_read_dotenv_file(
         "postgresql://u:p@localhost:5433/simone_test"
     )
     assert read_env_value("TEST_DATABASE_URL", env_file=tmp_path / "missing.env") is None
+
+
+def test_video_folders_and_render_limit_have_defaults() -> None:
+    settings = load_settings(REQUIRED)
+    home = Path.home()
+    assert settings.videos_dir == home / "Downloads" / "Simone Videos"
+    assert settings.video_work_dir == (
+        home / "Library" / "Application Support" / "Simone" / "video-work"
+    )
+    assert settings.render_time_limit_seconds == 15 * 60
+
+
+def test_video_folders_and_render_limit_can_be_set(tmp_path: Path) -> None:
+    settings = load_settings(
+        {
+            **REQUIRED,
+            "SIMONE_VIDEOS_DIR": str(tmp_path / "videos"),
+            "SIMONE_VIDEO_WORK_DIR": "~/work",
+            "SIMONE_RENDER_TIME_LIMIT_SECONDS": "5",
+        }
+    )
+    assert settings.videos_dir == tmp_path / "videos"
+    assert settings.video_work_dir == Path.home() / "work"  # ~ is expanded
+    assert settings.render_time_limit_seconds == 5
+
+
+@pytest.mark.parametrize("value", ["0", "x", "-1"])
+def test_invalid_render_time_limit(value: str) -> None:
+    with pytest.raises(ConfigError, match="SIMONE_RENDER_TIME_LIMIT_SECONDS"):
+        load_settings({**REQUIRED, "SIMONE_RENDER_TIME_LIMIT_SECONDS": value})
+
+
+def test_the_video_agent_uses_the_owners_models_and_voice() -> None:
+    assert VIDEO_PICKING_PINS.steps["pick_video_picture"].model == "google/gemini-2.5-flash-lite"
+    assert VIDEO_PICKING_PINS.steps["write_photo_search"].model == "google/gemini-2.5-flash-lite"
+    assert VIDEO_VOICE.model == "qwen/qwen-audio-3.1-tts-plus"
+    assert VIDEO_VOICE.voice == "xunanchuan_v3.1"
+    assert VIDEO_VOICE.instructions.startswith("A warm, calm female narrator")
+    assert VIDEO_VOICE.price_per_character_usd == 0.00003
+    assert VIDEO_AI_PICTURE_MODEL == "google/gemini-nano-banana-2.1"
+    assert HYPERFRAMES_VERSION == "0.9.58"

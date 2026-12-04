@@ -12,6 +12,7 @@ import {
   briefList,
   failedChecksCard,
   runningCard,
+  writingScriptCard,
 } from "@/mocks/fixtures"
 import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
@@ -129,6 +130,25 @@ describe("Add topic", () => {
     await screen.findByText("Octopus brains")
     const { box } = await openBox()
     expect(within(box).getByText("2 running now")).toBeTruthy()
+  })
+
+  it("counts scripts being written as running too, since they share the same slots", async () => {
+    server.use(
+      listHandler(() =>
+        briefList([
+          ...existing,
+          briefItem({
+            id: "b_4",
+            topic: "Honey bees",
+            card: writingScriptCard(9),
+          }),
+        ])
+      )
+    )
+    renderWithQuery(<BoardPage />)
+    await screen.findByText("Honey bees")
+    const { box } = await openBox()
+    expect(within(box).getByText("3 running now")).toBeTruthy()
   })
 
   it("locks the button while sending, then refreshes the board and closes with the new card on top", async () => {

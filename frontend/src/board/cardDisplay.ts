@@ -42,6 +42,24 @@ const STATE_DISPLAY: Record<CardState, StateDisplay> = {
     spoken: "couldn't finish",
   },
   ready: { tone: "green", icon: "check", word: "Ready", spoken: "ready" },
+  writing_script: {
+    tone: "orange",
+    icon: "spinner",
+    word: "Writing script…",
+    spoken: "writing the script",
+  },
+  script_failed: {
+    tone: "grey",
+    icon: "warning",
+    word: "Couldn't write the script",
+    spoken: "couldn't write the script",
+  },
+  script_ready: {
+    tone: "green",
+    icon: "check",
+    word: "Script ready",
+    spoken: "script ready",
+  },
 }
 
 export const UNKNOWN_DISPLAY: StateDisplay = {
@@ -54,7 +72,22 @@ export const UNKNOWN_DISPLAY: StateDisplay = {
 const COLUMNS: Record<CardColumn, true> = {
   researching: true,
   brief_ready: true,
+  script_ready: true,
 }
+
+/** The states whose brief passed: the brief stays readable in every one of them. */
+const PASSED_BRIEF_STATES: ReadonlySet<string> = new Set<CardState>([
+  "ready",
+  "writing_script",
+  "script_failed",
+  "script_ready",
+])
+
+/** The states with work in progress, which the board polls (`GET /briefs?active=true`). */
+const ACTIVE_STATES: ReadonlySet<string> = new Set<CardState>([
+  "running",
+  "writing_script",
+])
 
 // The API's JSON isn't validated when it arrives, so a value outside the generated unions (an old
 // tab during an upgrade) can reach the board. These guards check the real value.
@@ -64,6 +97,25 @@ export function isCardState(value: string): value is CardState {
 
 export function isCardColumn(value: string): value is CardColumn {
   return Object.hasOwn(COLUMNS, value)
+}
+
+/** The card's brief passed its checks (a ready brief, and every state after it). */
+export function hasPassedBrief(state: string): boolean {
+  return PASSED_BRIEF_STATES.has(state)
+}
+
+/** Something is in progress on the card: research running, or a script being written. */
+export function isActiveState(state: string): boolean {
+  return ACTIVE_STATES.has(state)
+}
+
+export type ScriptAction = "Write script" | "Retry"
+
+/** The card's script button: Write script on a ready brief, Retry on a failed script. */
+export function scriptActionFor(state: string): ScriptAction | null {
+  if (state === "ready") return "Write script"
+  if (state === "script_failed") return "Retry"
+  return null
 }
 
 export function displayFor(state: string): StateDisplay {
@@ -123,10 +175,17 @@ export function passesFilter(
   return filter === "all" || state === filter
 }
 
-/** The header's plain-words summary, e.g. "2 researching, 1 brief ready". */
-export function boardSummary(researching: number, briefsReady: number): string {
-  if (researching === 0 && briefsReady === 0) return "Nothing on the board yet"
-  const ready =
+/** The header's plain-words summary, e.g. "2 researching, 1 brief ready, 1 script ready". */
+export function boardSummary(
+  researching: number,
+  briefsReady: number,
+  scriptsReady: number
+): string {
+  if (researching === 0 && briefsReady === 0 && scriptsReady === 0)
+    return "Nothing on the board yet"
+  const briefs =
     briefsReady === 1 ? "1 brief ready" : `${briefsReady} briefs ready`
-  return `${researching} researching, ${ready}`
+  const scripts =
+    scriptsReady === 1 ? "1 script ready" : `${scriptsReady} scripts ready`
+  return `${researching} researching, ${briefs}, ${scripts}`
 }
