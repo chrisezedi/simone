@@ -279,6 +279,7 @@ def test_video_folders_and_render_limit_have_defaults() -> None:
         home / "Library" / "Application Support" / "Simone" / "video-work"
     )
     assert settings.render_time_limit_seconds == 15 * 60
+    assert settings.music_dir == home / "Library" / "Application Support" / "Simone" / "music"
 
 
 def test_video_folders_and_render_limit_can_be_set(tmp_path: Path) -> None:
@@ -288,8 +289,10 @@ def test_video_folders_and_render_limit_can_be_set(tmp_path: Path) -> None:
             "SIMONE_VIDEOS_DIR": str(tmp_path / "videos"),
             "SIMONE_VIDEO_WORK_DIR": "~/work",
             "SIMONE_RENDER_TIME_LIMIT_SECONDS": "5",
+            "SIMONE_MUSIC_DIR": str(tmp_path / "music"),
         }
     )
+    assert settings.music_dir == tmp_path / "music"
     assert settings.videos_dir == tmp_path / "videos"
     assert settings.video_work_dir == Path.home() / "work"  # ~ is expanded
     assert settings.render_time_limit_seconds == 5
@@ -302,8 +305,14 @@ def test_invalid_render_time_limit(value: str) -> None:
 
 
 def test_the_video_agent_uses_the_owners_models_and_voice() -> None:
-    assert VIDEO_PICKING_PINS.steps["pick_video_picture"].model == "google/gemini-2.5-flash-lite"
+    picture_check = VIDEO_PICKING_PINS.steps["pick_video_picture"]
+    assert (picture_check.model, picture_check.provider, picture_check.reasoning_effort) == (
+        "google/gemini-4-argon",
+        "google-ai-studio",
+        "medium",
+    )  # the stronger check, after the first Jensen Huang videos (owner, 2026-12-04)
     assert VIDEO_PICKING_PINS.steps["write_photo_search"].model == "google/gemini-2.5-flash-lite"
+    assert VIDEO_PICKING_PINS.steps["name_frame_subjects"].model == "google/gemini-2.5-flash-lite"
     assert VIDEO_VOICE.model == "qwen/qwen-audio-3.1-tts-plus"
     assert VIDEO_VOICE.voice == "xunanchuan_v3.1"
     assert VIDEO_VOICE.instructions.startswith("A warm, calm female narrator")

@@ -52,6 +52,7 @@ class RemovedParts:
     fact_ids: tuple[str, ...]
     was_summary_removed: bool
     was_angle_removed: bool
+    was_answer_removed: bool  # a brief that answers a question loses its answer like its summary
     key_point_ids: tuple[str, ...]
     caveat_texts: tuple[str, ...]  # the scriptwriter sees caveats, so these are shown in full
     source_ids: tuple[str, ...]
@@ -95,6 +96,9 @@ def remove_facts_from_gated_brief(
     kept_angle = brief.angle
     if kept_angle is not None and not cites_no_removed_fact(kept_angle.claim_ids):
         kept_angle = None
+    kept_answer = brief.answer
+    if kept_answer is not None and not cites_no_removed_fact(kept_answer.claim_ids):
+        kept_answer = None
     kept_key_points = [
         key_point for key_point in brief.key_points if cites_no_removed_fact(key_point.claim_ids)
     ]
@@ -110,11 +114,15 @@ def remove_facts_from_gated_brief(
         key_points=kept_key_points,
         caveats=kept_caveats,
         sources=kept_sources,
+        angle_question=brief.angle_question,
+        angle_source=brief.angle_source,
+        answer=kept_answer,
     )
     removed_parts = RemovedParts(
         fact_ids=tuple(fact.id for fact in brief.claims if fact.id in fact_ids_to_remove),
         was_summary_removed=brief.summary is not None and kept_summary is None,
         was_angle_removed=brief.angle is not None and kept_angle is None,
+        was_answer_removed=brief.answer is not None and kept_answer is None,
         key_point_ids=tuple(
             key_point.id for key_point in brief.key_points if key_point not in kept_key_points
         ),

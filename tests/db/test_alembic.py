@@ -35,6 +35,8 @@ CHECKS = {
         "ck_briefs_running_has_heartbeat",
         "ck_briefs_step_only_while_running",
         "ck_briefs_running_not_finished",
+        "ck_briefs_angle_source",
+        "ck_briefs_angle_attempt",
     },
     "verdicts": {
         "ck_verdicts_criterion",
@@ -374,3 +376,53 @@ def test_0008_adds_the_videos_table_keeping_scripts_and_downgrade_removes_it(
     with blank_engine.connect() as connection:
         scripts = connection.execute(sa.text("SELECT brief_id FROM scripts")).scalars().all()
     assert scripts == ["b1"]
+
+
+ANGLE_COLUMNS = {
+    "angle_question",
+    "angle_source",
+    "angle_attempt",
+    "first_angle_question",
+    "first_angle_failure",
+}
+
+
+def test_0009_adds_the_angle_columns_keeping_old_rows_and_downgrade_removes_them(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0008")
+    with blank_engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                "INSERT INTO briefs (id, topic, origin, status, passed, brief, schema_version) "
+                "VALUES ('b1', 'Why is the sky blue?', 'api', 'complete', true, '{}', 2)"
+            )
+        )
+
+    command.upgrade(alembic_config, "0009")
+    assert _briefs_columns(blank_engine) >= ANGLE_COLUMNS
+    assert {"ck_briefs_angle_source", "ck_briefs_angle_attempt"} <= check_names(
+        blank_engine, "briefs"
+    )
+    with blank_engine.begin() as connection:
+        old = connection.execute(
+            sa.text(
+                "SELECT angle_question, angle_source, angle_attempt, first_angle_question, "
+                "first_angle_failure FROM briefs"
+            )
+        ).one()
+        assert tuple(old) == (None, None, None, None, None)  # no backfill: old briefs show none
+        connection.execute(
+            sa.text(
+                "UPDATE briefs SET angle_question = 'Q', angle_source = 'owner', angle_attempt = 1"
+            )
+        )
+
+    command.downgrade(alembic_config, "0008")
+    assert not ANGLE_COLUMNS & _briefs_columns(blank_engine)
+    assert not {"ck_briefs_angle_source", "ck_briefs_angle_attempt"} & check_names(
+        blank_engine, "briefs"
+    )
+    with blank_engine.connect() as connection:
+        ids = connection.execute(sa.text("SELECT id FROM briefs")).scalars().all()
+    assert ids == ["b1"]

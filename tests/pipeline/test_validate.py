@@ -8,7 +8,7 @@ import pytest
 from simone.pipeline.cross_check import MergedClaim
 from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
 from simone.pipeline.search_stage import SourceDoc
-from simone.pipeline.validate import ValidationResult, validate_brief
+from simone.pipeline.validate import ValidationResult, cited_elements, validate_brief
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
 
@@ -383,3 +383,21 @@ class TestCounts:
 @pytest.mark.parametrize("claims", [8, 15])
 def test_boundary_counts_are_valid(claims: int) -> None:
     assert World(claims=claims).validate().m1_passed is True
+
+
+def test_a_brief_without_an_angle_passes_and_cites_no_angle() -> None:
+    world = World()
+    no_angle = world.brief.model_copy(update={"angle": None})
+    result = world.validate(no_angle)
+    assert (result.m1_passed, result.problems) == (True, [])
+    assert "angle" not in [name for name, _ in cited_elements(no_angle)]
+
+
+def test_the_answer_is_a_cited_element_and_its_citations_are_checked() -> None:
+    world = World()
+    with_answer = world.brief.model_copy(
+        update={"angle": None, "answer": Cited(text="An answer.", claim_ids=["C1", "C99"])}
+    )
+    assert ("answer", ["C1", "C99"]) in cited_elements(with_answer)
+    result = world.validate(with_answer)
+    assert result.problems == ["answer cites C99, which does not exist"]

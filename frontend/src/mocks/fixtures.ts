@@ -17,6 +17,10 @@ import { hasPassedBrief } from "@/board/cardDisplay"
 export const REASONS = {
   NOT_ENOUGH_SOURCES: "Not enough usable sources found",
   NOT_ENOUGH_FACTS: "Not enough facts found",
+  /** Followed by the question (or, when the quick scan found nothing, the topic). */
+  NOT_ENOUGH_SOURCES_FOR: "Not enough usable sources for: ",
+  /** Followed by the question. */
+  NOT_ENOUGH_FACTS_TO_ANSWER: "Not enough facts to answer: ",
   FACTS_FAILED: "Too many facts failed fact-checking",
   FACT_CHECK_UNAVAILABLE: "Fact-checking was unavailable",
   SHOWN_INTERRUPTED: "Interrupted",
@@ -50,66 +54,154 @@ export const STEP_LABELS: readonly string[] = [
 
 export const TOTAL_STEPS = STEP_LABELS.length
 
+/**
+ * The question a brief answers, who asked it and which try it is, plus (after Simone's second
+ * try) her first question and why it didn't work, as the API serves them on a card.
+ */
+export type AngleOnCard = Pick<
+  CardOut,
+  | "angle_question"
+  | "angle_source"
+  | "angle_attempt"
+  | "first_angle_question"
+  | "first_angle_failure"
+>
+
+/** The question and who asked it, as a brief document carries them. */
+export type QuestionOnBrief = Pick<
+  BriefDocOut,
+  "angle_question" | "angle_source"
+>
+
+/** An old brief (made before angle first) has no question. */
+export const NO_ANGLE: AngleOnCard = {
+  angle_question: null,
+  angle_source: null,
+  angle_attempt: null,
+  first_angle_question: null,
+  first_angle_failure: null,
+}
+
+/** The owner's own question: shown as "Your question". */
+export function ownerQuestion(question: string): AngleOnCard {
+  return {
+    ...NO_ANGLE,
+    angle_question: question,
+    angle_source: "owner",
+    angle_attempt: 1,
+  }
+}
+
+/** The question Simone chose from a quick scan: shown as "Simone's angle". */
+export function simonesAngle(question: string): AngleOnCard {
+  return {
+    ...NO_ANGLE,
+    angle_question: question,
+    angle_source: "simone",
+    angle_attempt: 1,
+  }
+}
+
+/**
+ * Simone's second try, after her first angle came up short: shown as "Simone's angle (2nd try)",
+ * with the first question and why it didn't work (e.g. "Not enough facts found") in the panel.
+ */
+export function simonesSecondAngle(
+  question: string,
+  firstQuestion: string,
+  firstFailure: string
+): AngleOnCard {
+  return {
+    angle_question: question,
+    angle_source: "simone",
+    angle_attempt: 2,
+    first_angle_question: firstQuestion,
+    first_angle_failure: firstFailure,
+  }
+}
+
 export function stepCard(number: number): CardOut["step"] {
   const label = STEP_LABELS[number - 1]
   return label === undefined ? null : { number, total: TOTAL_STEPS, label }
 }
 
-export function runningCard(step: number | null): CardOut {
+export function runningCard(
+  step: number | null,
+  angle: AngleOnCard = NO_ANGLE
+): CardOut {
   return {
     column: "researching",
     state: "running",
     step: step === null ? null : stepCard(step),
     reason: null,
     fact_count: null,
+    ...angle,
   }
 }
 
-export function readyCard(factCount: number): CardOut {
+export function readyCard(
+  factCount: number,
+  angle: AngleOnCard = NO_ANGLE
+): CardOut {
   return {
     column: "brief_ready",
     state: "ready",
     step: null,
     reason: null,
     fact_count: factCount,
+    ...angle,
   }
 }
 
 /** A passed brief whose script is being written (still in Brief ready). */
-export function writingScriptCard(factCount: number): CardOut {
+export function writingScriptCard(
+  factCount: number,
+  angle: AngleOnCard = NO_ANGLE
+): CardOut {
   return {
     column: "brief_ready",
     state: "writing_script",
     step: null,
     reason: null,
     fact_count: factCount,
+    ...angle,
   }
 }
 
 /** A passed brief whose script failed, with the backend's plain reason. */
-export function scriptFailedCard(reason: string, factCount: number): CardOut {
+export function scriptFailedCard(
+  reason: string,
+  factCount: number,
+  angle: AngleOnCard = NO_ANGLE
+): CardOut {
   return {
     column: "brief_ready",
     state: "script_failed",
     step: null,
     reason,
     fact_count: factCount,
+    ...angle,
   }
 }
 
-export function scriptReadyCard(factCount: number): CardOut {
+export function scriptReadyCard(
+  factCount: number,
+  angle: AngleOnCard = NO_ANGLE
+): CardOut {
   return {
     column: "script_ready",
     state: "script_ready",
     step: null,
     reason: null,
     fact_count: factCount,
+    ...angle,
   }
 }
 
 export function failedChecksCard(
   reason: string,
-  factCount: number | null
+  factCount: number | null,
+  angle: AngleOnCard = NO_ANGLE
 ): CardOut {
   return {
     column: "researching",
@@ -117,16 +209,21 @@ export function failedChecksCard(
     step: null,
     reason,
     fact_count: factCount,
+    ...angle,
   }
 }
 
-export function couldntFinishCard(reason: string): CardOut {
+export function couldntFinishCard(
+  reason: string,
+  angle: AngleOnCard = NO_ANGLE
+): CardOut {
   return {
     column: "researching",
     state: "couldnt_finish",
     step: null,
     reason,
     fact_count: null,
+    ...angle,
   }
 }
 
@@ -179,6 +276,11 @@ export function briefItem({
     finished_at: finished,
     facts_judged: hasPassedBrief(card.state),
     judged_with: null,
+    angle_question: card.angle_question,
+    angle_source: card.angle_source,
+    angle_attempt: card.angle_attempt,
+    first_angle_question: card.first_angle_question,
+    first_angle_failure: card.first_angle_failure,
     card,
   }
 }
@@ -241,7 +343,32 @@ export function sampleScript(promptVersion: number): ScriptOut {
 }
 
 /**
- * A ready brief as the gate leaves it: a summary and angle, key points, facts with their quotes
+ * The octopus brief written the angle-first way: it answers `angle.angle_question` (and has no
+ * angle), with a one-sentence answer citing its facts.
+ */
+export function questionBrief(
+  topic: string,
+  angle: QuestionOnBrief
+): { brief: BriefDocOut; removedFacts: RemovedFactOut[] } {
+  const { brief, removedFacts } = octopusBrief(topic)
+  return {
+    brief: {
+      ...brief,
+      angle: null,
+      // Only the question and who asked it: the try and the first angle are the card's.
+      angle_question: angle.angle_question,
+      angle_source: angle.angle_source,
+      answer: {
+        text: "Two hearts push blood through the gills and the third sends it round the body, because their copper-based blood carries oxygen less well.",
+        claim_ids: ["c1", "c2"],
+      },
+    },
+    removedFacts,
+  }
+}
+
+/**
+ * A ready brief as the gate leaves it (an old one, made before angle first): a summary and angle, key points, facts with their quotes
  * and sources (one marked unsure), a caveat, and one fact the gate removed.
  */
 export function octopusBrief(topic: string): {
@@ -261,6 +388,10 @@ export function octopusBrief(topic: string): {
         text: "The systemic heart stops while an octopus swims, which is why they would rather crawl.",
         claim_ids: ["c3"],
       },
+      // An old brief: written before angle first, so it has an angle and no question.
+      angle_question: null,
+      angle_source: null,
+      answer: null,
       key_points: [
         {
           id: "k1",

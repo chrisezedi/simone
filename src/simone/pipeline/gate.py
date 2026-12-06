@@ -29,7 +29,7 @@ from simone.evals.judges.grounding import GroundingResult, ground_claim
 from simone.llm.errors import LLMCallError
 from simone.pipeline.jev import JevError, PassageSupport, support_wording_id
 from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.schemas import Brief, Claim, GatedBrief
+from simone.pipeline.schemas import Brief, Cited, Claim, GatedBrief
 from simone.pipeline.validate import cited_elements, reference_problems
 from simone.search.exa_search import SearchError
 
@@ -211,17 +211,23 @@ def _judge_one(
 
 
 def deleted_elements(brief: Brief, removed: set[str]) -> list[str]:
-    """Every summary, angle, key point and caveat that cited a removed fact, by the original
+    """Every summary, angle, answer, key point and caveat that cited a removed fact, by the original
     citations (never "fixed" by taking the id out: its wording may carry the fact)."""
     return [name for name, ids in cited_elements(brief) if removed.intersection(ids)]
 
 
 def remove_facts(brief: Brief, removed: set[str]) -> GatedBrief:
     """Code-only removal: drop the removed facts, every element that cited one, and the sources
-    no remaining fact cites. Raises ``ValidationError`` if what is left is not a v2 brief."""
+    no remaining fact cites. Raises ``ValidationError`` if what is left is not a v2 brief.
+
+    An answer that cited a removed fact is deleted like the summary; it never fails the brief.
+    The question it answered stays."""
 
     def keeps(ids: list[str]) -> bool:
         return not removed.intersection(ids)
+
+    def kept_or_none(cited: Cited | None) -> Cited | None:
+        return cited if cited is not None and keeps(cited.claim_ids) else None
 
     claims = [c for c in brief.claims if c.id not in removed]
     cited_sources = {sid for c in claims for sid in c.source_ids}
@@ -229,12 +235,15 @@ def remove_facts(brief: Brief, removed: set[str]) -> GatedBrief:
         topic=brief.topic,
         topic_type=brief.topic_type,
         researched_at=brief.researched_at,
-        summary=brief.summary if keeps(brief.summary.claim_ids) else None,
-        angle=brief.angle if keeps(brief.angle.claim_ids) else None,
+        summary=kept_or_none(brief.summary),
+        angle=kept_or_none(brief.angle),
         claims=claims,
         key_points=[k for k in brief.key_points if keeps(k.claim_ids)],
         caveats=[c for c in brief.caveats if keeps(c.claim_ids)],
         sources=[s for s in brief.sources if s.id in cited_sources],
+        angle_question=brief.angle_question,
+        angle_source=brief.angle_source,
+        answer=kept_or_none(brief.answer),
     )
 
 

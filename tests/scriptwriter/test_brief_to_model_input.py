@@ -5,6 +5,7 @@ the airplane-mode brief has two disputed facts (C1, C6) backed by two ``apple.co
 author, and the WeatherNext brief has no summary.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -104,6 +105,7 @@ class ModelCaveat(BaseModel):
 class ModelBrief(BaseModel):
     model_config = ConfigDict(extra="forbid")
     topic: str
+    question: str | None = None
     topic_type: str
     facts: list[ModelFact]
     caveats: list[ModelCaveat]
@@ -338,3 +340,65 @@ def test_the_named_error_message_is_short_and_does_not_echo_the_brief() -> None:
 
     assert len(str(raised_error.value)) < 500
     assert "a secret value from the brief" not in str(raised_error.value)
+
+
+# --- old briefs keep exactly the input they had (angle first, ADR 0041) -------------------------
+
+# SHA-256 of each fixture's model input, taken before briefs could carry a question
+# (2026-12-04). An old brief's input must stay byte for byte the same.
+OLD_BRIEF_MODEL_INPUT_SHA256 = {
+    "airplane_mode_brief.json": "5ff66c9066dbf951fe13c1e25d744fab1a80ef4faa195346c0e112de725f766d",
+    "weathernext_brief.json": "55a0dd4f3a1dcba59d2f301134758c1c6fd9f9011506ee074a5dd5ae3fcf78fb",
+}
+
+
+@pytest.mark.parametrize("file_name", sorted(OLD_BRIEF_MODEL_INPUT_SHA256))
+def test_an_old_briefs_model_input_is_byte_for_byte_unchanged(file_name: str) -> None:
+    model_input_text = build_model_input_from_brief(load_brief_fixture(file_name))
+    digest = hashlib.sha256(model_input_text.encode("utf-8")).hexdigest()
+    assert digest == OLD_BRIEF_MODEL_INPUT_SHA256[file_name]
+
+
+def answering_a_question(brief: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """The brief turned into an angle-first one (schema v4): no angle, a question and its answer."""
+    brief["angle"] = None
+    brief["angle_question"] = "Why must phones be in airplane mode on a plane?"
+    brief["angle_source"] = "owner"
+    brief["answer"] = {"text": "Simone's own answer sentence.", "claim_ids": ["C1"]}
+    return brief
+
+
+def test_a_brief_that_answers_a_question_sends_the_question() -> None:
+    model_brief = read_brief_block(
+        build_model_input_from_brief(answering_a_question(airplane_mode_brief()))
+    )
+
+    assert model_brief.question == "Why must phones be in airplane mode on a plane?"
+
+
+def test_the_question_comes_right_after_the_topic() -> None:
+    model_input_text = build_model_input_from_brief(answering_a_question(airplane_mode_brief()))
+    json_text = model_input_text.split("<brief>", 1)[1].rsplit("</brief>", 1)[0]
+
+    field_names = list(json.loads(json_text))
+    assert field_names[:3] == ["topic", "question", "topic_type"]
+
+
+def test_a_brief_that_answers_a_question_never_sends_simones_answer_summary_or_key_points() -> None:
+    brief = answering_a_question(airplane_mode_brief())
+    fixture_brief = FixtureBrief.model_validate(brief)
+    model_input_text = build_model_input_from_brief(brief)
+
+    assert "Simone's own answer sentence." not in model_input_text
+    assert fixture_brief.summary is not None
+    assert fixture_brief.summary.text not in model_input_text
+    for left_out_field_name in ("answer", "summary", "key_points", "angle_source"):
+        assert f'"{left_out_field_name}"' not in model_input_text
+
+
+def test_a_brief_with_an_empty_question_sends_the_old_input() -> None:
+    old_model_input = build_model_input_from_brief(airplane_mode_brief())
+    brief = airplane_mode_brief()
+    brief["angle_question"] = "  "
+
+    assert build_model_input_from_brief(brief) == old_model_input

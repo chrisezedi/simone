@@ -25,18 +25,23 @@ from simone.video.make_video_job import (
     make_video,
 )
 from simone.video.media_checks import ProbedMedia, ProbedStream
+from simone.video.openrouter_media_client import MediaCallError
 from simone.video.start_video import start_video
 from simone.video.video_steps import VideoStep, VideoStepError
+from simone.video.voice_transcript import SpokenWord, VoiceTranscript
 from tests.db.test_scripts_repo import make_finished_brief
 from tests.scriptwriter.test_write_script import make_script
+from tests.video.test_audio_mix import FakeMixer
 from tests.video.test_finding_pictures import (
     GOOD_PICTURE,
     FakeChooser,
+    FakeCommons,
     FakeLibrary,
     FakePictureMaker,
     fits,
     photo,
 )
+from tests.video.test_music import LIBRARY, write_library
 
 # The script's narration, "What does airplane mode really do? Now you know.", is 48
 # characters: 3 s of voice is a plausible 16 characters a second.
@@ -70,14 +75,37 @@ class FakeNarrator:
         return f"AUDIO:{VOICE_SECONDS}".encode()
 
 
+HEARD_WORDS = ["What", "does", "airplane", "mode", "really", "do?", "Now", "you", "know."]
+
+
+@dataclass
+class FakeTranscriber:
+    """Hears the script's words, 0.3 s apart; ``fails`` makes it fail instead."""
+
+    fails: bool = False
+    calls: int = 0
+
+    def transcribe_words(self, audio: bytes, *, audio_format: str, model: str) -> VoiceTranscript:
+        self.calls += 1
+        if self.fails:
+            raise MediaCallError("http", "down", 503)
+        add_cost("llm", 0.001)
+        words = [
+            SpokenWord(text=text, start=index * 0.3, end=index * 0.3 + 0.3)
+            for index, text in enumerate(HEARD_WORDS)
+        ]
+        return VoiceTranscript(words=words, cost_usd=0.001)
+
+
 @dataclass
 class FakeRenderer:
     failures: list[BaseException] = field(default_factory=list)
     renders: int = 0
+    pages: list[str] = field(default_factory=list)
 
     def render(self, project_dir: Path, output_path: Path, should_stop: object) -> None:
         self.renders += 1
-        assert (project_dir / "index.html").is_file()
+        self.pages.append((project_dir / "index.html").read_text())
         if self.failures:
             raise self.failures.pop(0)
         output_path.write_bytes(f"VIDEO:{VIDEO_SECONDS}".encode())
@@ -103,6 +131,8 @@ class Setup:
     library: FakeLibrary
     narrator: FakeNarrator
     renderer: FakeRenderer
+    transcriber: FakeTranscriber
+    mixer: FakeMixer
     work_dir: Path
     videos_dir: Path
 
@@ -112,16 +142,22 @@ def setup(session: Session, migrated_engine: sa.Engine, tmp_path: Path) -> Setup
     library = FakeLibrary({"cat pushing glass": [photo("a"), photo("b")]})
     narrator = FakeNarrator()
     renderer = FakeRenderer()
+    transcriber = FakeTranscriber()
+    mixer = FakeMixer()
+    write_library(tmp_path / "music", LIBRARY)
     tools = VideoAgentTools(
         pictures=PictureFindingTools(
             library=library,
+            commons=FakeCommons(),
             chooser=FakeChooser(fits()),
             picture_maker=FakePictureMaker([GOOD_PICTURE] * 4),
             ai_picture_model="google/gemini-nano-banana-2.1",
             probe=fake_probe,
         ),
         narrator=narrator,
+        transcriber=transcriber,
         renderer=renderer,
+        audio_mixer=mixer,
         probe=fake_probe,
     )
     deps = VideoJobDeps(
@@ -130,9 +166,19 @@ def setup(session: Session, migrated_engine: sa.Engine, tmp_path: Path) -> Setup
         tracer=NoopVideoTracer(),
         voice=VIDEO_VOICE,
         videos_dir=tmp_path / "Simone Videos",
+        music_dir=tmp_path / "music",
         today=lambda: date(2026, 12, 3),
     )
-    return Setup(deps, library, narrator, renderer, tmp_path / "work", tmp_path / "Simone Videos")
+    return Setup(
+        deps,
+        library,
+        narrator,
+        renderer,
+        transcriber,
+        mixer,
+        tmp_path / "work",
+        tmp_path / "Simone Videos",
+    )
 
 
 def finish_the_script(session: Session, brief_id: str) -> None:
@@ -170,8 +216,15 @@ def test_a_full_run_saves_the_video_and_its_credits(session: Session, setup: Set
     assert video.status == "ready"
     assert video.video_path == str(folder / "Airplane mode.mp4")
     assert video.credits is not None and len(video.credits) == 2
-    assert video.notes == ["Frames timed roughly"]
-    assert float(video.cost_usd or 0) == pytest.approx(0.01)
+    assert video.notes is not None
+    assert "Frames timed exactly from the voice's words (100% heard)" in video.notes
+    assert 'Music: "Easy Lemon" (Kevin MacLeod, incompetech.com)' in video.notes
+    assert "Loudness: -14.0 LUFS, true peak -1.0 dBTP" in video.notes
+    assert 'Music: "Easy Lemon" Kevin MacLeod' in (folder / "credits.txt").read_text()
+    page = setup.renderer.pages[0]
+    assert 'class="clip caption-group' in page  # exact timing: captions
+    assert 'src="assets/mixed-audio.wav"' in page
+    assert float(video.cost_usd or 0) == pytest.approx(0.011)  # the voice and its transcript
     assert video.file_bytes == len(f"VIDEO:{VIDEO_SECONDS}")
     assert not (setup.work_dir / brief_id).exists()  # the working folder is deleted
     assert setup.narrator.texts == ["What does airplane mode really do? Now you know."]
@@ -195,7 +248,7 @@ def test_a_failed_render_is_recorded_and_a_retry_skips_the_finished_steps(
         "rendering",
         "Couldn't render: it took longer than 2 s",
     )
-    assert float(video.cost_usd or 0) == pytest.approx(0.01)  # what it had spent so far
+    assert float(video.cost_usd or 0) == pytest.approx(0.011)  # what it had spent so far
     searches_before = len(setup.library.searches)
 
     assert start_video(session, brief_id, setup.work_dir).outcome == "resumed"
@@ -212,7 +265,35 @@ def test_a_failed_render_is_recorded_and_a_retry_skips_the_finished_steps(
     ]
     assert len(setup.library.searches) == searches_before  # no picture was searched again
     assert len(setup.narrator.texts) == 1  # the voice wasn't paid for twice
+    assert setup.transcriber.calls == 1  # nor its transcript
+    assert len(setup.mixer.calls) == 1  # the saved mix was reused
     assert setup.renderer.renders == 2
+
+
+def test_a_voice_that_cant_be_transcribed_still_makes_a_roughly_timed_video(
+    session: Session, setup: Setup
+) -> None:
+    brief_id = brief_ready_to_film(session, setup)
+    setup.transcriber.fails = True
+
+    outcome = make_video(brief_id, setup.deps)
+
+    assert outcome.status == "ready"
+    assert "Frames timed roughly: the voice couldn't be transcribed" in outcome.notes
+    assert 'class="clip caption-group' not in setup.renderer.pages[0]  # rough: no captions
+
+
+def test_music_that_cant_be_used_never_fails_the_video(session: Session, setup: Setup) -> None:
+    brief_id = brief_ready_to_film(session, setup)
+    setup.mixer.always_fails = True
+
+    outcome = make_video(brief_id, setup.deps)
+
+    assert outcome.status == "ready"
+    assert "Loudness not adjusted: the audio couldn't be mixed" in outcome.notes
+    assert 'src="assets/voice.mp3"' in setup.renderer.pages[0]
+    assert outcome.saved is not None
+    assert "Music:" not in outcome.saved.credits_path.read_text()
 
 
 def test_a_missing_voice_is_redone_alone(session: Session, setup: Setup) -> None:
@@ -225,8 +306,14 @@ def test_a_missing_voice_is_redone_alone(session: Session, setup: Setup) -> None
     progress = RecordedProgress()
     make_video(brief_id, setup.deps, progress=progress)
 
-    assert progress.events[:2] == [("skipped", "finding_pictures"), ("started", "voicing")]
+    assert progress.events[:3] == [
+        ("skipped", "finding_pictures"),
+        ("started", "voicing"),
+        ("started", "timing"),  # a new voice: nothing timed or mixed from the old one is kept
+    ]
     assert len(setup.narrator.texts) == 2
+    assert setup.transcriber.calls == 2
+    assert len(setup.mixer.calls) == 2
 
 
 def test_an_unexpected_crash_still_releases_the_video(session: Session, setup: Setup) -> None:
@@ -271,3 +358,23 @@ def test_a_stop_request_ends_it_between_steps(session: Session, setup: Setup) ->
     video = get_video_for_brief(session, brief_id)
     assert video is not None
     assert (video.failed_step, video.failure_reason) == ("finding_pictures", "Interrupted")
+
+
+def test_closest_and_reused_pictures_get_a_note() -> None:
+    from simone.video.make_video_job import picture_notes
+
+    first = FramePicture(
+        frame_number=1,
+        file_name="frame-01.jpg",
+        kind="closest_photo",
+        focal_x=0.5,
+        focal_y=0.5,
+        credit=None,
+        ai_model=None,
+        search_phrases=[],
+    )
+    reused = first.model_copy(update={"frame_number": 2, "kind": "reused", "reused_from_frame": 1})
+    assert picture_notes([first, reused]) == [
+        "Frame 1: closest photo used, not a perfect fit",
+        "Frame 2: nothing fitted, so frame 1's picture is shown again",
+    ]

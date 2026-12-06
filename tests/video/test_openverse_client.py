@@ -91,3 +91,19 @@ def test_a_download_returns_the_bytes_or_none() -> None:
     assert (downloaded.data, downloaded.content_type) == (b"jpeg", "image/jpeg")
     assert client.download("https://x/2.jpg") is None
     assert client.download("https://x/3.jpg") is None
+
+
+def test_a_search_leaves_out_flickr_unless_asked() -> None:
+    client, harness = build(
+        httpx2.Response(200, json={"results": [{**RESULT, "source": "wikimedia"}]}),
+        httpx2.Response(200, json={"results": [{**RESULT, "source": "flickr"}]}),
+    )
+    [narrowed] = client.search_photos("cat")
+    assert narrowed.source == "wikimedia"
+    assert harness.requests[0].url.params["excluded_source"] == "flickr"
+    assert harness.requests[0].url.params["license"] == "by,cc0,pdm"
+
+    [with_flickr] = client.search_photos("cat", allow_flickr=True)
+    assert with_flickr.source == "flickr"
+    assert "excluded_source" not in harness.requests[1].url.params
+    assert harness.requests[1].url.params["license"] == "by,cc0,pdm"

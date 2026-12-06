@@ -2,7 +2,9 @@
 
 Every search asks only for photographs under CC BY, CC0 or the Public Domain Mark (no BY-SA,
 BY-ND or NC: owner decision), not marked mature, 20 at a time (the most allowed without a
-key). Without a key Openverse allows 100 requests a minute and 1,000 a day; a 429 means one of
+key), and leaves out Flickr unless asked (Flickr uploaders set their own licences, which
+Openverse can't vouch for: the likely route of an agency photo marked CC). Without a key
+Openverse allows 100 requests a minute and 1,000 a day; a 429 means one of
 those limits was reached, and the video fails plainly rather than waiting.
 
 The same client downloads thumbnails and full photos, with a generic User-Agent (Openverse
@@ -26,6 +28,7 @@ USER_AGENT = "simone-video-agent/0.1"
 TIMEOUT_SECONDS = 30.0
 RESULTS_PER_SEARCH = 20  # the most an anonymous search may ask for
 ALLOWED_LICENCES = "by,cc0,pdm"
+UNRELIABLE_LICENCE_SOURCE = "flickr"
 MAX_DOWNLOAD_BYTES = 25_000_000
 
 
@@ -49,6 +52,7 @@ class OpenversePhoto(_Lenient):
     width: int | None = None
     height: int | None = None
     filetype: str | None = None
+    source: str | None = None  # where Openverse found it, e.g. "flickr" or "wikimedia"
 
 
 class _SearchResults(_Lenient):
@@ -80,9 +84,10 @@ class OpenverseClient:
         self._http = http_client or httpx2.Client(timeout=TIMEOUT_SECONDS)
         self._sleep = sleep
 
-    def search_photos(self, phrase: str) -> list[OpenversePhoto]:
-        """One search for ``phrase``. Raises ``OpenverseLimitReachedError`` on a 429 and
-        ``OpenverseUnavailableError`` when Openverse keeps failing."""
+    def search_photos(self, phrase: str, *, allow_flickr: bool = False) -> list[OpenversePhoto]:
+        """One search for ``phrase``, without Flickr unless ``allow_flickr``. Raises
+        ``OpenverseLimitReachedError`` on a 429 and ``OpenverseUnavailableError`` when Openverse
+        keeps failing."""
         params = {
             "q": phrase,
             "license": ALLOWED_LICENCES,
@@ -90,6 +95,8 @@ class OpenverseClient:
             "mature": "false",
             "page_size": str(RESULTS_PER_SEARCH),
         }
+        if not allow_flickr:
+            params["excluded_source"] = UNRELIABLE_LICENCE_SOURCE
         outcome = call_with_retry_rules(lambda: self._search_once(params), sleep=self._sleep)
         if isinstance(outcome, CallFailure):
             logger.error("Openverse search for %r failed: %s", phrase, outcome.detail)

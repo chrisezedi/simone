@@ -206,6 +206,8 @@ def describe_removed_parts(v2_item: DatasetV2Item) -> str:
         descriptions.append("the summary")
     if removed_parts.was_angle_removed:
         descriptions.append("the angle")
+    if removed_parts.was_answer_removed:
+        descriptions.append("the answer")
     if removed_parts.key_point_ids:
         descriptions.append(f"key points {', '.join(removed_parts.key_point_ids)}")
     if removed_parts.caveat_texts:

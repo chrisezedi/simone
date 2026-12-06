@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.schemas import Brief, Claim
+from simone.pipeline.schemas import Brief, Cited, Claim
 from simone.pipeline.search_stage import SourceDoc
 from simone.rulebook import reviewer_criteria
 
@@ -22,7 +22,7 @@ MAX_TEXT = 400
 
 # In the output schema as a JSON-schema pattern (supported in strict mode), so the model cannot
 # emit a bad target and one bad item cannot fail the whole review.
-TARGET_PATTERN = r"^(?:summary|angle|K\d+|C\d+|caveat \d+)$"
+TARGET_PATTERN = r"^(?:summary|angle|answer|K\d+|C\d+|caveat \d+)$"
 _CLOSING_TAG = re.compile(r"</(\s*(?:claim|claims|draft|quote|source|item))", re.IGNORECASE)
 
 
@@ -107,11 +107,19 @@ def _claim_element(claim: Claim, sources: dict[str, SourceDoc]) -> str:
     return f"<claim {head}>\n{body}\n</claim>"
 
 
+def _optional_cited_element(label: str, cited: Cited | None, claims: dict[str, Claim]) -> list[str]:
+    """The item for a part only some briefs have (an old brief's angle, a new brief's answer)."""
+    if cited is None:
+        return []
+    return [_cited_element(label, cited.text, cited.claim_ids, claims)]
+
+
 def _user_message(brief: Brief, sources: dict[str, SourceDoc]) -> str:
     claims = {claim.id: claim for claim in brief.claims}
     items = [
         _cited_element("summary", brief.summary.text, brief.summary.claim_ids, claims),
-        _cited_element("angle", brief.angle.text, brief.angle.claim_ids, claims),
+        *_optional_cited_element("angle", brief.angle, claims),
+        *_optional_cited_element("answer", brief.answer, claims),
         *(_cited_element(kp.id, kp.text, kp.claim_ids, claims) for kp in brief.key_points),
         *(
             _cited_element(f"caveat {i}", caveat.text, caveat.claim_ids, claims)

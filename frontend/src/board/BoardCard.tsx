@@ -4,6 +4,7 @@ import type { BriefSummaryOut } from "@/api/generated"
 import { cn } from "@/lib/utils"
 
 import {
+  angleShown,
   badgeText,
   cardLabel,
   displayFor,
@@ -60,6 +61,11 @@ export const BoardCard = memo(function BoardCard({
     !inProgress && card.state !== "ready" && card.state !== "script_ready"
   const scriptAction = scriptActionFor(card.state)
   const facts = factLine(card.fact_count)
+  const angle = angleShown(
+    card.angle_question,
+    card.angle_source,
+    card.angle_attempt
+  )
 
   const body = (
     <>
@@ -79,6 +85,13 @@ export const BoardCard = memo(function BoardCard({
           />
         )}
       </div>
+      {angle !== null && (
+        // The question the brief answers, under the topic, with who asked it.
+        <p className="-mt-1 text-sm break-words text-ink-soft">
+          <span className="font-medium">{`${angle.label}:`}</span>{" "}
+          <span className="text-ink">{angle.question}</span>
+        </p>
+      )}
       {running ? (
         // Track beside the label on a wide card, above it on a narrow one (same on every card).
         <div className="flex flex-col items-start gap-1.5 @md:flex-row @md:items-center @md:gap-2.5">

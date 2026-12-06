@@ -2,12 +2,19 @@
 
 Where it sits in the flow: **brief → model input** → script → storyboard markdown → Langfuse.
 
-The model gets only what the script rules need (ADR 0019): the topic, the topic type, each
-fact (ID, text, hook and disputed flags, quotes, and its sources' names), and the caveats. A
-source's page title is added only when the source backs a disputed fact, so the model can tell
-apart two pages from the same publisher when it credits each side. Simone's summary, angle and
-key points are never sent: they are her unchecked wording, and the angle is the scriptwriter's
-job. Links, dates, corroboration and the research date are left out because no rule uses them.
+The model gets only what the script rules need (ADR 0019): the topic, the question the video
+answers (angle-first briefs only), the topic type, each fact (ID, text, hook and disputed flags,
+quotes, and its sources' names), and the caveats. A source's page title is added only when the
+source backs a disputed fact, so the model can tell apart two pages from the same publisher when
+it credits each side.
+
+The question is the one piece of Simone's wording that is sent (ADR 0041): it makes no claim of
+fact, it is the question the research was aimed at, and the script must answer it. Simone's
+answer, summary, angle and key points are never sent: they are her unchecked wording, and the
+scriptwriter writes its own answer from the checked facts. A brief with no question (every brief
+from before angle first) gets exactly the input it had before, and the scriptwriter chooses the
+angle itself. Links, dates, corroboration and the research date are left out because no rule
+uses them.
 
 The brief data is sent as JSON inside a ``<brief>`` block. Quotes are web text, so a closing
 ``</brief>`` tag inside them is neutralised and can't end the block early (as ``untrusted.py``
@@ -86,6 +93,9 @@ class CaveatForModel(StrictModelInputPart):
 
 class BriefForModel(StrictModelInputPart):
     topic: str
+    # The question this video answers. Placed right after the topic, and left out of the JSON
+    # when the brief has none, so an old brief's input stays byte for byte the same.
+    question: str | None = None
     topic_type: str
     facts: list[FactForModel]
     caveats: list[CaveatForModel]
@@ -175,10 +185,18 @@ def build_brief_for_model(gated_brief: GatedBrief) -> BriefForModel:
         caveats_for_model.append(build_caveat_for_model(caveat))
     return BriefForModel(
         topic=gated_brief.topic,
+        question=read_question_or_none(gated_brief),
         topic_type=gated_brief.topic_type,
         facts=facts_for_model,
         caveats=caveats_for_model,
     )
+
+
+def read_question_or_none(gated_brief: GatedBrief) -> str | None:
+    """The brief's angle question, or None when it has none (or only blank text)."""
+    if gated_brief.angle_question is None or not gated_brief.angle_question.strip():
+        return None
+    return gated_brief.angle_question
 
 
 def find_source_ids_backing_disputed_facts(facts: list[Claim]) -> set[str]:

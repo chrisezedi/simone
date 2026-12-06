@@ -694,6 +694,55 @@ class TestJudgedSaves:
         session.rollback()
 
 
+def with_question(brief: Brief) -> Brief:
+    """``brief`` as a brief that answers a question (schema v3 before the gate, v4 after)."""
+    return brief.model_copy(
+        update={
+            "angle": None,
+            "angle_question": "Why do we procrastinate?",
+            "angle_source": "owner",
+            "answer": Cited(text="An answer.", claim_ids=["C1"]),
+        }
+    )
+
+
+class TestSchemaVersion:
+    """``complete_brief`` stores the version that says whether the brief was gated and whether
+    it answers a question: 1 and 2 as before, 3 and 4 with a question."""
+
+    def stored_version(self, session: Session, brief: Brief | GatedBrief) -> int:
+        brief_id = new_brief(session)
+        complete_brief(
+            session, brief_id, brief=brief, passed=True, verdicts=[],
+            rulebook_version=1, pins=PINS,
+        )  # fmt: skip
+        record = get_brief(session, brief_id)
+        assert record is not None
+        return record.schema_version
+
+    def test_an_ungated_brief_with_a_question_is_version_3(self, session: Session) -> None:
+        assert self.stored_version(session, with_question(make_brief())) == 3
+
+    def test_a_gated_brief_with_a_question_is_version_4(self, session: Session) -> None:
+        gated = GatedBrief.model_validate(with_question(make_brief()).model_dump(mode="json"))
+        assert self.stored_version(session, gated) == 4
+
+    def test_briefs_without_a_question_keep_versions_1_and_2(self, session: Session) -> None:
+        assert self.stored_version(session, make_brief()) == 1
+        assert self.stored_version(session, gated_brief()) == 2
+
+    def test_a_brief_with_a_question_reads_back_whole(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        brief = with_question(make_brief())
+        complete_brief(
+            session, brief_id, brief=brief, passed=True, verdicts=[],
+            rulebook_version=1, pins=PINS,
+        )  # fmt: skip
+        record = get_brief(session, brief_id)
+        assert record is not None and record.brief is not None
+        assert record.brief.model_dump() == brief.model_dump()
+
+
 class TestGetBrief:
     def test_missing_returns_none(self, session: Session) -> None:
         assert get_brief(session, "b_missing") is None

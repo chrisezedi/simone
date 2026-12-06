@@ -15,8 +15,16 @@ from typing import Literal, Protocol
 from langfuse.api.core.api_error import ApiError
 from langfuse.model import ChatPromptClient, TextPromptClient
 
+# The research prompts before angle first. They stay in Langfuse, untouched, for old code; the
+# run no longer fetches them.
 PLAN_PROMPT = "simone/plan"
 EXTRACT_PROMPT = "simone/extract"
+# Angle first (ADR 0040). A changed prompt gets a new name, so old code never runs a new prompt
+# and new code never runs an old one.
+PLAN_ANGLE_PROMPT = "simone/plan_angle"
+CHOOSE_ANGLE_PROMPT = "simone/choose_angle"
+TARGET_QUERIES_PROMPT = "simone/target_queries"
+EXTRACT_FOR_QUESTION_PROMPT = "simone/extract_for_question"
 CROSS_CHECK_PROMPT = "simone/cross_check"
 REFLECT_PROMPT = "simone/reflect"
 REVISE_PROMPT = "simone/revise"

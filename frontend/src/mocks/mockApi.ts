@@ -10,14 +10,21 @@ import type {
 
 import {
   API_ERRORS,
+  NO_ANGLE,
   REASONS,
+  type AngleOnCard,
+  type QuestionOnBrief,
   briefDetail,
   briefItem,
   couldntFinishCard,
   failedChecksCard,
   octopusBrief,
+  ownerQuestion,
+  questionBrief,
   readyCard,
   runningCard,
+  simonesAngle,
+  simonesSecondAngle,
   TOTAL_STEPS,
 } from "./fixtures"
 import { hasPassedBrief } from "@/board/cardDisplay"
@@ -31,6 +38,11 @@ import { hasPassedBrief } from "@/board/cardDisplay"
  * - Add topic: a topic containing "reject" is refused with 400 (as is one over 200 characters),
  *   "not running" or "shutdown" with the API's two 503s, and "unreachable" gets no answer at all;
  *   any other topic starts a normal run. The refusal words are the backend's own (`API_ERRORS`).
+ * - Angle first: a topic ending in "?" shows as "Your question" from the start, as the backend
+ *   decides it in code; any other new topic gets a sample "Simone's angle" once step 1 is done.
+ * - Simone's second angle: one topic is researched on its second try (and then fails, naming the
+ *   second question), and one ready brief passed on its second try; both panels name the first
+ *   angle and why it didn't work.
  */
 
 const WAIT_MS = 3000 // "Waiting to start" before step 1
@@ -48,6 +60,27 @@ type Flow = {
   /** The last step reached before the run ends. */
   lastStep: number
   ending: Ending
+  /** The question the brief answers; `NO_ANGLE` for an old brief. */
+  angle: AngleOnCard
+}
+
+/** The step after which the question shows: the owner's at once, Simone's once planning is done. */
+function angleShownFromStep(angle: AngleOnCard): number {
+  return angle.angle_source === "simone" ? 2 : 0
+}
+
+/** The card with the flow's question on it, once the run has reached the point it is known. */
+function withAngle(card: CardOut, flow: Flow, step: number): CardOut {
+  return step >= angleShownFromStep(flow.angle)
+    ? { ...card, ...flow.angle }
+    : card
+}
+
+/** A new topic's question in mock mode: the owner's when it ends in "?", else a sample angle. */
+function mockAngleFor(topic: string): AngleOnCard {
+  return topic.endsWith("?")
+    ? ownerQuestion(topic)
+    : simonesAngle(`What is a sample question about “${topic}”?`)
 }
 
 /** A list item whose card is deliberately outside the generated unions. */
@@ -66,16 +99,24 @@ function typedFlowItem(flow: Flow, now: number): BriefSummaryOut | null {
   const elapsed = now - flow.startedAt
   const createdAt = new Date(flow.startedAt)
   const base = { id: flow.id, topic: flow.topic, createdAt }
-  if (elapsed < WAIT_MS) return briefItem({ ...base, card: runningCard(null) })
+  if (elapsed < WAIT_MS)
+    return briefItem({ ...base, card: withAngle(runningCard(null), flow, 0) })
   const step = Math.floor((elapsed - WAIT_MS) / STEP_MS) + 1
   if (step <= flow.lastStep)
-    return briefItem({ ...base, card: runningCard(step) })
+    return briefItem({
+      ...base,
+      card: withAngle(runningCard(step), flow, step),
+    })
 
   const finishedAt = new Date(
     flow.startedAt + WAIT_MS + flow.lastStep * STEP_MS
   )
   if (flow.ending.kind === "card")
-    return briefItem({ ...base, card: flow.ending.card, finishedAt })
+    return briefItem({
+      ...base,
+      card: withAngle(flow.ending.card, flow, flow.lastStep + 1),
+      finishedAt,
+    })
   return null
 }
 
@@ -110,8 +151,15 @@ function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
  * removed one), so mock mode never passes off made-up research as real.
  */
 function mockBrief(item: BriefSummaryOut): BriefOut {
+  const angle: QuestionOnBrief = {
+    angle_question: item.angle_question,
+    angle_source: item.angle_source,
+  }
   if (item.topic.toLowerCase().includes("octopus")) {
-    const { brief, removedFacts } = octopusBrief(item.topic)
+    const { brief, removedFacts } =
+      angle.angle_question === null
+        ? octopusBrief(item.topic)
+        : questionBrief(item.topic, angle)
     return briefDetail(item, brief, removedFacts)
   }
   return briefDetail(
@@ -125,6 +173,14 @@ function mockBrief(item: BriefSummaryOut): BriefOut {
         claim_ids: ["c1"],
       },
       angle: null,
+      ...angle,
+      answer:
+        angle.angle_question === null
+          ? null
+          : {
+              text: "A sample answer: in mock mode every question gets this one.",
+              claim_ids: ["c1"],
+            },
       key_points: [],
       claims: [
         {
@@ -194,10 +250,11 @@ export function createMockApi(loadedAt: number): MockApi {
     topic: string,
     startedAt: number,
     lastStep: number,
-    ending: Ending
+    ending: Ending,
+    angle: AngleOnCard = NO_ANGLE
   ) => {
     const id = newId()
-    flows.push({ id, topic, startedAt, lastStep, ending })
+    flows.push({ id, topic, startedAt, lastStep, ending, angle })
     return id
   }
 
@@ -221,27 +278,71 @@ export function createMockApi(loadedAt: number): MockApi {
     briefItem({
       id: "b_mock_0003",
       topic: "Why octopuses have three hearts",
-      card: readyCard(14),
+      card: readyCard(14, ownerQuestion("Why octopuses have three hearts")),
       createdAt: new Date(old + 2 * 60 * 60_000),
       finishedAt: new Date(old + 2 * 60 * 60_000 + 4 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0004",
+      topic: "Hidden rules of Antarctic stamp collecting",
+      card: readyCard(
+        9,
+        simonesSecondAngle(
+          "Why do collectors prize stamps posted in Antarctica?",
+          "Which Antarctic stamp sold for the most in 2026?",
+          "Not enough facts found"
+        )
+      ),
+      createdAt: new Date(old + 3 * 60 * 60_000),
+      finishedAt: new Date(old + 3 * 60 * 60_000 + 7 * 60_000),
     }),
   ]
 
   // Staggered so they don't all move at once. All are already under way when the page loads: the
   // board only learns of a new topic from the full list (on open, focus, or after Add topic), as
   // with the real API, where topics are only added through the board.
-  startFlow("How bees choose a new home", loadedAt, TOTAL_STEPS, {
-    kind: "card",
-    card: readyCard(12),
-  })
-  startFlow("The history of the paperclip", loadedAt - 1500, TOTAL_STEPS, {
-    kind: "card",
-    card: failedChecksCard(REASONS.FACTS_FAILED, 6),
-  })
-  startFlow("Lost cities of the Kalahari", loadedAt - 3000, 2, {
-    kind: "card",
-    card: couldntFinishCard(REASONS.NOT_ENOUGH_SOURCES),
-  })
+  startFlow(
+    "How bees choose a new home",
+    loadedAt,
+    TOTAL_STEPS,
+    { kind: "card", card: readyCard(12) },
+    ownerQuestion("How bees choose a new home")
+  )
+  startFlow(
+    "The history of the paperclip",
+    loadedAt - 1500,
+    TOTAL_STEPS,
+    { kind: "card", card: failedChecksCard(REASONS.FACTS_FAILED, 6) },
+    simonesAngle("Who really invented the paperclip?")
+  )
+  startFlow(
+    "Lost cities of the Kalahari",
+    loadedAt - 3000,
+    2,
+    {
+      kind: "card",
+      card: couldntFinishCard(
+        `${REASONS.NOT_ENOUGH_SOURCES_FOR}Is there really a lost city under the Kalahari sand?`
+      ),
+    },
+    simonesAngle("Is there really a lost city under the Kalahari sand?")
+  )
+  startFlow(
+    "The 1923 Tokyo trolley strike",
+    loadedAt - 9000,
+    5,
+    {
+      kind: "card",
+      card: couldntFinishCard(
+        `${REASONS.NOT_ENOUGH_FACTS_TO_ANSWER}Why did Tokyo's trolley workers strike in 1923?`
+      ),
+    },
+    simonesSecondAngle(
+      "Why did Tokyo's trolley workers strike in 1923?",
+      "How long did the 1923 Tokyo trolley strike last?",
+      "No usable sources found"
+    )
+  )
   startFlow("Deep-sea mining", loadedAt - 4500, 4, {
     kind: "card",
     card: couldntFinishCard(REASONS.SHOWN_INTERRUPTED),
@@ -268,7 +369,13 @@ export function createMockApi(loadedAt: number): MockApi {
       return { items, next_cursor: null }
     },
     addTopic: (topic, now) =>
-      startFlow(topic, now, TOTAL_STEPS, { kind: "card", card: readyCard(10) }),
+      startFlow(
+        topic,
+        now,
+        TOTAL_STEPS,
+        { kind: "card", card: readyCard(10) },
+        mockAngleFor(topic)
+      ),
     briefBody: (id, now) => {
       const item = [...flows.map((flow) => typedFlowItem(flow, now)), ...seeded]
         .filter((candidate) => candidate !== null)

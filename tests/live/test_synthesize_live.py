@@ -9,12 +9,13 @@ import pytest
 
 from simone.config import PINS, load_settings_from_env
 from simone.llm.client import LLMClient
+from simone.pipeline.angle import AngleQuestion
 from simone.pipeline.cross_check import cross_check
 from simone.pipeline.extract import extract_all
 from simone.pipeline.plan import plan
 from simone.pipeline.prompt_store import (
     CROSS_CHECK_PROMPT,
-    EXTRACT_PROMPT,
+    EXTRACT_FOR_QUESTION_PROMPT,
     PLAN_PROMPT,
     LangfusePromptSource,
 )
@@ -39,16 +40,27 @@ def test_synthesize_on_a_real_topic() -> None:
     )
     found = run_search(planned.queries, ExaSearch(settings.exa_api_key, PINS))
     prompts = LangfusePromptSource(client.langfuse)
-    extracted = extract_all(found.sources, TOPIC, client, prompt=prompts.get(EXTRACT_PROMPT))
+    # The topic is a question, so it is the question the brief answers.
+    question = AngleQuestion(text=TOPIC, source="owner")
+    extracted = extract_all(
+        found.sources,
+        TOPIC,
+        client,
+        prompt=prompts.get(EXTRACT_FOR_QUESTION_PROMPT),
+        question=question.text,
+    )
     widened = widen_all(extracted.claims, found.sources)
     print(f"widened {len(widened.widened)} of {len(widened.claims)} quotes")
     cross = cross_check(
         widened.claims, found.sources, TOPIC, client, prompt=prompts.get(CROSS_CHECK_PROMPT)
     )
-    brief = synthesize(TOPIC, planned.topic_type, now, cross, found.sources, client)
+    brief = synthesize(
+        TOPIC, planned.topic_type, now, cross, found.sources, client, question=question
+    )
     client.flush()
 
-    print(f"\nANGLE: {brief.angle.text}\nSUMMARY: {brief.summary.text}")
+    answer = brief.answer.text if brief.answer is not None else "(none)"
+    print(f"\nANSWER: {answer}\nSUMMARY: {brief.summary.text}")
     for point in brief.key_points:
         print(f"{point.id}: {point.text}  {point.claim_ids}")
     for caveat in brief.caveats:

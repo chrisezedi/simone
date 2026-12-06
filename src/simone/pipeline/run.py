@@ -1,7 +1,14 @@
-"""Pipeline entry points: Plan, Search (pages saved), Extract, Widen quotes, Cross-check,
-Synthesize, Reflect, Validate (M1), the judges gate (API briefs), Save, one ``fact Cn`` step per
-fact (on a gated brief: per judged fact, removed ones included, with the gate's verdicts as
-scores on the step).
+"""Pipeline entry points: Plan, the angle question (the owner's, or Simone's from a quick scan),
+then one research round for it (Target queries, Search (pages saved), Extract, Widen quotes,
+Cross-check, Synthesize, Reflect, Validate (M1)), the judges gate (API briefs), Save, one
+``fact Cn`` step per fact (on a gated brief: per judged fact, removed ones included, with the
+gate's verdicts as scores on the step).
+
+Angle first (ADR 0040): every brief answers one question, saved on the brief as soon as it is
+known. A research round that comes up short (no usable sources, too few facts) ends the run as
+``insufficient``, except on Simone's first angle: then Simone chooses a second angle from the same
+quick scan and runs one more research round (ADR 0042). The owner's own question is never
+swapped, and there is never a third round.
 
 Simone's own stages do not check whether quotes back their facts or whether facts are true. On an
 API brief that passed the format check, the judges gate does (M2 and M3 judges,
@@ -14,7 +21,7 @@ import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from sqlalchemy.exc import InterfaceError, OperationalError
@@ -32,24 +39,36 @@ from simone.db.briefs_repo import (
     finish_brief,
     get_brief,
     save_source_pages,
+    set_angle,
     set_current_step,
     set_langfuse_trace_id,
+    set_second_angle,
     set_topic_type,
 )
 from simone.db.connection import SessionFactory
 from simone.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
 from simone.llm.errors import LLMCallError
+from simone.pipeline.angle import (
+    AngleQuestion,
+    FirstAngle,
+    ShortfallKind,
+    choose_angle,
+    first_angle_failure_words,
+    is_owner_question_by_mark,
+)
 from simone.pipeline.cross_check import CrossCheckResult, cross_check
 from simone.pipeline.extract import AllSourcesFailedError, DroppedSource, extract_all
 from simone.pipeline.gate import NOT_ENOUGH, FactResult, GateFactory, GateResult, run_gate
 from simone.pipeline.llm_protocol import StructuredLLM
-from simone.pipeline.plan import plan
+from simone.pipeline.plan import PlanAngleOutput, plan_angle
 from simone.pipeline.prompt_store import (
+    CHOOSE_ANGLE_PROMPT,
     CROSS_CHECK_PROMPT,
-    EXTRACT_PROMPT,
-    PLAN_PROMPT,
+    EXTRACT_FOR_QUESTION_PROMPT,
+    PLAN_ANGLE_PROMPT,
     REFLECT_PROMPT,
     REVISE_PROMPT,
+    TARGET_QUERIES_PROMPT,
     FetchedPrompt,
     PromptSource,
     PromptUnavailableError,
@@ -57,9 +76,10 @@ from simone.pipeline.prompt_store import (
 from simone.pipeline.quotes import widen_all
 from simone.pipeline.reflect import ReflectorProblem, reflect
 from simone.pipeline.schemas import Brief, Claim, GatedBrief
-from simone.pipeline.search_stage import SearchProvider, SearchStageResult, run_search
+from simone.pipeline.search_stage import SearchProvider, SearchStageResult, SourceDoc, run_search
 from simone.pipeline.steps import step_for_stage
 from simone.pipeline.synthesize import Revision, SynthesisError, synthesize
+from simone.pipeline.target_queries import write_target_queries
 from simone.pipeline.validate import ValidationResult, validate_brief
 from simone.rulebook import RULEBOOK_VERSION, check_name
 from simone.search.exa_search import SearchError
@@ -79,6 +99,15 @@ from simone.tracing import (
 logger = logging.getLogger(__name__)
 
 MIN_CLAIMS = 8
+# The run's ``insufficient`` details. ``simone.api.card`` turns them into the card's words.
+# The targeted searches found no usable page, or every page's extract call failed (then followed
+# by "; N sources failed: <reasons>").
+NO_USABLE_SOURCES = "no usable sources"
+SCAN_NO_USABLE_SOURCES = "quick scan: no usable sources"  # nothing to choose an angle from
+# The research round's first stage: its name on the first round, and on Simone's second-angle
+# round (board step 2, so the card goes back to "Searching sources").
+TARGET_QUERIES_STAGE = "target-queries"
+SECOND_TARGET_QUERIES_STAGE = "second-target-queries"
 FACT_STEP_PREFIX = "fact "  # scripts/grades and the evals find fact steps by this name
 CORROBORATED_SCORE = "Corroborated claims"
 CONTRADICTIONS_SCORE = "Contradictions"
@@ -500,56 +529,209 @@ def _prompt_metadata(prompt: FetchedPrompt) -> dict[str, JsonValue]:
     return {"prompt": prompt.name, "prompt_version": prompt.version}
 
 
-def _run_stages(
-    brief_id: str,
-    topic: str,
-    deps: PipelineDeps,
-    tracer: Tracer,
-    run: RunSpan,
-    origin: Origin | None,
-) -> _Outcome:
-    trace_id = run.trace_id
-    if trace_id is not None and not _record_trace_id(deps, brief_id, trace_id):
-        return STOPPED  # the brief is no longer running: stop quietly
-    # Before any paid call: a prompt that cannot be fetched ends the run (PromptUnavailableError).
-    plan_prompt = deps.prompts.get(PLAN_PROMPT)
-    extract_prompt = deps.prompts.get(EXTRACT_PROMPT)
-    cross_check_prompt = deps.prompts.get(CROSS_CHECK_PROMPT)
-    reflect_prompt = deps.prompts.get(REFLECT_PROMPT)
-    revise_prompt = deps.prompts.get(REVISE_PROMPT)
-    # The gate's judge prompt, by the version locked in code (ADR 0012), never by label.
-    judge_prompt = (
-        deps.prompts.get_version(JUDGE_TRUE_PROMPT, JUDGE_TRUE_PROMPT_VERSION)
-        if origin == "api"
-        else None
+@dataclass(frozen=True)
+class _RunPrompts:
+    """Every prompt a run uses, fetched before any paid call (a prompt that can't be fetched
+    ends the run with ``PromptUnavailableError``)."""
+
+    plan_angle: FetchedPrompt
+    choose_angle: FetchedPrompt
+    target_queries: FetchedPrompt
+    extract: FetchedPrompt
+    cross_check: FetchedPrompt
+    reflect: FetchedPrompt
+    revise: FetchedPrompt
+    judge: FetchedPrompt | None  # only API briefs are judged
+
+
+def _fetch_prompts(deps: PipelineDeps, origin: Origin | None) -> _RunPrompts:
+    return _RunPrompts(
+        plan_angle=deps.prompts.get(PLAN_ANGLE_PROMPT),
+        choose_angle=deps.prompts.get(CHOOSE_ANGLE_PROMPT),
+        target_queries=deps.prompts.get(TARGET_QUERIES_PROMPT),
+        extract=deps.prompts.get(EXTRACT_FOR_QUESTION_PROMPT),
+        cross_check=deps.prompts.get(CROSS_CHECK_PROMPT),
+        reflect=deps.prompts.get(REFLECT_PROMPT),
+        revise=deps.prompts.get(REVISE_PROMPT),
+        # The gate's judge prompt, by the version locked in code (ADR 0012), never by label.
+        judge=(
+            deps.prompts.get_version(JUDGE_TRUE_PROMPT, JUDGE_TRUE_PROMPT_VERSION)
+            if origin == "api"
+            else None
+        ),
     )
-    started_at = deps.clock()  # the one clock read: "today" for planning and researched_at
-    today = started_at.date()
-    with run.stage(
-        "plan-topic",
-        "chain",
-        input={"topic": topic, "today": today.isoformat()},
-        metadata=_prompt_metadata(plan_prompt),
-    ) as s:
-        planned = plan(topic, deps.llm, today=today, prompt=plan_prompt)
-        s.set_output(
-            {
-                "topic_type": planned.topic_type,
-                "confidence": planned.topic_type_confidence,
-                "queries": planned.queries,
-            }
-        )
+
+
+@dataclass(frozen=True)
+class _RunContext:
+    """What every stage after planning needs."""
+
+    brief_id: str
+    topic: str
+    deps: PipelineDeps
+    run: RunSpan
+    trace_id: str | None
+    prompts: _RunPrompts
+    started_at: datetime  # the one clock read: "today" for every stage and researched_at
+    topic_type: TopicType
+
+    @property
+    def today(self) -> date:
+        return self.started_at.date()
+
+
+def _save_angle(deps: PipelineDeps, brief_id: str, question: AngleQuestion) -> bool:
+    """Save the question on the brief as soon as it is known, so the board shows it; ``False``
+    when the brief is no longer running. This is the first attempt; a second angle is saved by
+    ``_try_second_angle``."""
     with deps.sessions() as session:
-        if not set_topic_type(session, brief_id, planned.topic_type):
+        return set_angle(session, brief_id, question.text, question.source, attempt=1)
+
+
+def _angle_metadata(
+    question: AngleQuestion | None,
+    *,
+    is_question: bool,
+    question_mark_shortcut: bool,
+    scan_sources: list[SourceDoc],
+) -> dict[str, JsonValue]:
+    """How the run settled its question, on the trace: whether the topic was a question (the
+    plan model's reading and the "?" shortcut) and the scan pages Simone chose from."""
+    return {
+        "angle": {
+            "question": question.text if question is not None else None,
+            "source": question.source if question is not None else None,
+            "is_question": is_question,
+            "question_mark_shortcut": question_mark_shortcut,
+            "scan_sources": [source.url for source in scan_sources],
+        }
+    }
+
+
+@dataclass(frozen=True)
+class _SettledAngle:
+    """The question the brief answers first, and the quick scan's pages it was chosen from
+    (empty for the owner's question). The pages are kept so a second angle can be chosen from
+    the same scan, with no new searches."""
+
+    question: AngleQuestion
+    scan_pages: list[SourceDoc]
+
+
+def _settle_angle_question(
+    ctx: _RunContext, planned: PlanAngleOutput, *, question_mark_shortcut: bool
+) -> _SettledAngle | _Outcome:
+    """The question the brief will answer, saved on the brief, with the scan it came from; or
+    the run's outcome when it ends here (the brief stopped running, or the quick scan found no
+    usable pages).
+
+    An owner's question is the topic itself, word for word. The "?" shortcut already saved it
+    before planning; a topic the plan model reads as a question is saved now. Any other topic
+    gets Simone's angle, chosen from a quick scan.
+    """
+    if question_mark_shortcut or planned.is_question:
+        owners = AngleQuestion(text=ctx.topic, source="owner")
+        if not question_mark_shortcut and not _save_angle(ctx.deps, ctx.brief_id, owners):
             return STOPPED
-    run.set_topic_type(planned.topic_type)
-    with run.stage("search-sources", "retriever", input={"queries": planned.queries}) as s:
-        found = run_search(planned.queries, deps.search)
+        ctx.run.set_metadata(
+            _angle_metadata(
+                owners,
+                is_question=planned.is_question,
+                question_mark_shortcut=question_mark_shortcut,
+                scan_sources=[],
+            )
+        )
+        return _SettledAngle(question=owners, scan_pages=[])
+    with ctx.run.stage("quick-scan", "retriever", input={"queries": planned.scan_queries}) as s:
+        scan = run_search(planned.scan_queries, ctx.deps.search)
+        s.set_output(_sources_output(scan))
+        s.set_metadata({"provider": "exa", "query_count": len(planned.scan_queries)})
+    add_cost("exa", scan.cost_dollars)
+    if not scan.sources:
+        ctx.run.set_metadata(
+            _angle_metadata(None, is_question=False, question_mark_shortcut=False, scan_sources=[])
+        )
+        _finish(ctx.deps, ctx.brief_id, "insufficient", SCAN_NO_USABLE_SOURCES)
+        return _status_output("insufficient", SCAN_NO_USABLE_SOURCES)
+    with ctx.run.stage(
+        "choose-angle",
+        "chain",
+        input={"topic": ctx.topic, "today": ctx.today.isoformat()},
+        metadata=_prompt_metadata(ctx.prompts.choose_angle),
+    ) as s:
+        chosen = choose_angle(
+            ctx.topic,
+            today=ctx.today,
+            scan_pages=scan.sources,
+            llm=ctx.deps.llm,
+            prompt=ctx.prompts.choose_angle,
+        )
+        s.set_output({"question": chosen})
+    simones = AngleQuestion(text=chosen, source="simone")
+    if not _save_angle(ctx.deps, ctx.brief_id, simones):
+        return STOPPED
+    ctx.run.set_metadata(
+        _angle_metadata(
+            simones, is_question=False, question_mark_shortcut=False, scan_sources=scan.sources
+        )
+    )
+    return _SettledAngle(question=simones, scan_pages=scan.sources)
+
+
+@dataclass(frozen=True)
+class _ResearchShortfall:
+    """A research round that came up short: no usable sources (none found, or every page's
+    extract call failed), or too few facts after extraction or cross-checking. On Simone's first
+    angle it leads to a second angle; otherwise the run ends ``insufficient`` with
+    ``error_detail``, and the ``scores`` are reported once that is saved."""
+
+    kind: ShortfallKind
+    error_detail: str
+    scores: list[Score]
+
+
+@dataclass(frozen=True)
+class _ResearchedBrief:
+    """A research round that produced a brief, checked for format (M1) but not yet judged."""
+
+    brief: Brief
+    validation: ValidationResult
+    sources: list[SourceDoc]  # the pages read this round, for the judges
+    scores: list[Score]  # cross-check and reflection scores, reported after the save
+
+
+def _research_round(
+    question: AngleQuestion, ctx: _RunContext, *, target_queries_stage: str = TARGET_QUERIES_STAGE
+) -> _ResearchedBrief | _ResearchShortfall:
+    """One research round for ``question``: searches aimed at it, the pages, their facts,
+    cross-checking, writing and reviewing the brief, and the format check.
+
+    ``target_queries_stage`` names the round's first stage: a second round's has its own name,
+    so the board shows it as step 2. The later stages keep their names. A second round's pages
+    replace the first round's, with fresh source and claim ids.
+    """
+    run, deps = ctx.run, ctx.deps
+    with run.stage(
+        target_queries_stage,
+        "chain",
+        input={"question": question.text, "today": ctx.today.isoformat()},
+        metadata=_prompt_metadata(ctx.prompts.target_queries),
+    ) as s:
+        queries = write_target_queries(
+            question.text,
+            topic=ctx.topic,
+            today=ctx.today,
+            llm=deps.llm,
+            prompt=ctx.prompts.target_queries,
+        )
+        s.set_output({"queries": queries})
+    with run.stage("search-sources", "retriever", input={"queries": queries}) as s:
+        found = run_search(queries, deps.search)
         s.set_output(_sources_output(found))
         s.set_metadata(
             {
                 "provider": "exa",
-                "query_count": len(planned.queries),
+                "query_count": len(queries),
                 "source_count": len(found.sources),
                 "excerpts": {src.id: excerpt(src.text) for src in found.sources},
             }
@@ -559,24 +741,30 @@ def _run_stages(
     with deps.sessions() as session:
         save_source_pages(
             session,
-            brief_id,
+            ctx.brief_id,
             [SourcePage(src.id, src.url, src.text) for src in found.sources],
         )
     if not found.sources:
-        _finish(deps, brief_id, "insufficient", "no usable sources")
-        return _status_output("insufficient", "no usable sources")
-    extracted = extract_all(
-        found.sources,
-        topic,
-        deps.llm,
-        prompt=extract_prompt,
-        observe=lambda source: run.stage(
-            "extract-claims",
-            "chain",
-            input={"source_id": source.id, "excerpt": excerpt(source.text)},
-            metadata=_prompt_metadata(extract_prompt),
-        ),
-    )
+        return _ResearchShortfall("no_usable_sources", NO_USABLE_SOURCES, [])
+    try:
+        extracted = extract_all(
+            found.sources,
+            ctx.topic,
+            deps.llm,
+            prompt=ctx.prompts.extract,
+            question=question.text,
+            observe=lambda source: run.stage(
+                "extract-claims",
+                "chain",
+                input={"source_id": source.id, "excerpt": excerpt(source.text)},
+                metadata=_prompt_metadata(ctx.prompts.extract),
+            ),
+        )
+    except AllSourcesFailedError as every_page_failed:
+        # Every page's extract call failed: the round found no usable sources (spec), which a
+        # second angle may fix. A credits or auth error is re-raised as itself and stays an error.
+        detail = NO_USABLE_SOURCES + _dropped_sources_note(every_page_failed.dropped)
+        return _ResearchShortfall("no_usable_sources", detail, [])
     with run.stage(
         "widen-quotes",
         "chain",
@@ -589,15 +777,14 @@ def _run_stages(
         s.set_output({"claims": len(widened.claims), "widened": widened.widened})
     logger.info(
         "run %s widened %d quotes to whole sentences: %s",
-        brief_id,
+        ctx.brief_id,
         len(widened.widened),
         widened.widened,
     )
     if len(widened.claims) < MIN_CLAIMS:
         detail = f"{len(widened.claims)} claims extracted (needs {MIN_CLAIMS})"
         detail += _dropped_sources_note(extracted.dropped)
-        _finish(deps, brief_id, "insufficient", detail)
-        return _status_output("insufficient", detail)
+        return _ResearchShortfall("too_few_facts", detail, [])
     with run.stage(
         "cross-check-claims",
         "chain",
@@ -605,10 +792,10 @@ def _run_stages(
             "claim_ids": [c.id for c in widened.claims],
             "source_ids": [src.id for src in found.sources],
         },
-        metadata=_prompt_metadata(cross_check_prompt),
+        metadata=_prompt_metadata(ctx.prompts.cross_check),
     ) as s:
         cross = cross_check(
-            widened.claims, found.sources, topic, deps.llm, prompt=cross_check_prompt
+            widened.claims, found.sources, ctx.topic, deps.llm, prompt=ctx.prompts.cross_check
         )
         s.set_output(
             {
@@ -619,23 +806,64 @@ def _run_stages(
                 "contradictions": len(cross.contradictions),
             }
         )
-    cross_scores = [] if trace_id is None else _cross_check_scores(trace_id, cross)
+    cross_scores = [] if ctx.trace_id is None else _cross_check_scores(ctx.trace_id, cross)
     if len(cross.claims) < MIN_CLAIMS:
         detail = f"{len(cross.claims)} claims after cross-check (needs {MIN_CLAIMS})"
         detail += _dropped_sources_note(extracted.dropped)
-        if _finish(deps, brief_id, "insufficient", detail):
-            _report_scores(tracer, trace_id, cross_scores)
-        return _status_output("insufficient", detail)
+        return _ResearchShortfall("too_few_facts", detail, cross_scores)
+    reviewed = _write_and_review_brief(question, ctx, cross, found.sources)
+    brief = reviewed.selected.brief
+    with run.stage(
+        "validate-brief", "guardrail", input={"claim_ids": [c.id for c in brief.claims]}
+    ) as s:
+        validation = validate_brief(brief, merged=cross.claims, origin_of=cross.origin_of)
+        s.set_output({"m1_passed": validation.m1_passed, "problems": validation.problems})
+    reflection_scores = (
+        []
+        if ctx.trace_id is None
+        else _reflection_scores(
+            ctx.trace_id, reviewed.rounds, reviewed.selected, reviewed.draft_count
+        )
+    )
+    return _ResearchedBrief(
+        brief=brief,
+        validation=validation,
+        sources=found.sources,
+        scores=[*cross_scores, *reflection_scores],
+    )
+
+
+@dataclass(frozen=True)
+class _ReviewedBrief:
+    selected: _Draft  # the draft the brief is made from
+    rounds: int  # reflect calls made
+    draft_count: int
+
+
+def _write_and_review_brief(
+    question: AngleQuestion, ctx: _RunContext, cross: CrossCheckResult, sources: list[SourceDoc]
+) -> _ReviewedBrief:
+    """Synthesize a first draft, then reflect and revise (at most ``MAX_REVISIONS`` times) and
+    keep the best draft (``_select_draft``)."""
+    run, deps, brief_id = ctx.run, ctx.deps, ctx.brief_id
     with run.stage(
         "synthesize-brief",
         "chain",
         input={
-            "topic": topic,
-            "topic_type": planned.topic_type,
+            "topic": ctx.topic,
+            "topic_type": ctx.topic_type,
             "merged_claim_ids": [c.id for c in cross.claims],
         },
     ) as s:
-        first = synthesize(topic, planned.topic_type, started_at, cross, found.sources, deps.llm)
+        first = synthesize(
+            ctx.topic,
+            ctx.topic_type,
+            ctx.started_at,
+            cross,
+            sources,
+            deps.llm,
+            question=question,
+        )
         s.set_output(
             {
                 "claims": len(first.claims),
@@ -659,11 +887,11 @@ def _run_stages(
             "reflect-draft",
             "chain",
             input={"draft": latest.number},
-            metadata=_prompt_metadata(reflect_prompt),
+            metadata=_prompt_metadata(ctx.prompts.reflect),
         ) as s:
             try:
                 found_problems = reflect(
-                    latest.brief, sources=found.sources, llm=deps.llm, prompt=reflect_prompt
+                    latest.brief, sources=sources, llm=deps.llm, prompt=ctx.prompts.reflect
                 )
             except LLMCallError as error:
                 # Reflection improves a brief but is not a gate: keep the best draft so far.
@@ -712,18 +940,19 @@ def _run_stages(
             "revise-draft",
             "chain",
             input={"draft": latest.number + 1},
-            metadata=_prompt_metadata(revise_prompt),
+            metadata=_prompt_metadata(ctx.prompts.revise),
         ) as s:
             try:
                 revised = synthesize(
-                    topic,
-                    planned.topic_type,
-                    started_at,
+                    ctx.topic,
+                    ctx.topic_type,
+                    ctx.started_at,
                     offered,
-                    found.sources,
+                    sources,
                     deps.llm,
                     feedback=feedback,
-                    revise_prompt=revise_prompt,
+                    revise_prompt=ctx.prompts.revise,
+                    question=question,
                 )
             except (LLMCallError, SynthesisError) as error:
                 logger.warning("revise failed for run %s: %s", brief_id, error.error_detail())
@@ -739,34 +968,151 @@ def _run_stages(
             )
         drafts.append(_Draft(latest.number + 1, revised, check(revised), None))
     selected = _select_draft(drafts)
-    brief = selected.brief
     run.set_metadata(
         {
             "draft_problem_counts": [d.problem_count if d.reviewed else None for d in drafts],
             "selected_draft": selected.number,
         }
     )
+    return _ReviewedBrief(selected=selected, rounds=rounds, draft_count=len(drafts))
+
+
+def _run_stages(
+    brief_id: str,
+    topic: str,
+    deps: PipelineDeps,
+    tracer: Tracer,
+    run: RunSpan,
+    origin: Origin | None,
+) -> _Outcome:
+    trace_id = run.trace_id
+    if trace_id is not None and not _record_trace_id(deps, brief_id, trace_id):
+        return STOPPED  # the brief is no longer running: stop quietly
+    # Before any paid call: a prompt that cannot be fetched ends the run (PromptUnavailableError).
+    prompts = _fetch_prompts(deps, origin)
+    started_at = deps.clock()  # the one clock read: "today" for planning and researched_at
+    today = started_at.date()
+    # A topic ending in "?" is the owner's question, decided in code and shown at once.
+    question_mark_shortcut = is_owner_question_by_mark(topic)
+    if question_mark_shortcut and not _save_angle(
+        deps, brief_id, AngleQuestion(text=topic, source="owner")
+    ):
+        return STOPPED
     with run.stage(
-        "validate-brief", "guardrail", input={"claim_ids": [c.id for c in brief.claims]}
+        "plan-topic",
+        "chain",
+        input={"topic": topic, "today": today.isoformat()},
+        metadata=_prompt_metadata(prompts.plan_angle),
     ) as s:
-        result = validate_brief(brief, merged=cross.claims, origin_of=cross.origin_of)
-        s.set_output({"m1_passed": result.m1_passed, "problems": result.problems})
-    # An API brief that passed the format check goes through the judges gate; an experiment
-    # brief, or one that failed M1, is saved as before (passed = M1 only, facts not judged).
-    passed = result.m1_passed
-    rows = _verdict_rows(result)
+        planned = plan_angle(topic, deps.llm, today=today, prompt=prompts.plan_angle)
+        s.set_output(
+            {
+                "topic_type": planned.topic_type,
+                "confidence": planned.topic_type_confidence,
+                "is_question": planned.is_question,
+                "scan_queries": planned.scan_queries,
+            }
+        )
+    with deps.sessions() as session:
+        if not set_topic_type(session, brief_id, planned.topic_type):
+            return STOPPED
+    run.set_topic_type(planned.topic_type)
+    ctx = _RunContext(
+        brief_id=brief_id,
+        topic=topic,
+        deps=deps,
+        run=run,
+        trace_id=trace_id,
+        prompts=prompts,
+        started_at=started_at,
+        topic_type=planned.topic_type,
+    )
+    settled = _settle_angle_question(ctx, planned, question_mark_shortcut=question_mark_shortcut)
+    if isinstance(settled, _Outcome):
+        return settled
+    researched: _ResearchedBrief | _ResearchShortfall | _Outcome = _research_round(
+        settled.question, ctx
+    )
+    # Only Simone's own first angle gets a second try; the owner's question is never swapped.
+    # Whatever the second round returns ends the loop: at most one retry.
+    if isinstance(researched, _ResearchShortfall) and settled.question.source == "simone":
+        researched = _try_second_angle(ctx, settled, researched)
+    if isinstance(researched, _Outcome):
+        return researched
+    if isinstance(researched, _ResearchShortfall):
+        if _finish(deps, brief_id, "insufficient", researched.error_detail):
+            _report_scores(tracer, trace_id, researched.scores)
+        return _status_output("insufficient", researched.error_detail)
+    return _judge_and_save(ctx, tracer, researched)
+
+
+def _try_second_angle(
+    ctx: _RunContext, first: _SettledAngle, shortfall: _ResearchShortfall
+) -> _ResearchedBrief | _ResearchShortfall | _Outcome:
+    """Simone's first angle came up short: choose a second question from the same quick scan,
+    told the first question and why it didn't work, save it (the card goes back to step 2), and
+    research it in one more round. Returns that round's result, or ``STOPPED`` when the brief is
+    no longer running. Errors are not shortfalls and never get here: a retry would not fix them.
+    """
+    first_angle = FirstAngle(
+        question=first.question.text, failure=first_angle_failure_words(shortfall.kind)
+    )
+    with ctx.run.stage(
+        "choose-second-angle",
+        "chain",
+        input={
+            "topic": ctx.topic,
+            "today": ctx.today.isoformat(),
+            "first_angle": {"question": first_angle.question, "failure": first_angle.failure},
+        },
+        metadata=_prompt_metadata(ctx.prompts.choose_angle),
+    ) as s:
+        chosen = choose_angle(
+            ctx.topic,
+            today=ctx.today,
+            scan_pages=first.scan_pages,
+            llm=ctx.deps.llm,
+            prompt=ctx.prompts.choose_angle,
+            first_angle=first_angle,
+        )
+        s.set_output({"question": chosen})
+    with ctx.deps.sessions() as session:
+        if not set_second_angle(
+            session, ctx.brief_id, chosen, first_angle.question, first_angle.failure
+        ):
+            return STOPPED
+    ctx.run.set_metadata(
+        {
+            "second_angle": {
+                "first_question": first_angle.question,
+                "first_failure": first_angle.failure,
+                "first_error_detail": shortfall.error_detail,
+                "question": chosen,
+            }
+        }
+    )
+    return _research_round(
+        AngleQuestion(text=chosen, source="simone"),
+        ctx,
+        target_queries_stage=SECOND_TARGET_QUERIES_STAGE,
+    )
+
+
+def _judge_and_save(ctx: _RunContext, tracer: Tracer, researched: _ResearchedBrief) -> _Outcome:
+    """Run the judges gate on an API brief that passed the format check, then save the brief.
+    An experiment brief, or one that failed M1, is saved as it is (passed = M1 only, facts not
+    judged)."""
+    run, deps, brief_id, topic, trace_id = ctx.run, ctx.deps, ctx.brief_id, ctx.topic, ctx.trace_id
+    brief = researched.brief
+    passed = researched.validation.m1_passed
+    rows = _verdict_rows(researched.validation)
     end_scores: list[Score] = (
-        []
-        if trace_id is None
-        else [
-            *_check_scores(trace_id, rows),
-            *cross_scores,
-            *_reflection_scores(trace_id, rounds, selected, len(drafts)),
-        ]
+        [] if trace_id is None else [*_check_scores(trace_id, rows), *researched.scores]
     )
     final: Brief | GatedBrief = brief
     judged: Judged | None = None
     gated: GateResult | None = None
+    judge_prompt = ctx.prompts.judge
     if judge_prompt is not None and passed:
         with run.stage(
             "judge-facts",
@@ -777,7 +1123,7 @@ def _run_stages(
             gate = run_gate(
                 brief,
                 topic=topic,
-                pages={src.id: src.text for src in found.sources},
+                pages={src.id: src.text for src in researched.sources},
                 judges=deps.gate(judge_prompt),
             )
             s.set_output(_gate_output(gate))

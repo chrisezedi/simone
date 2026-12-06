@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, f
 from simone.api.card import CardOut, card_for
 from simone.db.briefs_repo import BriefRecord, BriefSummary, Status, TopicType, VerdictRow
 from simone.db.scripts_repo import ScriptRecord, ScriptRequestOutcome, ScriptStatus
-from simone.pipeline.schemas import Cited, Claim, GatedBrief, KeyPoint, Quote, Source
+from simone.pipeline.schemas import AngleSource, Cited, Claim, GatedBrief, KeyPoint, Quote, Source
 from simone.rulebook import check_name
 
 TOPIC_MIN = 1
@@ -123,6 +123,13 @@ class BriefSummaryOut(BaseModel):
     finished_at: datetime | None  # when the run ended; None while running, or when unknown
     facts_judged: bool  # the judges gate ran (judged_with is set); an error brief may be partial
     judged_with: dict[str, str] | None  # the judge versions, per check; None when not judged
+    # The question the brief answers, once known (angle first); None on old briefs.
+    angle_question: str | None
+    angle_source: AngleSource | None
+    angle_attempt: int | None  # 1, or 2 for Simone's second angle; None on old briefs
+    # After Simone's second angle: her first question and why it didn't work, in plain words.
+    first_angle_question: str | None
+    first_angle_failure: str | None
     card: CardOut  # what the board shows, decided here (simone.api.card)
 
     @classmethod
@@ -141,6 +148,11 @@ class BriefSummaryOut(BaseModel):
             finished_at=summary.finished_at,
             facts_judged=summary.judged_with is not None,
             judged_with=_display_versions(summary.judged_with),
+            angle_question=summary.angle_question,
+            angle_source=summary.angle_source,
+            angle_attempt=summary.angle_attempt,
+            first_angle_question=summary.first_angle_question,
+            first_angle_failure=summary.first_angle_failure,
             card=card_for(summary),
         )
 
@@ -165,11 +177,15 @@ class BriefDocOut(BaseModel):
     topic_type: Literal["evergreen", "current"]
     researched_at: datetime
     summary: Cited | None
-    angle: Cited | None
+    angle: Cited | None  # old briefs only
     claims: list[ClaimOut]
     key_points: list[KeyPoint]
     caveats: list[Cited]
     sources: list[Source]
+    # A brief that answers a question (schema v3/v4); all None on an old brief.
+    angle_question: str | None
+    angle_source: AngleSource | None
+    answer: Cited | None
 
 
 class RemovedFactOut(BaseModel):
@@ -305,6 +321,9 @@ def brief_doc(brief: GatedBrief, verdicts: list[VerdictRow]) -> BriefDocOut:
         key_points=brief.key_points,
         caveats=brief.caveats,
         sources=brief.sources,
+        angle_question=brief.angle_question,
+        angle_source=brief.angle_source,
+        answer=brief.answer,
     )
 
 

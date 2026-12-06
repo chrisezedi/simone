@@ -67,7 +67,9 @@ def voice_the_script(
     probe: Callable[[Path], ProbedMedia | None],
     trace: RunSpan,
 ) -> float:
-    """Voice ``narration``, check it and save it as ``voice.mp3``; returns its length."""
+    """Voice ``narration``, check it and save it as ``voice.mp3``; returns its length. Whatever
+    was made from an earlier voice is removed first, so the later steps redo it."""
+    folder.remove_what_was_made_from_the_voice()
     with trace.stage(
         "voice",
         "span",

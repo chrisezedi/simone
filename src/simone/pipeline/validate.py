@@ -41,13 +41,15 @@ def _unique_ids(brief: Brief) -> list[str]:
 
 
 def cited_elements(brief: Brief | GatedBrief) -> list[tuple[str, list[str]]]:
-    """Every element that cites claims, by name ("summary", "angle", key point id, "caveat n"),
-    with the claim ids it cites. A gated brief's missing summary or angle is left out."""
+    """Every element that cites claims, by name ("summary", "angle", "answer", key point id,
+    "caveat n"), with the claim ids it cites. A missing summary, angle or answer is left out."""
     cited: list[tuple[str, list[str]]] = []
     if brief.summary is not None:
         cited.append(("summary", brief.summary.claim_ids))
     if brief.angle is not None:
         cited.append(("angle", brief.angle.claim_ids))
+    if brief.answer is not None:
+        cited.append(("answer", brief.answer.claim_ids))
     cited += [(k.id, k.claim_ids) for k in brief.key_points]
     cited += [(f"caveat {n}", c.claim_ids) for n, c in enumerate(brief.caveats, start=1)]
     return cited

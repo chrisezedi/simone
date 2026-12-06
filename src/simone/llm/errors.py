@@ -4,6 +4,10 @@ from typing import Literal
 
 StepName = Literal[
     "plan",
+    # Angle first (ADR 0040): Simone picks one question from a quick scan, then writes searches
+    # aimed at it. Same tier as planning.
+    "choose_angle",
+    "target_queries",
     "extract",
     "cross_check",
     "synthesize",
@@ -16,7 +20,9 @@ StepName = Literal[
     "judge_ending_pays_off_hook",
     "judge_script_grounding",
     # The video agent's picking model, pinned by VIDEO_PICKING_PINS (not PINS): a photo search
-    # for each frame, then which photo best shows it.
+    # for each frame, then which photo best shows it. name_frame_subjects lists what a frame's
+    # line names, so a named person's real photo can be looked up on Wikidata and Commons.
+    "name_frame_subjects",
     "write_photo_search",
     "pick_video_picture",
 ]

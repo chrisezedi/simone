@@ -189,3 +189,43 @@ export function boardSummary(
     scriptsReady === 1 ? "1 script ready" : `${scriptsReady} scripts ready`
   return `${researching} researching, ${briefs}, ${scripts}`
 }
+
+/** Who asked the question a brief answers, as the API names them. */
+export type AngleSource = "owner" | "simone"
+
+/**
+ * The label for the question a brief answers: the owner's own words, or the angle Simone chose
+ * from a quick scan, marked "(2nd try)" when her first angle came up short and this is her second
+ * (`attempt` 2). Old briefs (made before angle first) have no question and no label.
+ */
+export function angleLabel(
+  source: AngleSource,
+  attempt: number | null
+): string {
+  if (source === "owner") return "Your question"
+  return attempt === 2 ? "Simone's angle (2nd try)" : "Simone's angle"
+}
+
+/** The question and its label, or `null` when the brief has none (an old brief). */
+export function angleShown(
+  question: string | null,
+  source: AngleSource | null,
+  attempt: number | null
+): { label: string; question: string } | null {
+  if (question === null || source === null) return null
+  return { label: angleLabel(source, attempt), question }
+}
+
+/**
+ * After Simone's second try: "First angle: <question> <why it didn't work>", shown under the
+ * current question in the panel; `null` on a first try or an old brief. A question already ends
+ * with "?", so no full stop is added after it (only after one that doesn't end in punctuation).
+ */
+export function firstAngleLine(
+  firstQuestion: string | null,
+  firstFailure: string | null
+): string | null {
+  if (firstQuestion === null || firstFailure === null) return null
+  const endsSentence = /[?.!]$/.test(firstQuestion)
+  return `First angle: ${firstQuestion}${endsSentence ? "" : "."} ${firstFailure}`
+}

@@ -9,7 +9,8 @@ from simone.api.card import CardOut, CardStep, card_for, card_reason
 from simone.db.briefs_repo import INTERRUPTED, BriefSummary, Status
 from simone.db.scripts_repo import ScriptStatus
 from simone.pipeline.gate import INVALID_BRIEF, NOT_ENOUGH
-from simone.pipeline.run import GATE_ERROR, ORIGIN_UNREADABLE
+from simone.pipeline.run import GATE_ERROR, ORIGIN_UNREADABLE, SCAN_NO_USABLE_SOURCES
+from simone.pipeline.schemas import AngleSource
 from simone.pipeline.steps import BOARD_STEPS, BoardStep
 
 JUDGED: dict[str, JsonValue] = {"M2": {"model": "typesafe/jev-1.14"}}
@@ -27,10 +28,16 @@ def summary(
     fact_count: int | None = None,
     script_status: ScriptStatus | None = None,
     script_failure_reason: str | None = None,
+    topic: str = "t",
+    angle_question: str | None = None,
+    angle_source: AngleSource | None = None,
+    angle_attempt: int | None = None,
+    first_angle_question: str | None = None,
+    first_angle_failure: str | None = None,
 ) -> BriefSummary:
     return BriefSummary(
         id="b_1",
-        topic="t",
+        topic=topic,
         origin="api",
         topic_type=None,
         status=status,
@@ -45,6 +52,11 @@ def summary(
         fact_count=fact_count,
         script_status=script_status,
         script_failure_reason=script_failure_reason,
+        angle_question=angle_question,
+        angle_source=angle_source,
+        angle_attempt=angle_attempt,
+        first_angle_question=first_angle_question,
+        first_angle_failure=first_angle_failure,
     )
 
 
@@ -73,6 +85,8 @@ def test_state_and_column_follow_the_rules(brief: BriefSummary, state: str, colu
     ("error_detail", "reason"),
     [
         ("no usable sources", "Not enough usable sources found"),
+        ("no usable sources; 2 sources failed: openrouter:extract: http (503)",
+         "Not enough usable sources found"),
         ("3 claims extracted (needs 8)", "Not enough facts found"),
         ("3 claims extracted (needs 8); 2 sources failed: openrouter: http 503",
          "Not enough facts found"),
@@ -115,6 +129,11 @@ def test_a_brief_that_failed_the_format_check_says_so() -> None:
         step=None,
         reason="Failed the format check",
         fact_count=8,
+        angle_question=None,
+        angle_source=None,
+        angle_attempt=None,
+        first_angle_question=None,
+        first_angle_failure=None,
     )
 
 
@@ -143,8 +162,13 @@ def test_a_running_card_shows_its_step(step: BoardStep) -> None:
 
 def test_the_board_steps_are_the_eight_in_the_table() -> None:
     assert [(s.number, s.label, s.stages) for s in BOARD_STEPS] == [
-        (1, "Planning", ("plan-topic",)),
-        (2, "Searching sources", ("search-sources",)),
+        (1, "Planning", ("plan-topic", "quick-scan", "choose-angle", "target-queries")),
+        # Simone's second angle is chosen, and its searches written, in step 2.
+        (
+            2,
+            "Searching sources",
+            ("choose-second-angle", "second-target-queries", "search-sources"),
+        ),
         (3, "Extracting claims", ("extract-claims", "widen-quotes")),
         (4, "Cross-checking", ("cross-check-claims",)),
         (5, "Writing brief", ("synthesize-brief",)),
@@ -210,3 +234,72 @@ def test_writing_and_ready_scripts_have_no_reason() -> None:
 def test_a_script_never_changes_a_card_whose_brief_did_not_pass() -> None:
     card = card_for(summary("complete", passed=False, script_status="ready"))
     assert (card.state, card.column) == ("failed_checks", "researching")
+
+
+# --- the question a brief answers (angle first) ------------------------------------------------
+
+QUESTION = "Why was the election called early?"
+
+
+@pytest.mark.parametrize(
+    ("error_detail", "reason"),
+    [
+        ("no usable sources", f"Not enough usable sources for: {QUESTION}"),
+        ("no usable sources; 2 sources failed: openrouter:extract: http (503)",
+         f"Not enough usable sources for: {QUESTION}"),
+        ("3 claims extracted (needs 8)", f"Not enough facts to answer: {QUESTION}"),
+        ("3 claims extracted (needs 8); 2 sources failed: openrouter: http 503",
+         f"Not enough facts to answer: {QUESTION}"),
+        ("7 claims after cross-check (needs 8)", f"Not enough facts to answer: {QUESTION}"),
+        (NOT_ENOUGH, "Too many facts failed fact-checking"),
+        ("exa: http 500", "Something went wrong"),
+        (INTERRUPTED, "Interrupted"),
+    ],
+)  # fmt: skip
+def test_a_shortfall_names_the_question_and_other_reasons_are_unchanged(
+    error_detail: str, reason: str
+) -> None:
+    brief = summary(
+        "insufficient", error_detail=error_detail, angle_question=QUESTION, angle_source="simone"
+    )
+    assert card_for(brief).reason == reason
+
+
+def test_a_quick_scan_with_no_usable_pages_names_the_topic() -> None:
+    brief = summary("insufficient", error_detail=SCAN_NO_USABLE_SOURCES, topic="Spanish election")
+    assert card_for(brief).reason == "Not enough usable sources for: Spanish election"
+    assert SCAN_NO_USABLE_SOURCES == "quick scan: no usable sources"
+
+
+def test_an_old_brief_short_of_sources_keeps_its_reason() -> None:
+    brief = summary("insufficient", error_detail="no usable sources", topic="Spanish election")
+    assert card_for(brief).reason == "Not enough usable sources found"
+
+
+def test_the_card_carries_the_question_and_who_asked_it() -> None:
+    card = card_for(summary("running", angle_question="why do cats purr?", angle_source="owner"))
+    assert (card.angle_question, card.angle_source) == ("why do cats purr?", "owner")
+    old = card_for(summary("running"))
+    assert (old.angle_question, old.angle_source) == (None, None)
+
+
+def test_the_card_carries_a_second_angles_attempt_and_the_first_angle() -> None:
+    card = card_for(
+        summary(
+            "insufficient",
+            error_detail="3 claims extracted (needs 8)",
+            angle_question=QUESTION,
+            angle_source="simone",
+            angle_attempt=2,
+            first_angle_question="Who won the 1923 vote?",
+            first_angle_failure="Not enough facts found",
+        )
+    )
+    assert (card.angle_attempt, card.first_angle_question, card.first_angle_failure) == (
+        2, "Who won the 1923 vote?", "Not enough facts found",
+    )  # fmt: skip
+    assert card.reason == f"Not enough facts to answer: {QUESTION}"  # the second question
+    old = card_for(summary("running"))
+    assert (old.angle_attempt, old.first_angle_question, old.first_angle_failure) == (
+        None, None, None,
+    )  # fmt: skip

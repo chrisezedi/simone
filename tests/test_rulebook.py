@@ -3,8 +3,8 @@
 from simone.rulebook import CRITERIA, RULEBOOK_VERSION, criterion, reviewer_criteria
 
 
-def test_version_is_two() -> None:
-    assert RULEBOOK_VERSION == 2
+def test_version_is_three() -> None:
+    assert RULEBOOK_VERSION == 3
 
 
 def test_defines_m1_and_m3_checked_by_code() -> None:
@@ -46,6 +46,7 @@ def test_reviewer_criteria_text() -> None:
     assert "same strength" in by_id["M2"]
     assert "myth" in by_id["M3"]
     assert "overstates" in by_id["M4"]
+    assert "the answer" in by_id["M4"]
     assert "studies show" in by_id["M5"]
 
 

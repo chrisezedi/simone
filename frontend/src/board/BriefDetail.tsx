@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 
 import { briefQueryKey, briefQueryOptions } from "./briefQuery"
-import { isActiveState } from "./cardDisplay"
+import { angleShown, firstAngleLine, isActiveState } from "./cardDisplay"
 
 /**
  * Whether a URL from the API may become a link: only http(s). Anything else (`javascript:`,
@@ -73,10 +73,18 @@ export function BriefDetail({
           <BriefBody
             doc={brief.data.brief}
             removedFacts={brief.data.removed_facts}
+            angleAttempt={brief.data.angle_attempt}
+            firstAngle={firstAngleLine(
+              brief.data.first_angle_question,
+              brief.data.first_angle_failure
+            )}
           />
         )}
         {script !== null && script.frames.length > 0 && (
-          <ScriptFrames script={script} />
+          <ScriptFrames
+            script={script}
+            question={brief.data.brief?.angle_question ?? null}
+          />
         )}
       </>
     )
@@ -121,14 +129,39 @@ function BriefSkeleton() {
 function BriefBody({
   doc,
   removedFacts,
+  angleAttempt,
+  firstAngle,
 }: {
   doc: BriefDocOut
   removedFacts: RemovedFactOut[]
+  /** Which try the question is (2: Simone's second); from the brief's row, not its document. */
+  angleAttempt: number | null
+  /** "First angle: …" after Simone's second try; `null` otherwise. */
+  firstAngle: string | null
 }) {
   const sources = new Map(doc.sources.map((source) => [source.id, source]))
+  // A brief made angle first leads with its question, then the answer; an old one has neither.
+  const angle = angleShown(doc.angle_question, doc.angle_source, angleAttempt)
 
   return (
     <div className="flex flex-col gap-7 border-t border-hairline px-4 pt-5 pb-8">
+      {angle !== null && (
+        <Section title={angle.label}>
+          <p className="font-serif text-[1.0625rem] leading-snug text-ink">
+            {angle.question}
+          </p>
+          {firstAngle !== null && (
+            <p className="text-sm text-ink-soft">{firstAngle}</p>
+          )}
+        </Section>
+      )}
+      {doc.answer !== null && (
+        <Section title="Answer">
+          <p className="text-[0.9375rem] leading-relaxed text-ink">
+            {doc.answer.text}
+          </p>
+        </Section>
+      )}
       {doc.summary !== null && (
         <Section title="Summary">
           <p className="text-[0.9375rem] leading-relaxed text-ink">
@@ -197,8 +230,19 @@ function BriefBody({
   )
 }
 
-/** The written script, frame by frame: what is said, then what is seen. */
-function ScriptFrames({ script }: { script: ScriptOut }) {
+/**
+ * The written script, frame by frame: what is said, then what is seen. A brief made angle first
+ * names the question its script answers above the frames; an old brief's script shows nothing
+ * extra.
+ */
+function ScriptFrames({
+  script,
+  question,
+}: {
+  script: ScriptOut
+  /** The brief's angle question; `null` for an old brief. */
+  question: string | null
+}) {
   return (
     <div className="flex flex-col gap-2.5 border-t border-hairline px-4 pt-5 pb-8">
       <Section title="Script">
@@ -208,6 +252,9 @@ function ScriptFrames({ script }: { script: ScriptOut }) {
               <p className="text-xs text-ink-soft">
                 Written with prompt v{script.prompt_version}
               </p>
+            )}
+            {question !== null && (
+              <p className="text-sm text-ink">Answers: {question}</p>
             )}
             <ol aria-labelledby={labelId} className="flex flex-col gap-3">
               {script.frames.map((frame, index) => (

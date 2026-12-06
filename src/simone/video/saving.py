@@ -1,6 +1,7 @@
 """Step 5, saving (ADR 0038): the video and its credits copied to Downloads.
 
-``<videos_dir>/<YYYY-MM-DD> <safe topic>/`` gets ``<safe topic>.mp4`` and ``credits.txt``, each
+``<videos_dir>/<YYYY-MM-DD> <safe topic>/`` gets ``<safe topic>.mp4`` and ``credits.txt`` (with
+the music's credit when it has music), each
 copied under a temporary name and then renamed, so a half-copied file never appears. The folder
 is recorded before anything is copied into it, so retrying Saving reuses it and never makes a
 " (2)" folder.
@@ -42,6 +43,7 @@ def save_the_video(
     remember_folder: Callable[[Path], None],
     voice_name: str,
     today: date,
+    music_credit: str | None = None,
 ) -> SavedVideo:
     """Copy the rendered video and write its credits into the video's Downloads folder."""
     video_folder = folder_from_an_earlier_try or choose_video_folder(videos_dir, topic, today)
@@ -53,7 +55,8 @@ def save_the_video(
         copy_file_in_one_piece(folder.rendered_video_path, video_path)
         credits_path = video_folder / CREDITS_FILE_NAME
         save_text_in_one_piece(
-            credits_path, write_credits_text(topic, pictures, voice_name=voice_name)
+            credits_path,
+            write_credits_text(topic, pictures, voice_name=voice_name, music_credit=music_credit),
         )
     except OSError as error:
         raise VideoStepError(

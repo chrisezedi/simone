@@ -4,12 +4,15 @@ Version 2 adds only the reviewer criteria text (M2 judge side, M3, M4, M5) that 
 given. Simone writes verdicts only for M1 (format). Quote grounding (M2) and truth (M3) are
 independent evals run outside Simone (feature 7, owner 2026-11-26); old briefs may still carry
 M2 code verdicts.
+
+Version 3 names the answer in M4: a brief that answers a question (ADR 0040) must not overstate
+its one-sentence answer either.
 """
 
 from dataclasses import dataclass
 from typing import Literal
 
-RULEBOOK_VERSION = 2
+RULEBOOK_VERSION = 3
 
 CriterionId = Literal["M1", "M2", "M3", "M4", "M5"]
 
@@ -62,8 +65,8 @@ _REVIEWER_CRITERIA: tuple[Criterion, ...] = (
         id="M4",
         name="No overstating",
         fails_when=(
-            "a key point, the summary, the angle or a caveat adds to or overstates what its "
-            "cited claims say, including added mechanisms or reasons"
+            "a key point, the summary, the angle, the answer or a caveat adds to or overstates "
+            "what its cited claims say, including added mechanisms or reasons"
         ),
         checked_by="judge",
     ),

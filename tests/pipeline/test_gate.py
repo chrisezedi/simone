@@ -264,3 +264,43 @@ def test_outcome_rules_table() -> None:
     ]
     for m2, m3, no_quote, expected in cases:
         assert outcome_for(v("M2", m2), v("M3", m3), no_quote_checkable=no_quote)[0] == expected
+
+
+def test_a_brief_without_an_angle_goes_through_the_gate() -> None:
+    no_angle = make_brief().model_copy(update={"angle": None})
+    result = run(no_angle, judges(FakeJudgeLLM(verdicts={PLANTED: "fail"})))
+    assert result.ending == "passed"
+    assert result.brief is not None
+    assert result.brief.angle is None
+    assert "angle" not in result.deleted_elements
+
+
+def question_brief() -> Brief:
+    return make_brief().model_copy(
+        update={
+            "angle": None,
+            "angle_question": "Does green tea help you sleep?",
+            "angle_source": "owner",
+            "answer": Cited(text="It cures sleep problems.", claim_ids=["C3"]),
+        }
+    )
+
+
+def test_a_removed_fact_cited_by_the_answer_deletes_the_answer_without_failing() -> None:
+    result = run(question_brief(), judges(FakeJudgeLLM(verdicts={PLANTED: "fail"})))
+    assert result.ending == "passed"
+    assert result.brief is not None
+    assert result.brief.answer is None
+    assert "answer" in result.deleted_elements
+    assert result.brief.angle_question == "Does green tea help you sleep?"
+    assert result.brief.angle_source == "owner"
+
+
+def test_an_answer_citing_only_kept_facts_stays() -> None:
+    brief = question_brief().model_copy(
+        update={"answer": Cited(text="Tea has caffeine.", claim_ids=["C1"])}
+    )
+    result = run(brief, judges(FakeJudgeLLM(verdicts={PLANTED: "fail"})))
+    assert result.brief is not None
+    assert result.brief.answer == brief.answer
+    assert "answer" not in result.deleted_elements

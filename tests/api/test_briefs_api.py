@@ -16,6 +16,7 @@ from pydantic import JsonValue
 from sqlmodel import Session
 
 from simone.api.app import BoardScriptWriter, create_app
+from simone.api.models import brief_doc
 from simone.config import Settings, load_settings
 from simone.db.briefs_repo import (
     Judged,
@@ -29,7 +30,9 @@ from simone.db.briefs_repo import (
     get_brief,
     insert_verdicts,
     save_source_pages,
+    set_angle,
     set_current_step,
+    set_second_angle,
 )
 from simone.db.connection import session_factory
 from simone.pipeline.run import PipelineRunner, run_stub_pipeline
@@ -51,6 +54,11 @@ DETAIL_FIELDS = {
     "finished_at",
     "facts_judged",
     "judged_with",
+    "angle_question",
+    "angle_source",
+    "angle_attempt",
+    "first_angle_question",
+    "first_angle_failure",
     "card",
     "brief",
     "verdicts",
@@ -350,6 +358,8 @@ class TestStartupCleanup:
         assert body["card"] == {
             "column": "researching", "state": "couldnt_finish", "step": None,
             "reason": "Interrupted", "fact_count": None,
+            "angle_question": None, "angle_source": None, "angle_attempt": None,
+            "first_angle_question": None, "first_angle_failure": None,
         }  # fmt: skip
         assert exp["status"] == "running"
         with session_factory(migrated_engine)() as db:
@@ -865,6 +875,8 @@ class TestCards:
             "column": "researching", "state": "running",
             "step": {"number": 3, "total": 8, "label": "Extracting claims"},
             "reason": None, "fact_count": None,
+            "angle_question": None, "angle_source": None, "angle_attempt": None,
+            "first_angle_question": None, "first_angle_failure": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -875,7 +887,8 @@ class TestCards:
         brief_id = seed_gated(migrated_engine)  # saved passed, so its script is being written
         expected = {
             "column": "brief_ready", "state": "writing_script", "step": None, "reason": None,
-            "fact_count": 8,
+            "fact_count": 8, "angle_question": None, "angle_source": None, "angle_attempt": None,
+            "first_angle_question": None, "first_angle_failure": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -887,6 +900,8 @@ class TestCards:
         expected = {
             "column": "researching", "state": "failed_checks", "step": None,
             "reason": "Too many facts failed fact-checking", "fact_count": None,
+            "angle_question": None, "angle_source": None, "angle_attempt": None,
+            "first_angle_question": None, "first_angle_failure": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -914,7 +929,61 @@ class TestCards:
         assert card == {
             "column": "researching", "state": "couldnt_finish", "step": None,
             "reason": "Something went wrong", "fact_count": None,
+            "angle_question": None, "angle_source": None, "angle_attempt": None,
+            "first_angle_question": None, "first_angle_failure": None,
         }  # fmt: skip
+
+    def test_a_running_brief_shows_its_question_on_the_card_and_summary(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        brief_id = client.post("/briefs", json={"topic": "why do cats purr?"}).json()["id"]
+        with session_factory(migrated_engine)() as db:
+            assert set_angle(db, brief_id, "why do cats purr?", "owner", 1)
+        detail = client.get(f"/briefs/{brief_id}").json()
+        listed = next(i for i in client.get("/briefs").json()["items"] if i["id"] == brief_id)
+        for shown in (detail, listed):
+            assert (shown["angle_question"], shown["angle_source"]) == (
+                "why do cats purr?", "owner",
+            )  # fmt: skip
+            assert (shown["card"]["angle_question"], shown["card"]["angle_source"]) == (
+                "why do cats purr?", "owner",
+            )  # fmt: skip
+
+    def test_a_brief_short_of_facts_names_its_question(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        with session_factory(migrated_engine)() as db:
+            brief_id = create_running_brief(db, topic="Spanish election", origin="api",
+                                            forced=False)  # fmt: skip
+            set_angle(db, brief_id, "Why was the election called early?", "simone", 1)
+            finish_brief(
+                db, brief_id, status="insufficient", passed=None, brief=None,
+                error_detail="5 claims extracted (needs 8)", rulebook_version=None, pins=PINS,
+            )  # fmt: skip
+        card = self.list_card(client, brief_id)
+        assert isinstance(card, dict)
+        assert (card["state"], card["reason"]) == (
+            "couldnt_finish", "Not enough facts to answer: Why was the election called early?",
+        )  # fmt: skip
+
+    def test_a_second_angle_shows_its_attempt_and_the_first_angle_on_summary_and_card(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        first, second = "Who won the 1923 vote?", "Why was the election called early?"
+        with session_factory(migrated_engine)() as db:
+            brief_id = create_running_brief(db, topic="Spanish election", origin="api",
+                                            forced=False)  # fmt: skip
+            set_angle(db, brief_id, first, "simone", 1)
+            assert set_second_angle(db, brief_id, second, first, "Not enough facts found")
+        detail = client.get(f"/briefs/{brief_id}").json()
+        listed = next(i for i in client.get("/briefs").json()["items"] if i["id"] == brief_id)
+        expected = {
+            "angle_question": second, "angle_source": "simone", "angle_attempt": 2,
+            "first_angle_question": first, "first_angle_failure": "Not enough facts found",
+        }  # fmt: skip
+        for shown in (detail, listed):
+            assert {key: shown[key] for key in expected} == expected
+            assert {key: shown["card"][key] for key in expected} == expected
 
     def test_the_list_counts_facts_in_the_database_without_reading_the_document(
         self, client: TestClient, migrated_engine: sa.Engine
@@ -1031,3 +1100,26 @@ class TestOpenApi:
         assert "HTTPValidationError" not in response.text
         assert "ValidationError" not in document["components"]["schemas"]
         assert "ErrorOut" in document["components"]["schemas"]
+
+
+# --- the brief document: the question and its answer (schema v3/v4) ----------------------------
+
+
+def test_the_brief_document_carries_the_question_its_source_and_the_answer() -> None:
+    document = make_brief().model_dump(mode="json")
+    document.update(
+        angle=None,
+        angle_question="Why do we procrastinate?",
+        angle_source="owner",
+        answer={"text": "An answer.", "claim_ids": ["C1"]},
+    )
+    shown = brief_doc(GatedBrief.model_validate(document), [])
+    assert shown.angle is None
+    assert (shown.angle_question, shown.angle_source) == ("Why do we procrastinate?", "owner")
+    assert shown.answer is not None and shown.answer.text == "An answer."
+
+
+def test_an_old_brief_document_shows_its_angle_and_no_question() -> None:
+    shown = brief_doc(GatedBrief.model_validate(make_brief().model_dump(mode="json")), [])
+    assert shown.angle is not None
+    assert (shown.angle_question, shown.angle_source, shown.answer) == (None, None, None)

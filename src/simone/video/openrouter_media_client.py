@@ -1,4 +1,5 @@
-"""OpenRouter calls the structured-chat client can't make: the voice and the AI pictures.
+"""OpenRouter calls the structured-chat client can't make: the voice, its transcript and the AI
+pictures.
 
 - **Voice:** one call to ``/audio/speech`` through the OpenAI SDK, MP3 asked for explicitly
   (the default is raw PCM). It returns no usage, so its cost is characters x the price per
@@ -8,7 +9,11 @@
   httpx2 rather than the OpenAI SDK, so the Langfuse wrapper doesn't upload the picture as a
   generation; the step traces it with a hand-written span instead.
 
-Both use the LLM client's retry rules (``call_with_retry_rules``), not a second policy, and add
+- **Transcript with word timings** (ADR 0037): one ``/audio/transcriptions`` call with the voice
+  as base64 JSON, ``response_format: verbose_json`` and ``timestamp_granularities: ["word"]``
+  (OpenRouter's STT API). Sent with httpx2 like the picture; its ``usage.cost`` is the cost.
+
+All three use the LLM client's retry rules (``call_with_retry_rules``), not a second policy, and add
 their cost to the current meter. Errors never carry the API key or a response body.
 """
 
@@ -34,10 +39,12 @@ from simone.llm.client import (
     retry_after_seconds,
 )
 from simone.llm.errors import ErrorKind
+from simone.video.voice_transcript import SpokenWord, VoiceTranscript
 
 logger = logging.getLogger(__name__)
 
 SPEECH_TIMEOUT_SECONDS = 300.0
+TRANSCRIPTION_TIMEOUT_SECONDS = 180.0
 PICTURE_TIMEOUT_SECONDS = 180.0
 DETAIL_LIMIT = 300
 
@@ -103,6 +110,23 @@ class _PictureEnvelope(_Lenient):
     usage: _PictureUsage | None = None
 
 
+class _TranscribedWord(_Lenient):
+    word: str
+    start: float
+    end: float
+    type: str | None = None  # "audio_event" marks a non-speech sound, not a word
+
+
+class _TranscriptionUsage(_Lenient):
+    cost: float | None = None
+
+
+class _TranscriptionEnvelope(_Lenient):
+    words: list[_TranscribedWord] | None = None
+    usage: _TranscriptionUsage | None = None
+    error: _ErrorBody | None = None
+
+
 def _embedded_failure(error: _ErrorBody) -> CallFailure:
     code = error.code
     if isinstance(code, str) and code.isdigit():
@@ -159,8 +183,30 @@ def _read_picture_response(response: httpx2.Response) -> GeneratedPicture | Call
     return GeneratedPicture(data=data, mime_type=mime_type, cost_usd=_picture_cost(envelope.usage))
 
 
+def _read_transcription_response(response: httpx2.Response) -> VoiceTranscript | CallFailure:
+    if response.status_code != 200:
+        delay = retry_after_seconds(response.headers)
+        return failure_for_status(response.status_code, f"status {response.status_code}", delay)
+    try:
+        envelope = _TranscriptionEnvelope.model_validate_json(response.content)
+    except ValidationError:
+        return CallFailure("provider_error", "unreadable response body", 200, "transient")
+    if envelope.error is not None:
+        return _embedded_failure(envelope.error)
+    spoken = [
+        SpokenWord(text=word.word.strip(), start=word.start, end=word.end)
+        for word in envelope.words or []
+        if word.type in (None, "word") and word.word.strip()
+    ]
+    if not spoken:
+        # A transcript without word timings can't time anything; one try, the caller falls back.
+        return CallFailure("empty", "no word timings in the answer", 200, "never")
+    cost = envelope.usage.cost if envelope.usage is not None else None
+    return VoiceTranscript(words=spoken, cost_usd=cost)
+
+
 class OpenRouterMediaClient:
-    """The voice and AI-picture calls. Pass an ``httpx2.Client`` in tests."""
+    """The voice, transcript and AI-picture calls. Pass an ``httpx2.Client`` in tests."""
 
     def __init__(
         self,
@@ -238,6 +284,43 @@ class OpenRouterMediaClient:
                 "http", f"transport error: {type(error).__name__}", None, "transient"
             )
         return _read_picture_response(response)
+
+    def transcribe_words(self, audio: bytes, *, audio_format: str, model: str) -> VoiceTranscript:
+        """Every word heard in ``audio`` (English) with its start and end. Raises
+        ``MediaCallError``."""
+        outcome = call_with_retry_rules(
+            lambda: self._transcribe_once(audio, audio_format, model), sleep=self._sleep
+        )
+        if isinstance(outcome, CallFailure):
+            raise self._error(outcome)
+        add_cost("llm", outcome.cost_usd)
+        return outcome
+
+    def _transcribe_once(
+        self, audio: bytes, audio_format: str, model: str
+    ) -> VoiceTranscript | CallFailure:
+        body = {
+            "model": model,
+            "input_audio": {"data": base64.b64encode(audio).decode(), "format": audio_format},
+            "language": "en",
+            "response_format": "verbose_json",
+            "timestamp_granularities": ["word"],
+            "temperature": 0,
+        }
+        try:
+            response = self._http.post(
+                f"{BASE_URL}/audio/transcriptions",
+                json=body,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                timeout=TRANSCRIPTION_TIMEOUT_SECONDS,
+            )
+        except httpx2.TimeoutException:
+            return CallFailure("timeout", "request timed out", None, "transient")
+        except httpx2.TransportError as error:
+            return CallFailure(
+                "http", f"transport error: {type(error).__name__}", None, "transient"
+            )
+        return _read_transcription_response(response)
 
     def _error(self, failure: CallFailure) -> MediaCallError:
         detail = failure.detail.replace(self._api_key, "[redacted]")[:DETAIL_LIMIT]

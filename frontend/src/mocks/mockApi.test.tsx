@@ -29,7 +29,9 @@ describe("mock mode's fake API", () => {
     expect(within(researching).getAllByText(REASONS.RETIRED)).toHaveLength(2)
     const briefReady = screen.getByRole("region", { name: "Brief ready" })
     expect(
-      within(briefReady).getByText("Why octopuses have three hearts")
+      within(briefReady).getByRole("heading", {
+        name: "Why octopuses have three hearts",
+      })
     ).toBeTruthy()
   })
 
@@ -44,11 +46,26 @@ describe("mock mode's fake API", () => {
     })
     const briefReady = screen.getByRole("region", { name: "Brief ready" })
     expect(
-      await within(briefReady).findByText("How bees choose a new home")
+      await within(briefReady).findByRole("heading", {
+        name: "How bees choose a new home",
+      })
     ).toBeTruthy()
     expect(within(researching).getByText(REASONS.FACTS_FAILED)).toBeTruthy()
+    // A shortfall names the question the brief was answering.
     expect(
-      within(researching).getByText(REASONS.NOT_ENOUGH_SOURCES)
+      within(researching).getByText(
+        `${REASONS.NOT_ENOUGH_SOURCES_FOR}Is there really a lost city under the Kalahari sand?`
+      )
+    ).toBeTruthy()
+    // Simone's second try that also came up short names the second question.
+    const trolley = within(researching).getByRole("article", {
+      name: /The 1923 Tokyo trolley strike/,
+    })
+    expect(within(trolley).getByText("Simone's angle (2nd try):")).toBeTruthy()
+    expect(
+      within(trolley).getByText(
+        `${REASONS.NOT_ENOUGH_FACTS_TO_ANSWER}Why did Tokyo's trolley workers strike in 1923?`
+      )
     ).toBeTruthy()
     expect(
       within(researching).getByText(REASONS.SHOWN_INTERRUPTED)
@@ -75,7 +92,7 @@ describe("mock mode's fake API", () => {
 
     // Every scripted flow is under way at load; the day-one briefs are not running.
     expect(await running()).toMatchObject({
-      items: Array.from({ length: 6 }, () => ({ status: "running" })),
+      items: Array.from({ length: 7 }, () => ({ status: "running" })),
     })
     now = LATER
     expect(await running()).toEqual({ items: [], next_cursor: null })
@@ -99,6 +116,18 @@ describe("mock mode's fake API", () => {
       removed_facts: [
         expect.objectContaining({ removed_by: "Accuracy check" }),
       ],
+    })
+
+    // A brief that passed on Simone's second try carries its first angle.
+    const secondTry = await get("b_mock_0004")
+    expect(secondTry.status).toBe(200)
+    expect(await secondTry.json()).toMatchObject({
+      angle_attempt: 2,
+      first_angle_question: "Which Antarctic stamp sold for the most in 2026?",
+      first_angle_failure: "Not enough facts found",
+      brief: {
+        angle_question: "Why do collectors prize stamps posted in Antarctica?",
+      },
     })
 
     const running = await get("b_mock_0100") // How bees choose a new home, still running

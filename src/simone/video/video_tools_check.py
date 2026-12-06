@@ -5,7 +5,9 @@
 - HyperFrames' own Chrome: read from the "Chrome" check of ``hyperframes doctor --json``, not
   its overall ``ok``, which fails on optional tools Simone doesn't use;
 - that ``videos_dir`` and ``video_work_dir`` can be written to (macOS may block ``~/Downloads``
-  for a program without access, which would otherwise only show at the Saving step).
+  for a program without access, which would otherwise only show at the Saving step);
+- the music library (optional): when it is missing the check fails but isn't ``required``, so
+  videos are still made, without music, and the hint says how to add it.
 
 Each check says plainly how to fix it. The ``make_video`` command runs these first; the server
 will run them at startup for the board's banner.
@@ -22,6 +24,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
+from simone.video.music import TRACKS_FILE_NAME, load_music_library
+
 MIN_NODE_MAJOR_VERSION = 22
 DOCTOR_TIME_LIMIT_SECONDS = 180
 VERSION_TIME_LIMIT_SECONDS = 30
@@ -33,6 +37,7 @@ class VideoToolCheck:
     ok: bool
     detail: str
     install_hint: str
+    required: bool = True  # False: a video can be made without it (the music library)
 
 
 @dataclass(frozen=True)
@@ -109,10 +114,12 @@ def check_video_tools(
     videos_dir: Path,
     video_work_dir: Path,
     hyperframes_version: str,
+    music_dir: Path | None = None,
     run: Callable[[Sequence[str], float], CommandResult | None] = run_command,
     find_program: Callable[[str], str | None] = shutil.which,
 ) -> list[VideoToolCheck]:
-    """Every check, in order; a video can be made only when all are ``ok``."""
+    """Every check, in order; a video can be made only when every ``required`` one is ``ok``.
+    The music library is checked when ``music_dir`` is given."""
     checks = [_check_node(run), _check_npx(find_program)]
     checks.append(_check_program("FFmpeg", ["ffmpeg", "-version"], "brew install ffmpeg", run))
     checks.append(
@@ -146,7 +153,23 @@ def check_video_tools(
             "Set SIMONE_VIDEO_WORK_DIR to a folder you can write to",
         )
     )
+    if music_dir is not None:
+        checks.append(_check_music_library(music_dir))
     return checks
+
+
+def _check_music_library(music_dir: Path) -> VideoToolCheck:
+    hint = (
+        f"Put calm Incompetech tracks (CC BY 4.0) and a {TRACKS_FILE_NAME} listing them in "
+        f"{music_dir}, or set SIMONE_MUSIC_DIR to the folder that has them"
+    )
+    tracks = load_music_library(music_dir)
+    if tracks is None:
+        detail = f"none at {music_dir} (optional: videos are made without music)"
+        return VideoToolCheck("Music library", False, detail, hint, required=False)
+    return VideoToolCheck(
+        "Music library", True, f"{len(tracks)} tracks in {music_dir}", hint, required=False
+    )
 
 
 NODE_HINT = "brew install node (or: nvm install 22)"

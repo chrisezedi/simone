@@ -3,6 +3,7 @@
 import base64
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -128,3 +129,57 @@ class TestAiPicture:
         client, _ = build(picture_reply("data:image/jpeg;base64,@@@"))
         with pytest.raises(MediaCallError):
             client.make_picture("A cat", "m")
+
+
+TRANSCRIPTION_FIXTURE = Path(__file__).parent / "fixtures" / "openrouter_transcription_words.json"
+
+
+def transcription_reply() -> httpx2.Response:
+    """The real answer OpenRouter gave for a short spoken test clip (one paid call)."""
+    return httpx2.Response(200, content=TRANSCRIPTION_FIXTURE.read_bytes())
+
+
+class TestTranscription:
+    def test_the_voice_is_sent_as_base64_asking_for_word_timestamps(self) -> None:
+        client, harness = build(transcription_reply())
+        client.transcribe_words(b"ID3 mp3 bytes", audio_format="mp3", model="openai/whisper")
+        request = harness.requests[0]
+        assert str(request.url) == "https://openrouter.ai/api/v1/audio/transcriptions"
+        assert request.headers["authorization"] == f"Bearer {API_KEY}"
+        assert harness.body() == {
+            "model": "openai/whisper",
+            "input_audio": {"data": base64.b64encode(b"ID3 mp3 bytes").decode(), "format": "mp3"},
+            "language": "en",
+            "response_format": "verbose_json",
+            "timestamp_granularities": ["word"],
+            "temperature": 0,
+        }
+
+    def test_each_word_comes_back_with_its_times_and_the_cost_is_metered(self) -> None:
+        client, _ = build(transcription_reply())
+        with metered() as meter:
+            transcript = client.transcribe_words(b"mp3", audio_format="mp3", model="m")
+        assert len(transcript.words) == 15
+        first, second = transcript.words[0], transcript.words[1]
+        assert (first.text, first.start) == ("In", 0.0)
+        assert first.end == pytest.approx(0.18)
+        assert second.text == "2023,"  # the leading space Whisper adds is dropped
+        assert transcript.cost_usd == pytest.approx(2.734263e-05)
+        assert meter.summary()["total"] == pytest.approx(2.734263e-05)
+
+    def test_an_answer_without_word_timings_is_one_failed_try(self) -> None:
+        client, harness = build(httpx2.Response(200, json={"text": "hello", "usage": {}}))
+        with pytest.raises(MediaCallError) as caught:
+            client.transcribe_words(b"mp3", audio_format="mp3", model="m")
+        assert caught.value.kind == "empty"
+        assert len(harness.requests) == 1
+
+    def test_a_busy_service_is_retried_and_a_refusal_never_shows_the_key(self) -> None:
+        client, harness = build(httpx2.Response(503), transcription_reply())
+        assert len(client.transcribe_words(b"mp3", audio_format="mp3", model="m").words) == 15
+        assert harness.sleeps == [1.0]
+        client, _ = build(httpx2.Response(401, json={"error": {"message": API_KEY}}))
+        with pytest.raises(MediaCallError) as caught:
+            client.transcribe_words(b"mp3", audio_format="mp3", model="m")
+        assert caught.value.kind == "auth"
+        assert API_KEY not in str(caught.value)

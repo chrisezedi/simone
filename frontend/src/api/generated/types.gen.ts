@@ -40,6 +40,15 @@ export type BriefDocOut = {
      * Sources
      */
     sources: Array<Source>;
+    /**
+     * Angle Question
+     */
+    angle_question: string | null;
+    /**
+     * Angle Source
+     */
+    angle_source: 'owner' | 'simone' | null;
+    answer: Cited | null;
 };
 
 /**
@@ -114,6 +123,26 @@ export type BriefOut = {
     judged_with: {
         [key: string]: string;
     } | null;
+    /**
+     * Angle Question
+     */
+    angle_question: string | null;
+    /**
+     * Angle Source
+     */
+    angle_source: 'owner' | 'simone' | null;
+    /**
+     * Angle Attempt
+     */
+    angle_attempt: number | null;
+    /**
+     * First Angle Question
+     */
+    first_angle_question: string | null;
+    /**
+     * First Angle Failure
+     */
+    first_angle_failure: string | null;
     card: CardOut;
     brief: BriefDocOut | null;
     /**
@@ -185,6 +214,26 @@ export type BriefSummaryOut = {
     judged_with: {
         [key: string]: string;
     } | null;
+    /**
+     * Angle Question
+     */
+    angle_question: string | null;
+    /**
+     * Angle Source
+     */
+    angle_source: 'owner' | 'simone' | null;
+    /**
+     * Angle Attempt
+     */
+    angle_attempt: number | null;
+    /**
+     * First Angle Question
+     */
+    first_angle_question: string | null;
+    /**
+     * First Angle Failure
+     */
+    first_angle_failure: string | null;
     card: CardOut;
 };
 
@@ -209,6 +258,26 @@ export type CardOut = {
      * Fact Count
      */
     fact_count: number | null;
+    /**
+     * Angle Question
+     */
+    angle_question: string | null;
+    /**
+     * Angle Source
+     */
+    angle_source: 'owner' | 'simone' | null;
+    /**
+     * Angle Attempt
+     */
+    angle_attempt: number | null;
+    /**
+     * First Angle Question
+     */
+    first_angle_question: string | null;
+    /**
+     * First Angle Failure
+     */
+    first_angle_failure: string | null;
 };
 
 /**

@@ -64,3 +64,6 @@ Domain terms used in this project. Updated as new concepts are introduced.
 | Credits file | `credits.txt` beside each video: every picture's title, creator, licence and source (or "AI-generated"), ready for the post's description. |
 | Video tools | What making a video needs on the machine: Node 22+, npx, FFmpeg, FFprobe and HyperFrames' Chrome. If one is missing, videos are switched off. |
 | Script ready / Video ready | The board's third and fourth columns: a card with a finished script, waiting for Make video, and a card with a finished video. |
+| Angle question | The one question a brief is researched to answer and its video answers: the owner's topic word for word if it is a question, otherwise Simone's choice. A topic ending in "?" always counts as the owner's question. |
+| Quick scan | Two broad searches at the start of research, used only to choose Simone's angle question, never for facts. |
+| Second angle | One retry with a new angle question when Simone's own first angle falls short; never used for the owner's own question. |

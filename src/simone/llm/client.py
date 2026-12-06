@@ -64,6 +64,8 @@ MAX_RETRY_AFTER_SECONDS = 60.0
 SCHEMA_RETRIES = 1
 MAX_TOKENS: dict[StepName, int] = {
     "plan": 4000,
+    "choose_angle": 4000,
+    "target_queries": 4000,
     "extract": 4000,
     "cross_check": 16000,
     "synthesize": 16000,
@@ -76,8 +78,9 @@ MAX_TOKENS: dict[StepName, int] = {
     "judge_ending_pays_off_hook": 8000,
     "judge_script_grounding": 8000,
     # The video agent's picking model: low reasoning plus a short structured answer.
+    "name_frame_subjects": 2000,
     "write_photo_search": 2000,
-    "pick_video_picture": 2000,
+    "pick_video_picture": 8000,  # medium reasoning over up to 8 photos, then a short answer
 }
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 DETAIL_LIMIT = 500

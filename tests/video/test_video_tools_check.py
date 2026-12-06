@@ -9,6 +9,7 @@ from simone.video.video_tools_check import (
     doctor_chrome_check,
     node_major_version,
 )
+from tests.video.test_music import LIBRARY, write_library
 
 DOCTOR_OK = (
     '{"ok": false, "checks": [{"name": "Node.js", "ok": true}, '
@@ -100,3 +101,32 @@ def test_reading_node_versions_and_doctors_chrome() -> None:
     assert doctor_chrome_check(DOCTOR_OK) == (True, "cache: chrome-headless-shell")
     assert doctor_chrome_check('{"checks": [{"name": "Chrome", "ok": false}]}') == (False, "")
     assert doctor_chrome_check("not json") is None
+
+
+def test_the_music_library_is_optional_and_says_how_to_add_it(tmp_path: Path) -> None:
+    checks = check_video_tools(
+        videos_dir=tmp_path,
+        video_work_dir=tmp_path,
+        hyperframes_version="0.9.58",
+        music_dir=tmp_path / "music",
+        run=FakeRun(dict(ALL_GOOD)),
+        find_program=lambda name: name,
+    )
+    music = checks[-1]
+    assert (music.tool, music.ok, music.required) == ("Music library", False, False)
+    assert "videos are made without music" in music.detail
+    assert "tracks.json" in music.install_hint and "SIMONE_MUSIC_DIR" in music.install_hint
+    assert all(check.required for check in checks[:-1])  # FFmpeg and the rest stay required
+
+
+def test_a_music_library_with_tracks_passes(tmp_path: Path) -> None:
+    write_library(tmp_path / "music", LIBRARY)
+    checks = check_video_tools(
+        videos_dir=tmp_path,
+        video_work_dir=tmp_path,
+        hyperframes_version="0.9.58",
+        music_dir=tmp_path / "music",
+        run=FakeRun(dict(ALL_GOOD)),
+        find_program=lambda name: name,
+    )
+    assert (checks[-1].ok, checks[-1].detail) == (True, f"3 tracks in {tmp_path / 'music'}")

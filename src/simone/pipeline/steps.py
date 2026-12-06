@@ -17,8 +17,22 @@ class BoardStep:
 
 
 BOARD_STEPS: tuple[BoardStep, ...] = (
-    BoardStep(1, "planning", "Planning", ("plan-topic",)),
-    BoardStep(2, "searching_sources", "Searching sources", ("search-sources",)),
+    # Planning settles the question first: the plan, then (for a topic that isn't a question)
+    # the quick scan and the angle choice, then the searches aimed at the question.
+    BoardStep(
+        1,
+        "planning",
+        "Planning",
+        ("plan-topic", "quick-scan", "choose-angle", "target-queries"),
+    ),
+    # Simone's second angle (after her first came up short) is chosen and its searches written
+    # in step 2, so the card goes back to "Searching sources" as soon as the retry starts.
+    BoardStep(
+        2,
+        "searching_sources",
+        "Searching sources",
+        ("choose-second-angle", "second-target-queries", "search-sources"),
+    ),
     BoardStep(3, "extracting_claims", "Extracting claims", ("extract-claims", "widen-quotes")),
     BoardStep(4, "cross_checking", "Cross-checking", ("cross-check-claims",)),
     BoardStep(5, "writing_brief", "Writing brief", ("synthesize-brief",)),

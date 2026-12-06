@@ -281,6 +281,12 @@ def _topic(number: int, g: _Graded, agreement: dict[str, Agreement]) -> tuple[st
         meta += f". The judges disagree with you on {disagreements}"
     key_points = "".join(f"<li>{_cited(k, anchor)}</li>" for k in brief.key_points)
     caveats = "".join(f"<li>{_cited(c, anchor)}</li>" for c in brief.caveats) or "<li>None</li>"
+    # Only old briefs have an angle; a brief that answers a question has none.
+    angle = (
+        f'<p><span class="lab">Angle</span> {_cited(brief.angle, anchor)}</p>'
+        if brief.angle is not None
+        else ""
+    )
     section = f"""
 <section class="topic {status}" id="{anchor}">
   <header class="th"><p class="bn">Brief {number}</p><h2>{escape(brief.topic)}</h2>
@@ -289,7 +295,7 @@ def _topic(number: int, g: _Graded, agreement: dict[str, Agreement]) -> tuple[st
   <div class="brief">
     <h3>What Simone wrote</h3>
     <p class="lede">{_cited(brief.summary, anchor)}</p>
-    <p><span class="lab">Angle</span> {_cited(brief.angle, anchor)}</p>
+    {angle}
     <h4>Key points</h4><ul class="kp">{key_points}</ul>
     <h4>Caveats</h4><ul class="kp">{caveats}</ul>
   </div>

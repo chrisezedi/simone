@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlmodel import Session
 
+from simone.api.card import CardOut, card_for
 from simone.config import JUDGE_TRUE_PROMPT_VERSION, PINS
 from simone.db.briefs_repo import (
     BriefRecord,
@@ -26,6 +27,7 @@ from simone.db.briefs_repo import (
     finish_brief,
     get_brief,
     get_source_pages,
+    list_briefs,
 )
 from simone.db.connection import SessionFactory, session_factory
 from simone.llm.errors import ErrorKind, LLMCallError, StepName
@@ -47,7 +49,10 @@ NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
 TOPIC = "why we procrastinate"
 QUOTE = "one two three four five six seven eight"
 BODY = f"Intro. {QUOTE}. Outro."
-QUERIES = ["q basics", "q surprise", "q counter", "q recent"]
+QUERIES = ["q basics", "q surprise", "q counter", "q recent"]  # the targeted queries
+SCAN_QUERIES = ["scan latest", "scan explained"]
+ANGLE_QUESTION = "Why do we put off what matters most?"
+SECOND_ANGLE_QUESTION = "How common is procrastination?"  # Simone's second try (feature 2)
 
 
 @dataclass
@@ -77,6 +82,20 @@ class FakeLLM:
     synth_errors_by_call: dict[int, Exception] = field(default_factory=dict)
     systems: list[tuple[StepName, str]] = field(default_factory=list)  # every call, in order
     fact_texts: list[str] | None = None  # distinct extracted facts (default: all "A fact.")
+    # Angle first: whether the plan model reads the topic as a question, the question Simone
+    # picks from the scan, and what each angle step was given.
+    is_question: bool = False
+    angle_question: str = ANGLE_QUESTION
+    on_plan: Callable[[], None] | None = None
+    choose_users: list[str] = field(default_factory=list)
+    choose_error: Exception | None = None
+    target_users: list[str] = field(default_factory=list)
+    on_target_queries: Callable[[], None] | None = None
+    # A second angle: the question Simone picks when told about the first, and per-question
+    # extraction, so one round can come up short and the other not.
+    second_angle_question: str = SECOND_ANGLE_QUESTION
+    claims_per_source_by_question: dict[str, int] = field(default_factory=dict)
+    extract_errors_by_question: dict[str, Exception] = field(default_factory=dict)
 
     def structured[T: BaseModel](
         self, step: StepName, *, system: str, user: str, schema: type[T]
@@ -90,15 +109,30 @@ class FakeLLM:
             return self._cross_check(user, schema)
         if step == "reflect":
             return self._reflect(user, schema)
+        if step == "choose_angle":
+            self.choose_users.append(user)
+            if self.choose_error is not None:
+                raise self.choose_error
+            second_try = "<first_angle>" in user
+            question = self.second_angle_question if second_try else self.angle_question
+            return schema.model_validate({"question": question})
+        if step == "target_queries":
+            self.target_users.append(user)
+            if self.on_target_queries is not None:
+                self.on_target_queries()
+            return schema.model_validate({"queries": QUERIES})
         assert step == "plan"
         self.users.append(user)
+        if self.on_plan is not None:
+            self.on_plan()
         if self.error is not None:
             raise self.error
         return schema.model_validate(
             {
                 "topic_type": self.topic_type,
                 "topic_type_confidence": "high",
-                "queries": QUERIES,
+                "is_question": self.is_question,
+                "scan_queries": [] if self.is_question else SCAN_QUERIES,
             }
         )
 
@@ -154,7 +188,7 @@ class FakeLLM:
             {
                 "claim_ids": ids,
                 "summary": {"text": "S.", "claim_ids": summary_ids},
-                "angle": {"text": "A.", "claim_ids": ids[:1]},
+                "answer": {"text": "A.", "claim_ids": ids[:1]},
                 "key_points": [{"text": "K.", "claim_ids": ids[:1]}] * 5,
                 "caveats": [],
                 "attributions": [],
@@ -168,7 +202,14 @@ class FakeLLM:
         for source_id, error in self.extract_errors.items():
             if f'<source id="{source_id}"' in user:
                 raise error
-        texts = self.fact_texts or ["A fact."] * self.claims_per_source
+        for question, error in self.extract_errors_by_question.items():
+            if f"<question>{question}</question>" in user:
+                raise error
+        count = self.claims_per_source
+        for question, count_for_question in self.claims_per_source_by_question.items():
+            if f"<question>{question}</question>" in user:
+                count = count_for_question
+        texts = self.fact_texts or ["A fact."] * count
         claims = [{"text": text, "quote": QUOTE, "hedged": False} for text in texts]
         return schema.model_validate({"claims": claims})
 
@@ -181,26 +222,36 @@ def hit(url: str, rank: int, text: str | None = BODY) -> SearchHit:
 
 @dataclass
 class FakeSearch:
+    """Every query gets ``hits`` (the run dedupes them), except the quick scan's queries, which
+    get ``scan_hits`` when given."""
+
     hits: list[SearchHit]
     error: Exception | None = None
     asked: list[str] = field(default_factory=list)
+    scan_hits: list[SearchHit] | None = None
 
     def search(self, query: str) -> SearchResponse:
         self.asked.append(query)
         if self.error is not None:
             raise self.error
-        return SearchResponse(self.hits if len(self.asked) == 1 else [], 0.007)
+        if query in SCAN_QUERIES and self.scan_hits is not None:
+            return SearchResponse(self.scan_hits, 0.007)
+        return SearchResponse(self.hits, 0.007)
 
 
 REFLECT_TEXT = "FAKE REFLECT PROMPT\n{{criteria}}\nEND"
 REVISE_TEXT = "FAKE REVISE PROMPT"
-PLAN_TEXT = "FAKE PLAN PROMPT"
-EXTRACT_TEXT = "FAKE EXTRACT PROMPT"
+PLAN_TEXT = "FAKE PLAN ANGLE PROMPT"
+CHOOSE_ANGLE_TEXT = "FAKE CHOOSE ANGLE PROMPT"
+TARGET_QUERIES_TEXT = "FAKE TARGET QUERIES PROMPT"
+EXTRACT_TEXT = "FAKE EXTRACT FOR QUESTION PROMPT"
 CROSS_CHECK_TEXT = "FAKE CROSS-CHECK PROMPT"
 JUDGE_TEXT = "FAKE JUDGE-TRUE PROMPT v1"
 PROMPT_TEXTS = {
-    "simone/plan": (2, PLAN_TEXT),
-    "simone/extract": (7, EXTRACT_TEXT),
+    "simone/plan_angle": (2, PLAN_TEXT),
+    "simone/choose_angle": (11, CHOOSE_ANGLE_TEXT),
+    "simone/target_queries": (13, TARGET_QUERIES_TEXT),
+    "simone/extract_for_question": (7, EXTRACT_TEXT),
     "simone/cross_check": (9, CROSS_CHECK_TEXT),
     "simone/reflect": (3, REFLECT_TEXT),
     "simone/revise": (5, REVISE_TEXT),
@@ -284,7 +335,7 @@ def test_happy_path_completes_with_validated_brief(factory: SessionFactory) -> N
     assert len(record.brief.claims) == 8
     assert record.topic_type == "current"
     assert record.pins == PINS
-    assert search.asked == QUERIES
+    assert search.asked == SCAN_QUERIES + QUERIES
     assert len(llm.extract_users) == 2
     assert all(f"<topic>{TOPIC}</topic>" in user for user in llm.extract_users)
     assert f"<today>{NOW.date().isoformat()}</today>" in llm.users[0]
@@ -452,7 +503,7 @@ def test_run_never_raises_when_every_save_fails(
 
 def test_zero_usable_sources_is_insufficient(factory: SessionFactory) -> None:
     brief_id = new_brief(factory)
-    search = FakeSearch([hit("https://a.com/1", 1, text=None)])
+    search = FakeSearch([hit("https://a.com/1", 1, text=None)], scan_hits=[hit("https://s.com", 1)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, FakeLLM(), search))
     record = load(factory, brief_id)
     assert (record.status, record.error_detail) == ("insufficient", "no usable sources")
@@ -487,9 +538,18 @@ def test_a_prompt_that_cannot_be_fetched_ends_the_run_before_any_paid_call(
 
 
 @pytest.mark.parametrize(
-    "name", ["simone/extract", "simone/cross_check", "simone/revise", "simone/judge-true"]
+    "name",
+    [
+        "simone/plan_angle",
+        "simone/choose_angle",
+        "simone/target_queries",
+        "simone/extract_for_question",
+        "simone/cross_check",
+        "simone/revise",
+        "simone/judge-true",
+    ],
 )
-def test_any_of_the_four_prompts_failing_ends_the_run_before_any_paid_call(
+def test_any_of_the_prompts_failing_ends_the_run_before_any_paid_call(
     factory: SessionFactory, name: str
 ) -> None:
     brief_id = new_brief(factory)
@@ -526,8 +586,10 @@ def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search, prompts=prompts))
     assert load(factory, brief_id).status == "complete"
     assert prompts.asked == [
-        "simone/plan",
-        "simone/extract",
+        "simone/plan_angle",
+        "simone/choose_angle",
+        "simone/target_queries",
+        "simone/extract_for_question",
         "simone/cross_check",
         "simone/reflect",
         "simone/revise",
@@ -654,7 +716,9 @@ def test_failing_source_does_not_fail_the_run(factory: SessionFactory) -> None:
     assert len(llm.extract_users) == 2
 
 
-def test_all_sources_failing_extract_is_an_error(factory: SessionFactory) -> None:
+def test_every_page_failing_extract_counts_as_no_usable_sources(factory: SessionFactory) -> None:
+    """Angle first (spec): a round in which every page's extract call failed found no usable
+    sources. It is a shortfall (``insufficient``), not an error, and the detail says why."""
     brief_id = new_brief(factory)
     llm = FakeLLM(
         extract_errors={
@@ -665,7 +729,11 @@ def test_all_sources_failing_extract_is_an_error(factory: SessionFactory) -> Non
     search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
     run_pipeline(brief_id, TOPIC, deps_for(factory, llm, search))
     record = load(factory, brief_id)
-    assert (record.status, record.error_detail) == ("error", "openrouter:extract: http (503)")
+    assert (record.status, record.error_detail) == (
+        "insufficient",
+        "no usable sources; 2 sources failed: openrouter:extract: http (503), "
+        "openrouter:extract: timeout (no status)",
+    )
 
 
 @pytest.mark.parametrize(
@@ -926,7 +994,7 @@ class TestJudgesGate:
             llm=FakeJudgeLLM(verdicts={"fact number 9": "fail", "fact number 10": "unsure"})
         )
         brief_id, record, _ = gated_run(factory, gate, summary_claim_ids=["C9"])
-        assert (record.status, record.passed, record.schema_version) == ("complete", True, 2)
+        assert (record.status, record.passed, record.schema_version) == ("complete", True, 4)
         assert record.brief is not None
         assert record.brief.summary is None  # it cited the removed C9
         assert [c.id for c in record.brief.claims] == [i for i in TEN_IDS if i != "C9"]
@@ -991,7 +1059,7 @@ class TestJudgesGate:
         gate = FakeGate()
         prompts = FakePrompts()
         _, record, _ = gated_run(factory, gate, origin="experiment", prompts=prompts)
-        assert (record.status, record.passed, record.schema_version) == ("complete", True, 1)
+        assert (record.status, record.passed, record.schema_version) == ("complete", True, 3)
         assert record.judged_with is None
         assert [(v.criterion, v.source) for v in record.verdicts] == [("M1", "code")]
         assert (gate.prompts, gate.llm.asked) == ([], [])
@@ -1002,7 +1070,7 @@ class TestJudgesGate:
     ) -> None:
         gate = FakeGate()
         _, record, _ = gated_run(factory, gate, summary_claim_ids=["C99"])
-        assert (record.status, record.passed, record.schema_version) == ("complete", False, 1)
+        assert (record.status, record.passed, record.schema_version) == ("complete", False, 3)
         assert record.judged_with is None
         assert gate.llm.asked == []
 
@@ -1309,10 +1377,12 @@ def traced_run(
 
 
 def run_metadata(tracer: RecordingTracer) -> dict[str, JsonValue]:
-    """The root's reflection metadata, without the run's duration and cost."""
+    """The root's reflection metadata, without the run's duration, cost and angle."""
     assert tracer.root is not None
     return {
-        k: v for k, v in tracer.root.metadata.items() if k not in {"duration_seconds", "cost_usd"}
+        k: v
+        for k, v in tracer.root.metadata.items()
+        if k not in {"duration_seconds", "cost_usd", "angle"}
     }
 
 
@@ -1343,6 +1413,9 @@ class TestRunTrace:
         )  # fmt: skip
         assert [(c.name, c.kind) for c in root.children] == [
             ("plan-topic", "chain"),
+            ("quick-scan", "retriever"),
+            ("choose-angle", "chain"),
+            ("target-queries", "chain"),
             ("search-sources", "retriever"),
             ("extract-claims", "chain"),
             ("extract-claims", "chain"),
@@ -1370,7 +1443,8 @@ class TestRunTrace:
         plan = root.child("plan-topic")
         assert plan.input == {"topic": TOPIC, "today": "2026-11-24"}
         assert plan.output == {
-            "topic_type": "evergreen", "confidence": "high", "queries": QUERIES,
+            "topic_type": "evergreen", "confidence": "high", "is_question": False,
+            "scan_queries": SCAN_QUERIES,
         }  # fmt: skip
         search = root.child("search-sources")
         assert search.input == {"queries": QUERIES}
@@ -1489,9 +1563,7 @@ class TestRunTrace:
         traced_run(factory, FakeLLM(topic_type="current"), two_sources(), tracer, "experiment")
         assert tracer.tags == ["origin:experiment", "topic_type:current"]
         opened = [e for e in tracer.events if e[0] in ("open", "topic_type")]
-        assert (
-            opened.index(("topic_type", "current")) == opened.index(("open", "search-sources")) - 1
-        )
+        assert opened.index(("topic_type", "current")) == opened.index(("open", "quick-scan")) - 1
 
     def test_trace_id_is_stored_on_the_brief(self, factory: SessionFactory) -> None:
         tracer = RecordingTracer(trace_id="f" * 32)
@@ -1533,7 +1605,7 @@ class TestRunTrace:
 
     def test_insufficient_run_ends_with_status_output(self, factory: SessionFactory) -> None:
         tracer = RecordingTracer()
-        search = FakeSearch([hit("https://a.com/1", 1, text=None)])
+        search = FakeSearch([hit("https://a.com/1", 1, text=None)], scan_hits=[hit("https://s", 1)])
         traced_run(factory, FakeLLM(), search, tracer)
         root = tracer.root
         assert root is not None
@@ -1881,8 +1953,8 @@ class TestReflectionLoop:
         assert [(v.criterion, v.source) for v in record.verdicts if v.source == "code"] == [
             ("M1", "code")
         ]
-        assert record.rulebook_version == RULEBOOK_VERSION == 2
-        assert all(v.rulebook_version == 2 for v in record.verdicts)
+        assert record.rulebook_version == RULEBOOK_VERSION == 3
+        assert all(v.rulebook_version == 3 for v in record.verdicts)
 
     def test_a_reflect_failure_on_the_first_draft_keeps_it_and_the_run_completes(
         self, factory: SessionFactory
@@ -1940,7 +2012,7 @@ class TestReflectionTrace:
         _, tracer = run_two_sources(factory, reflecting([["M4"], []]))
         assert tracer.root is not None
         names = [(c.name, c.kind) for c in tracer.root.children if not c.name.startswith("fact ")]
-        assert names[6:] == [
+        assert names[9:] == [
             ("synthesize-brief", "chain"),
             ("reflect-draft", "chain"),
             ("revise-draft", "chain"),
@@ -1984,7 +2056,7 @@ class TestReflectionTrace:
         assert len(extracts) == 2
         for node in extracts:
             assert (node.metadata["prompt"], node.metadata["prompt_version"]) == (
-                "simone/extract",
+                "simone/extract_for_question",
                 7,
             )
         node = tracer.root.child("cross-check-claims")
@@ -2173,7 +2245,9 @@ def test_an_experiment_run_saves_its_steps_too(factory: SessionFactory) -> None:
 
 
 def test_an_insufficient_run_clears_the_step(factory: SessionFactory) -> None:
-    brief_id, probe = probed_run(factory, FakeLLM(), FakeSearch([]))
+    brief_id, probe = probed_run(
+        factory, FakeLLM(), FakeSearch([], scan_hits=[hit("https://s", 1)])
+    )
     assert load(factory, brief_id).status == "insufficient"
     assert probe.steps() == ALL_KEYS[:2]
     assert stored_step(factory, brief_id) is None
@@ -2209,3 +2283,418 @@ def test_a_step_that_cannot_be_saved_never_stops_the_run(
     record = load(factory, brief_id)
     assert (record.status, record.passed) == ("complete", True)
     assert "could not save step planning" in caplog.text
+
+
+# --- angle first: the question each brief answers ----------------------------------------------
+
+OWNER_TOPIC = "why do cats purr?"
+
+
+def stored_angle(factory: SessionFactory, brief_id: str) -> tuple[object, ...]:
+    with factory() as db:
+        row = db.execute(
+            sa.text(
+                "SELECT angle_question, angle_source, angle_attempt FROM briefs WHERE id = :id"
+            ),
+            {"id": brief_id},
+        ).one()
+    return tuple(row)
+
+
+def run_topic(
+    factory: SessionFactory,
+    topic: str,
+    llm: FakeLLM,
+    search: FakeSearch,
+    tracer: Tracer | None = None,
+    origin: Origin = "api",
+) -> str:
+    with factory() as db:
+        brief_id = create_running_brief(db, topic=topic, origin=origin, forced=False)
+    run_pipeline(brief_id, topic, deps_for(factory, llm, search, tracer))
+    return brief_id
+
+
+class TestOwnersQuestion:
+    def test_a_topic_ending_in_a_question_mark_is_answered_word_for_word(
+        self, factory: SessionFactory
+    ) -> None:
+        # The plan model reads it as no question; the "?" shortcut wins, in code.
+        llm = FakeLLM(is_question=False)
+        search = two_sources()
+        brief_id = run_topic(factory, OWNER_TOPIC, llm, search)
+        record = load(factory, brief_id)
+        assert (record.status, record.passed, record.schema_version) == ("complete", True, 4)
+        assert stored_angle(factory, brief_id) == (OWNER_TOPIC, "owner", 1)
+        assert record.brief is not None
+        assert (record.brief.angle_question, record.brief.angle_source) == (OWNER_TOPIC, "owner")
+        assert record.brief.answer is not None and record.brief.angle is None
+        assert llm.choose_users == []  # no scan, no angle choice
+        assert search.asked == QUERIES
+
+    def test_the_owners_question_is_saved_before_any_model_call(
+        self, factory: SessionFactory
+    ) -> None:
+        seen: list[tuple[object, ...]] = []
+        with factory() as db:
+            brief_id = create_running_brief(db, topic=OWNER_TOPIC, origin="api", forced=False)
+        llm = FakeLLM(on_plan=lambda: seen.append(stored_angle(factory, brief_id)))
+        run_pipeline(brief_id, OWNER_TOPIC, deps_for(factory, llm, two_sources()))
+        assert seen == [(OWNER_TOPIC, "owner", 1)]
+
+    def test_a_topic_the_plan_model_reads_as_a_question_is_the_owners(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(is_question=True)
+        search = two_sources()
+        brief_id = run_topic(factory, TOPIC, llm, search)
+        assert stored_angle(factory, brief_id) == (TOPIC, "owner", 1)
+        assert llm.choose_users == []
+        assert search.asked == QUERIES
+        brief = load(factory, brief_id).brief
+        assert brief is not None and brief.angle_question == TOPIC
+
+    def test_the_question_reaches_target_queries_extract_and_synthesize(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM()
+        run_topic(factory, OWNER_TOPIC, llm, two_sources())
+        question = f"<question>{OWNER_TOPIC}</question>"
+        [target_user] = llm.target_users
+        assert question in target_user and f"<topic>{OWNER_TOPIC}</topic>" in target_user
+        assert "<today>2026-11-24</today>" in target_user
+        assert llm.extract_users and all(question in user for user in llm.extract_users)
+        [synth_user] = llm.synth_users
+        assert question in synth_user
+
+
+class TestSimonesAngle:
+    def test_simone_picks_a_question_from_the_quick_scan_and_researches_it(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM()
+        search = FakeSearch(
+            [hit("https://a.com/1", 1), hit("https://b.com/1", 2)],
+            scan_hits=[hit("https://scan.com/1", 1, text="Scan page body.")],
+        )
+        brief_id = run_topic(factory, TOPIC, llm, search)
+        record = load(factory, brief_id)
+        assert (record.status, record.passed) == ("complete", True)
+        assert search.asked == SCAN_QUERIES + QUERIES
+        [choose_user] = llm.choose_users
+        assert f"<topic>{TOPIC}</topic>" in choose_user
+        assert "<today>2026-11-24</today>" in choose_user
+        assert "Scan page body." in choose_user and 'title="T https://scan.com/1"' in choose_user
+        assert stored_angle(factory, brief_id) == (ANGLE_QUESTION, "simone", 1)
+        assert record.brief is not None
+        assert (record.brief.angle_question, record.brief.angle_source) == (
+            ANGLE_QUESTION, "simone",
+        )  # fmt: skip
+        assert all(f"<question>{ANGLE_QUESTION}</question>" in u for u in llm.extract_users)
+
+    def test_the_scan_pages_are_used_only_to_choose_the_angle(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM()
+        search = FakeSearch(
+            [hit("https://a.com/1", 1), hit("https://b.com/1", 2)],
+            scan_hits=[hit("https://scan.com/1", 1, text="Scan page body.")],
+        )
+        brief_id = run_topic(factory, TOPIC, llm, search)
+        with factory() as db:
+            pages = get_source_pages(db, brief_id)
+        assert sorted(p.url for p in pages.values()) == ["https://a.com/1", "https://b.com/1"]
+        assert not any("Scan page body." in user for user in llm.extract_users)
+        brief = load(factory, brief_id).brief
+        assert brief is not None
+        assert "https://scan.com/1" not in [s.url for s in brief.sources]
+
+    def test_the_angle_is_saved_before_the_targeted_research_starts(
+        self, factory: SessionFactory
+    ) -> None:
+        seen: list[tuple[object, ...]] = []
+        with factory() as db:
+            brief_id = create_running_brief(db, topic=TOPIC, origin="api", forced=False)
+        llm = FakeLLM(on_target_queries=lambda: seen.append(stored_angle(factory, brief_id)))
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_sources()))
+        assert seen == [(ANGLE_QUESTION, "simone", 1)]
+
+    def test_a_scan_with_no_usable_pages_ends_insufficient_with_no_angle(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM()
+        search = FakeSearch([hit("https://a.com/1", 1)], scan_hits=[hit("https://s.com", 1, None)])
+        brief_id = run_topic(factory, TOPIC, llm, search)
+        record = load(factory, brief_id)
+        assert (record.status, record.error_detail) == (
+            "insufficient", "quick scan: no usable sources",
+        )  # fmt: skip
+        assert stored_angle(factory, brief_id) == (None, None, None)
+        assert llm.choose_users == [] and llm.target_users == []
+        assert search.asked == SCAN_QUERIES
+
+    def test_targeted_research_with_no_usable_sources_keeps_its_wording(
+        self, factory: SessionFactory
+    ) -> None:
+        search = FakeSearch([hit("https://a.com/1", 1, None)], scan_hits=[hit("https://s.com", 1)])
+        brief_id = run_topic(factory, TOPIC, FakeLLM(), search)
+        record = load(factory, brief_id)
+        assert (record.status, record.error_detail) == ("insufficient", "no usable sources")
+        # Both of Simone's angles found nothing usable; the card names the second.
+        assert stored_angle(factory, brief_id) == (SECOND_ANGLE_QUESTION, "simone", 2)
+        assert stored_first_angle(factory, brief_id) == (ANGLE_QUESTION, "No usable sources found")
+
+    def test_an_experiment_brief_with_a_question_is_schema_3(self, factory: SessionFactory) -> None:
+        brief_id = run_topic(factory, TOPIC, FakeLLM(), two_sources(), origin="experiment")
+        record = load(factory, brief_id)
+        assert (record.status, record.schema_version) == ("complete", 3)
+
+
+class TestAngleTrace:
+    def test_the_angle_stages_run_in_step_one_and_name_their_prompts(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer()
+        search = FakeSearch(
+            [hit("https://a.com/1", 1), hit("https://b.com/1", 2)],
+            scan_hits=[hit("https://scan.com/1", 1)],
+        )
+        run_topic(factory, TOPIC, FakeLLM(), search, tracer)
+        root = tracer.root
+        assert root is not None
+        names = [c.name for c in root.children]
+        assert names[:5] == [
+            "plan-topic", "quick-scan", "choose-angle", "target-queries", "search-sources",
+        ]  # fmt: skip
+        for name in ("quick-scan", "choose-angle", "target-queries"):
+            step = step_for_stage(name)
+            assert step is not None and step.number == 1
+        plan = root.child("plan-topic")
+        assert plan.output == {
+            "topic_type": "evergreen", "confidence": "high", "is_question": False,
+            "scan_queries": SCAN_QUERIES,
+        }  # fmt: skip
+        scan = root.child("quick-scan")
+        assert scan.input == {"queries": SCAN_QUERIES}
+        assert isinstance(scan.output, dict)
+        assert scan.output["sources"] == [
+            {"id": "S1", "url": "https://scan.com/1", "title": "T https://scan.com/1",
+             "publisher": "scan.com"},
+        ]  # fmt: skip
+        choose = root.child("choose-angle")
+        assert choose.output == {"question": ANGLE_QUESTION}
+        assert (choose.metadata["prompt"], choose.metadata["prompt_version"]) == (
+            "simone/choose_angle", 11,
+        )  # fmt: skip
+        target = root.child("target-queries")
+        assert target.input == {"question": ANGLE_QUESTION, "today": "2026-11-24"}
+        assert target.output == {"queries": QUERIES}
+        assert (target.metadata["prompt"], target.metadata["prompt_version"]) == (
+            "simone/target_queries", 13,
+        )  # fmt: skip
+        assert root.metadata["angle"] == {
+            "question": ANGLE_QUESTION,
+            "source": "simone",
+            "is_question": False,
+            "question_mark_shortcut": False,
+            "scan_sources": ["https://scan.com/1"],
+        }
+
+    def test_the_owners_question_is_recorded_with_the_shortcut(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer()
+        run_topic(factory, OWNER_TOPIC, FakeLLM(), two_sources(), tracer)
+        root = tracer.root
+        assert root is not None
+        assert "quick-scan" not in [c.name for c in root.children]
+        assert root.metadata["angle"] == {
+            "question": OWNER_TOPIC,
+            "source": "owner",
+            "is_question": False,
+            "question_mark_shortcut": True,
+            "scan_sources": [],
+        }
+
+
+# --- angle first, feature 2: Simone tries a second angle ---------------------------------------
+
+
+def stored_first_angle(factory: SessionFactory, brief_id: str) -> tuple[object, ...]:
+    with factory() as db:
+        row = db.execute(
+            sa.text("SELECT first_angle_question, first_angle_failure FROM briefs WHERE id = :id"),
+            {"id": brief_id},
+        ).one()
+    return tuple(row)
+
+
+def board_card(factory: SessionFactory, brief_id: str) -> CardOut:
+    """The card the board shows for the brief, as the API builds it."""
+    with factory() as db:
+        [summary] = [item for item in list_briefs(db).items if item.id == brief_id]
+    return card_for(summary)
+
+
+def first_round_short() -> FakeLLM:
+    """Simone's first angle gets too few facts (3 per page); her second gets enough."""
+    return FakeLLM(claims_per_source_by_question={ANGLE_QUESTION: 3})
+
+
+class TestSecondAngle:
+    def test_a_first_angle_with_too_few_facts_gets_a_second_try_that_passes(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = first_round_short()
+        search = two_sources()
+        brief_id, probe = probed_run(factory, llm, search)
+        record = load(factory, brief_id)
+        assert (record.status, record.passed) == ("complete", True)
+        assert stored_angle(factory, brief_id) == (SECOND_ANGLE_QUESTION, "simone", 2)
+        assert stored_first_angle(factory, brief_id) == (ANGLE_QUESTION, "Not enough facts found")
+        assert record.brief is not None
+        assert record.brief.angle_question == SECOND_ANGLE_QUESTION
+        # The second angle comes from the same scan: no new scan, one more research round.
+        assert search.asked == SCAN_QUERIES + QUERIES + QUERIES
+        first_choice, second_choice = llm.choose_users
+        assert "<first_angle>" not in first_choice
+        assert (
+            f"<first_angle>\n<question>{ANGLE_QUESTION}</question>\n"
+            "<failure>Not enough facts found</failure>\n</first_angle>"
+        ) in second_choice
+        assert second_choice.split("<scan>")[1] == first_choice.split("<scan>")[1]
+        first_target, second_target = llm.target_users
+        assert f"<question>{ANGLE_QUESTION}</question>" in first_target
+        assert f"<question>{SECOND_ANGLE_QUESTION}</question>" in second_target
+        # The card goes back to step 2 as soon as the second angle is being chosen.
+        assert ("choose-second-angle", "searching_sources") in probe.seen
+        assert probe.steps() == [*ALL_KEYS[:3], *ALL_KEYS[1:]]
+        assert stored_step(factory, brief_id) is None
+
+    def test_a_first_angle_with_no_usable_sources_gets_a_second_try(
+        self, factory: SessionFactory
+    ) -> None:
+        # Every page's extract call fails for the first question only.
+        llm = FakeLLM(
+            extract_errors_by_question={
+                ANGLE_QUESTION: LLMCallError("extract", "http", "busy", 503)
+            }
+        )
+        brief_id = run_topic(factory, TOPIC, llm, two_sources())
+        record = load(factory, brief_id)
+        assert (record.status, record.passed) == ("complete", True)
+        assert stored_angle(factory, brief_id) == (SECOND_ANGLE_QUESTION, "simone", 2)
+        assert stored_first_angle(factory, brief_id) == (ANGLE_QUESTION, "No usable sources found")
+
+    def test_two_short_angles_fail_naming_the_second_and_keeping_the_first(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(claims_per_source=3)
+        brief_id = run_topic(factory, TOPIC, llm, two_sources())
+        record = load(factory, brief_id)
+        assert (record.status, record.error_detail) == (
+            "insufficient", "6 claims extracted (needs 8)",
+        )  # fmt: skip
+        assert stored_angle(factory, brief_id) == (SECOND_ANGLE_QUESTION, "simone", 2)
+        assert stored_first_angle(factory, brief_id) == (ANGLE_QUESTION, "Not enough facts found")
+        card = board_card(factory, brief_id)
+        assert card.reason == f"Not enough facts to answer: {SECOND_ANGLE_QUESTION}"
+        # The cap is one retry: two angle choices and two research rounds, never a third.
+        assert len(llm.choose_users) == 2
+        assert len(llm.target_users) == 2
+
+    def test_the_second_rounds_shortfall_is_the_one_reported(self, factory: SessionFactory) -> None:
+        llm = FakeLLM(
+            claims_per_source_by_question={ANGLE_QUESTION: 3},
+            extract_errors_by_question={
+                SECOND_ANGLE_QUESTION: LLMCallError("extract", "http", "busy", 503)
+            },
+        )
+        brief_id = run_topic(factory, TOPIC, llm, two_sources())
+        record = load(factory, brief_id)
+        assert (record.status, record.error_detail) == (
+            "insufficient",
+            "no usable sources; 2 sources failed: openrouter:extract: http (503)",
+        )
+        assert board_card(factory, brief_id).reason == (
+            f"Not enough usable sources for: {SECOND_ANGLE_QUESTION}"
+        )
+        assert stored_first_angle(factory, brief_id) == (ANGLE_QUESTION, "Not enough facts found")
+
+    def test_an_owners_question_that_comes_up_short_gets_one_round_only(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(claims_per_source=3)
+        search = two_sources()
+        brief_id = run_topic(factory, OWNER_TOPIC, llm, search)
+        record = load(factory, brief_id)
+        assert (record.status, record.error_detail) == (
+            "insufficient", "6 claims extracted (needs 8)",
+        )  # fmt: skip
+        assert stored_angle(factory, brief_id) == (OWNER_TOPIC, "owner", 1)
+        assert stored_first_angle(factory, brief_id) == (None, None)
+        assert llm.choose_users == []
+        assert len(llm.target_users) == 1
+        assert search.asked == QUERIES
+
+    def test_a_model_error_in_the_first_round_is_an_error_with_no_retry(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(cross_error=LLMCallError("cross_check", "http", "boom", 500))
+        brief_id = run_topic(factory, TOPIC, llm, two_sources())
+        record = load(factory, brief_id)
+        assert (record.status, record.error_detail) == (
+            "error", "openrouter:cross_check: http (500)",
+        )  # fmt: skip
+        assert stored_angle(factory, brief_id) == (ANGLE_QUESTION, "simone", 1)
+        assert stored_first_angle(factory, brief_id) == (None, None)
+        assert len(llm.choose_users) == 1
+        assert len(llm.target_users) == 1
+
+    def test_a_brief_that_stopped_running_gets_no_second_round(
+        self, factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def no_longer_running(*args: object, **kwargs: object) -> bool:
+            return False
+
+        monkeypatch.setattr("simone.pipeline.run.set_second_angle", no_longer_running)
+        llm = first_round_short()
+        brief_id = run_topic(factory, TOPIC, llm, two_sources())
+        assert load(factory, brief_id).status == "running"  # left as it is: stopped quietly
+        assert len(llm.choose_users) == 2
+        assert len(llm.target_users) == 1
+
+    def test_the_second_rounds_stages_and_both_angles_are_on_the_trace(
+        self, factory: SessionFactory
+    ) -> None:
+        tracer = RecordingTracer()
+        run_topic(factory, TOPIC, first_round_short(), two_sources(), tracer)
+        root = tracer.root
+        assert root is not None
+        names = [c.name for c in root.children]
+        second = names.index("choose-second-angle")
+        assert names[second : second + 3] == [
+            "choose-second-angle", "second-target-queries", "search-sources",
+        ]  # fmt: skip
+        assert names.count("target-queries") == 1
+        for name in ("choose-second-angle", "second-target-queries"):
+            step = step_for_stage(name)
+            assert step is not None and step.number == 2
+        choose = root.child("choose-second-angle")
+        assert choose.input == {
+            "topic": TOPIC,
+            "today": "2026-11-24",
+            "first_angle": {"question": ANGLE_QUESTION, "failure": "Not enough facts found"},
+        }
+        assert choose.output == {"question": SECOND_ANGLE_QUESTION}
+        assert choose.metadata["prompt"] == "simone/choose_angle"
+        target = root.child("second-target-queries")
+        assert target.input == {"question": SECOND_ANGLE_QUESTION, "today": "2026-11-24"}
+        assert root.metadata["second_angle"] == {
+            "first_question": ANGLE_QUESTION,
+            "first_failure": "Not enough facts found",
+            "first_error_detail": "6 claims extracted (needs 8)",
+            "question": SECOND_ANGLE_QUESTION,
+        }
+        assert isinstance(root.metadata["angle"], dict)
+        assert root.metadata["angle"]["question"] == ANGLE_QUESTION

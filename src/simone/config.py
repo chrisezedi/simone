@@ -27,6 +27,9 @@ DEFAULT_MAX_CONCURRENT_RUNS = 2
 # pick up; each video's working folder sits outside Downloads, one subfolder per brief.
 DEFAULT_VIDEOS_DIR = Path.home() / "Downloads" / "Simone Videos"
 DEFAULT_VIDEO_WORK_DIR = Path.home() / "Library" / "Application Support" / "Simone" / "video-work"
+# The optional music library (Incompetech tracks and their tracks.json); without it, videos are
+# made without music.
+DEFAULT_MUSIC_DIR = Path.home() / "Library" / "Application Support" / "Simone" / "music"
 # How long one HyperFrames render may take before it is stopped.
 DEFAULT_RENDER_TIME_LIMIT_SECONDS = 15 * 60
 DEFAULT_PORT = 8000
@@ -53,6 +56,10 @@ JUDGE_TRUE_PROMPT_VERSION = 1
 PINS = Pins(
     steps={
         "plan": StepPin(model="openai/gpt-6-luna", provider="openai"),
+        # Choosing the angle question and writing the searches aimed at it: planning work, on
+        # the plan step's model.
+        "choose_angle": StepPin(model="openai/gpt-6-luna", provider="openai"),
+        "target_queries": StepPin(model="openai/gpt-6-luna", provider="openai"),
         "extract": StepPin(model="openai/gpt-6-luna", provider="openai"),
         "cross_check": StepPin(
             model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
@@ -108,11 +115,23 @@ SCRIPT_JUDGE_PINS = Pins(
 # picks the photo that best shows the action, with structured answers (``require_parameters``
 # is always sent by LLMClient).
 VIDEO_PICKING_PIN = StepPin(model="google/gemini-2.5-flash-lite", provider="google-ai-studio")
+# Judging the candidate photos needs a stronger eye: the cheap model let unnamed people, wrong
+# cities' landmarks and old photos through in the first Jensen Huang videos (owner, 2026-12-04).
+# Same model and provider as Simone's reflect step.
+VIDEO_PICTURE_CHECK_PIN = StepPin(
+    model="google/gemini-4-argon", provider="google-ai-studio", reasoning_effort="medium"
+)
 VIDEO_PICKING_PINS = Pins(
-    steps={"write_photo_search": VIDEO_PICKING_PIN, "pick_video_picture": VIDEO_PICKING_PIN},
+    steps={
+        "name_frame_subjects": VIDEO_PICKING_PIN,
+        "write_photo_search": VIDEO_PICKING_PIN,
+        "pick_video_picture": VIDEO_PICTURE_CHECK_PIN,
+    },
 )
 # The AI picture made when no real photo fits a frame, marked as AI in the credits.
 VIDEO_AI_PICTURE_MODEL = "google/gemini-nano-banana-2.1"
+# The voice is transcribed with word timings to time the frames and captions (ADR 0037).
+VIDEO_TRANSCRIPTION_MODEL = "openai/whisper-large-v3-turbo"
 # HyperFrames renders the video; it is run with npx at this exact version, never installed.
 HYPERFRAMES_VERSION = "0.9.58"
 
@@ -217,6 +236,8 @@ class Settings:
     # lives while it is made (SIMONE_VIDEO_WORK_DIR).
     videos_dir: Path = DEFAULT_VIDEOS_DIR
     video_work_dir: Path = DEFAULT_VIDEO_WORK_DIR
+    # The optional music library (SIMONE_MUSIC_DIR).
+    music_dir: Path = DEFAULT_MUSIC_DIR
     render_time_limit_seconds: int = DEFAULT_RENDER_TIME_LIMIT_SECONDS
 
 
@@ -290,6 +311,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         cors_origins=_origins(environ, "SIMONE_CORS_ORIGINS", DEFAULT_CORS_ORIGINS),
         videos_dir=_folder(environ, "SIMONE_VIDEOS_DIR", DEFAULT_VIDEOS_DIR),
         video_work_dir=_folder(environ, "SIMONE_VIDEO_WORK_DIR", DEFAULT_VIDEO_WORK_DIR),
+        music_dir=_folder(environ, "SIMONE_MUSIC_DIR", DEFAULT_MUSIC_DIR),
         render_time_limit_seconds=_int(
             environ,
             "SIMONE_RENDER_TIME_LIMIT_SECONDS",
@@ -316,6 +338,7 @@ EnvName = Literal[
     "SIMONE_CORS_ORIGINS",
     "SIMONE_VIDEOS_DIR",
     "SIMONE_VIDEO_WORK_DIR",
+    "SIMONE_MUSIC_DIR",
     "SIMONE_RENDER_TIME_LIMIT_SECONDS",
 ]
 
@@ -343,6 +366,7 @@ class _RawEnvironment(BaseSettings):
     simone_cors_origins: str | None = None
     simone_videos_dir: str | None = None
     simone_video_work_dir: str | None = None
+    simone_music_dir: str | None = None
     simone_render_time_limit_seconds: str | None = None
 
     def as_environ(self) -> dict[str, str]:

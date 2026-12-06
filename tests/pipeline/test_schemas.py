@@ -6,7 +6,9 @@ import pytest
 from pydantic import ValidationError
 
 from simone.pipeline.schemas import (
+    GATED_QUESTION_SCHEMA_VERSION,
     GATED_SCHEMA_VERSION,
+    QUESTION_SCHEMA_VERSION,
     Brief,
     Cited,
     Claim,
@@ -168,3 +170,67 @@ def test_a_gated_brief_still_needs_8_to_15_claims_and_at_most_8_key_points() -> 
     document["key_points"] = [make_key_point(n).model_dump() for n in range(1, 10)]
     with pytest.raises(ValidationError):
         GatedBrief.model_validate(document)
+
+
+# --- an empty angle: new briefs answer a question instead -------------------------------------
+
+
+def test_a_brief_may_have_no_angle() -> None:
+    document = make_brief().model_dump(mode="json")
+    document["angle"] = None
+    assert Brief.model_validate(document).angle is None
+
+
+# --- schema v3/v4: the question the brief answers, and its answer ------------------------------
+
+
+def question_document() -> dict[str, object]:
+    document = make_brief().model_dump(mode="json")
+    document.update(
+        angle=None,
+        angle_question="Why do we put things off?",
+        angle_source="simone",
+        answer={"text": "Mostly to dodge bad feelings.", "claim_ids": ["C1"]},
+    )
+    return document
+
+
+def test_question_schema_versions_are_3_ungated_and_4_gated() -> None:
+    assert (QUESTION_SCHEMA_VERSION, GATED_QUESTION_SCHEMA_VERSION) == (3, 4)
+
+
+def test_a_brief_and_a_gated_brief_carry_the_question_its_source_and_the_answer() -> None:
+    brief = Brief.model_validate(question_document())
+    gated = GatedBrief.model_validate(question_document())
+    for parsed in (brief, gated):
+        assert parsed.angle_question == "Why do we put things off?"
+        assert parsed.angle_source == "simone"
+        assert parsed.answer == Cited(text="Mostly to dodge bad feelings.", claim_ids=["C1"])
+
+
+def test_an_old_brief_has_no_question_source_or_answer() -> None:
+    old = make_brief().model_dump(mode="json")
+    for parsed in (Brief.model_validate(old), GatedBrief.model_validate(old)):
+        assert (parsed.angle_question, parsed.angle_source, parsed.answer) == (None, None, None)
+
+
+def test_an_old_brief_dumps_without_question_keys_changing_its_values() -> None:
+    old = make_brief().model_dump(mode="json")
+    restored = GatedBrief.model_validate(old).model_dump(mode="json")
+    assert {key: restored[key] for key in old} == old
+
+
+@pytest.mark.parametrize("model", [Brief, GatedBrief])
+def test_the_angle_source_is_the_owner_or_simone(model: type[Brief] | type[GatedBrief]) -> None:
+    document = question_document()
+    document["angle_source"] = "someone"
+    with pytest.raises(ValidationError):
+        model.model_validate(document)
+
+
+@pytest.mark.parametrize("model", [Brief, GatedBrief])
+def test_unknown_fields_are_still_rejected(model: type[Brief] | type[GatedBrief]) -> None:
+    document = question_document()
+    document["question"] = "Why?"
+    with pytest.raises(ValidationError):
+        model.model_validate(document)

@@ -16,6 +16,7 @@ from scriptwriter.dataset_v2 import (
     build_dataset_v2_item,
     remove_facts_from_gated_brief,
 )
+from simone.pipeline.schemas import Cited, GatedBrief
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 
 V1_ITEM_ID = "scriptwriter-v1-b_01M89GWFSM1CHD0ZMXS6Y4FNPW"
@@ -148,3 +149,38 @@ def test_a_brief_left_unreadable_for_the_scriptwriter_stops_the_build() -> None:
 def test_an_unreadable_v1_brief_stops_the_build() -> None:
     with pytest.raises(DatasetV2BuildError, match=V1_ITEM_ID):
         build_dataset_v2_item(make_v1_item({"not": "a brief"}, {}))
+
+
+# --- briefs that answer a question ----------------------------------------------------------------
+
+
+def airplane_mode_brief_with_answer(answer_fact_ids: list[str]) -> GatedBrief:
+    brief = validate_brief(airplane_mode_brief())
+    return brief.model_copy(
+        update={
+            "angle": None,
+            "angle_question": "What does airplane mode turn off?",
+            "angle_source": "simone",
+            "answer": Cited(text="Mostly the cellular radio.", claim_ids=answer_fact_ids),
+        }
+    )
+
+
+def test_an_answer_citing_a_removed_fact_is_dropped_and_the_question_is_kept() -> None:
+    brief = airplane_mode_brief_with_answer(["C9", "C16"])
+
+    new_brief, removed_parts = remove_facts_from_gated_brief(brief, {"C16", "C18"})
+
+    assert new_brief.answer is None
+    assert removed_parts.was_answer_removed
+    assert new_brief.angle_question == "What does airplane mode turn off?"
+    assert new_brief.angle_source == "simone"
+
+
+def test_an_answer_citing_kept_facts_stays() -> None:
+    brief = airplane_mode_brief_with_answer(["C9"])
+
+    new_brief, removed_parts = remove_facts_from_gated_brief(brief, {"C16", "C18"})
+
+    assert new_brief.answer == brief.answer
+    assert not removed_parts.was_answer_removed

@@ -11,7 +11,11 @@ from simone.config import PINS, load_settings_from_env
 from simone.llm.client import LLMClient
 from simone.pipeline.extract import extract_all
 from simone.pipeline.plan import plan
-from simone.pipeline.prompt_store import EXTRACT_PROMPT, PLAN_PROMPT, LangfusePromptSource
+from simone.pipeline.prompt_store import (
+    EXTRACT_FOR_QUESTION_PROMPT,
+    PLAN_PROMPT,
+    LangfusePromptSource,
+)
 from simone.pipeline.search_stage import run_search
 from simone.search.exa_search import ExaSearch
 
@@ -33,7 +37,8 @@ def test_plan_search_extract_on_a_real_topic() -> None:
         found.sources,
         TOPIC,
         client,
-        prompt=LangfusePromptSource(client.langfuse).get(EXTRACT_PROMPT),
+        prompt=LangfusePromptSource(client.langfuse).get(EXTRACT_FOR_QUESTION_PROMPT),
+        question=TOPIC,  # the topic is a question, so it is the question the brief answers
     )
     client.flush()
 

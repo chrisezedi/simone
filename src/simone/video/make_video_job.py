@@ -17,7 +17,7 @@ provider errors only reach the log. Whatever else happens, even Ctrl+C or a cras
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -40,6 +40,14 @@ from simone.db.videos_repo import (
     record_video_step,
 )
 from simone.tracing import RunSpan, VideoTracer
+from simone.video.audio_mix import (
+    AudioMixer,
+    AudioMixRecord,
+    audio_mix_notes,
+    mix_the_audio,
+    saved_audio_mix,
+)
+from simone.video.captions import CaptionGroup, build_caption_groups
 from simone.video.credits_text import credits_as_data
 from simone.video.film_frames import FilmFrame, frames_to_film, narration_of
 from simone.video.finding_pictures import (
@@ -47,12 +55,12 @@ from simone.video.finding_pictures import (
     find_pictures,
     pictures_already_found,
 )
-from simone.video.frame_pictures import FramePicture, closest_photo_note
+from simone.video.frame_pictures import FramePicture, closest_photo_note, reused_picture_note
 from simone.video.frame_timing import (
-    TIMED_ROUGHLY_NOTE,
     FrameTimings,
     saved_frame_timings,
-    time_and_save_frames,
+    time_the_frames,
+    timing_note,
 )
 from simone.video.media_checks import ProbedMedia
 from simone.video.rendering import VideoRenderer, render_the_video, saved_render_is_valid
@@ -60,6 +68,7 @@ from simone.video.saving import SavedVideo, save_the_video
 from simone.video.video_steps import VideoStep, VideoStepError, VideoStoppedError
 from simone.video.video_working_folder import VideoWorkingFolder
 from simone.video.voicing import Narrator, saved_voice_seconds, voice_the_script
+from simone.video.word_timing import VoiceTranscriber, saved_word_alignment
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +83,9 @@ class VideoAgentTools:
 
     pictures: PictureFindingTools
     narrator: Narrator
+    transcriber: VoiceTranscriber
     renderer: VideoRenderer
+    audio_mixer: AudioMixer
     probe: Callable[[Path], ProbedMedia | None]  # media_checks.probe_media
 
 
@@ -85,6 +96,7 @@ class VideoJobDeps:
     tracer: VideoTracer
     voice: VideoVoice
     videos_dir: Path
+    music_dir: Path  # the optional music library (config.DEFAULT_MUSIC_DIR)
     today: Callable[[], date] = date.today
     clock: Callable[[], float] = time.monotonic
 
@@ -153,6 +165,17 @@ def _fail_if_still_making(deps: VideoJobDeps, brief_id: str, reason: str) -> Non
             fail_video(session, brief_id, reason=reason)
     except Exception:
         logger.exception("could not mark the video of brief %s failed", brief_id)
+
+
+def picture_notes(pictures: Sequence[FramePicture]) -> list[str]:
+    """A note for each frame whose picture is a fallback: the closest photo, or a reused one."""
+    notes: list[str] = []
+    for picture in pictures:
+        if picture.kind == "closest_photo":
+            notes.append(closest_photo_note(picture.frame_number))
+        elif picture.kind == "reused" and picture.reused_from_frame is not None:
+            notes.append(reused_picture_note(picture.frame_number, picture.reused_from_frame))
+    return notes
 
 
 class _VideoJob:
@@ -248,8 +271,12 @@ class _VideoJob:
             trace,
             folder,
             already_done=lambda: saved_frame_timings(folder, len(frames)),
-            do=lambda: time_and_save_frames(
-                [frame.voiceover for frame in frames], voice_seconds, folder
+            do=lambda: time_the_frames(
+                [frame.voiceover for frame in frames],
+                voice_seconds,
+                folder,
+                transcriber=self.tools.transcriber,
+                trace=trace,
             ),
         )
         render_seconds = self._step(
@@ -257,16 +284,9 @@ class _VideoJob:
             trace,
             folder,
             already_done=lambda: self._saved_render_seconds(folder, timings),
-            do=lambda: render_the_video(
-                pictures,
-                timings,
-                folder,
-                renderer=self.tools.renderer,
-                probe=self.tools.probe,
-                should_stop=self.should_stop,
-                clock=self.deps.clock,
-            ),
+            do=lambda: self._mix_and_render(topic, pictures, timings, folder, trace),
         )
+        audio_mix = saved_audio_mix(folder, timings.total_seconds)
         saved = self._step(
             "saving",
             trace,
@@ -283,10 +303,15 @@ class _VideoJob:
                 remember_folder=self._remember_folder,
                 voice_name=self.deps.voice.name_in_credits,
                 today=self.deps.today(),
+                music_credit=audio_mix.music.credit_line
+                if audio_mix is not None and audio_mix.music is not None
+                else None,
             ),
         )
-        notes = [closest_photo_note(p.frame_number) for p in pictures if p.kind == "closest_photo"]
-        notes.append(TIMED_ROUGHLY_NOTE)
+        notes = picture_notes(pictures)
+        notes.append(timing_note(timings))
+        if audio_mix is not None:
+            notes.extend(audio_mix_notes(audio_mix))
         return VideoJobOutcome(
             status="ready",
             saved=saved,
@@ -322,6 +347,54 @@ class _VideoJob:
                 return do()
             finally:
                 folder.add_spending(step, meter.summary()["total"])
+
+    def _mix_and_render(
+        self,
+        topic: str,
+        pictures: Sequence[FramePicture],
+        timings: FrameTimings,
+        folder: VideoWorkingFolder,
+        trace: RunSpan,
+    ) -> float:
+        """The rendering step: mix the audio (reusing a saved mix), build the captions from the
+        saved word timings (none when the timing is rough), then render."""
+        audio_mix = self._saved_or_new_mix(topic, timings, folder, trace)
+        return render_the_video(
+            pictures,
+            timings,
+            folder,
+            renderer=self.tools.renderer,
+            probe=self.tools.probe,
+            should_stop=self.should_stop,
+            clock=self.deps.clock,
+            captions=self._captions(pictures, timings, folder),
+            audio_path=folder.mixed_audio_path if audio_mix.mixed else None,
+        )
+
+    def _saved_or_new_mix(
+        self, topic: str, timings: FrameTimings, folder: VideoWorkingFolder, trace: RunSpan
+    ) -> AudioMixRecord:
+        saved = saved_audio_mix(folder, timings.total_seconds)
+        if saved is not None:
+            return saved
+        return mix_the_audio(
+            topic,
+            folder,
+            timings.total_seconds,
+            mixer=self.tools.audio_mixer,
+            music_dir=self.deps.music_dir,
+            trace=trace,
+        )
+
+    @staticmethod
+    def _captions(
+        pictures: Sequence[FramePicture], timings: FrameTimings, folder: VideoWorkingFolder
+    ) -> list[CaptionGroup]:
+        alignment = saved_word_alignment(folder)
+        if alignment is None:
+            return []
+        focal_y = {picture.frame_number: picture.focal_y for picture in pictures}
+        return build_caption_groups(alignment, timings, focal_y)
 
     def _saved_render_seconds(
         self, folder: VideoWorkingFolder, timings: FrameTimings

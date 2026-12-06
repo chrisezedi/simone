@@ -5,7 +5,12 @@ Layout, one folder per brief under ``video_work_dir``:
     pictures/frame-01.jpg    the frame's picture (JPEG, PNG or WebP)
     pictures/frame-01.json   what was chosen for it, and its credit (``FramePicture``)
     voice.mp3                the whole script, voiced
+    transcript.json          the words speech-to-text heard in the voice (``VoiceTranscript``)
+    word-timings.json        every script word's time, when the timing is exact (``WordAlignment``)
     timing.json              each frame's start and length (``FrameTimings``)
+    music-choice.json        the music track chosen for the video (``MusicChoice``)
+    mixed-audio.wav          the voice and music mixed at platform loudness
+    audio-mix.json           how the audio was mixed: the track, its credit, the loudness
     render/                  the HyperFrames page, its assets, and render/video.mp4
     job-record.json          money spent per step, and the render time (``VideoJobRecord``)
 
@@ -79,7 +84,12 @@ class VideoWorkingFolder:
         self.root = root
         self.pictures_dir = root / "pictures"
         self.voice_path = root / "voice.mp3"
+        self.transcript_path = root / "transcript.json"
+        self.word_timings_path = root / "word-timings.json"
         self.timing_path = root / "timing.json"
+        self.music_choice_path = root / "music-choice.json"
+        self.mixed_audio_path = root / "mixed-audio.wav"
+        self.audio_mix_path = root / "audio-mix.json"
         self.render_dir = root / "render"
         self.rendered_video_path = self.render_dir / "video.mp4"
         self.job_record_path = root / "job-record.json"
@@ -89,6 +99,21 @@ class VideoWorkingFolder:
 
     def picture_path(self, frame_number: int, extension: str) -> Path:
         return self.pictures_dir / f"frame-{frame_number:02d}.{extension}"
+
+    def remove_what_was_made_from_the_voice(self) -> None:
+        """Before a new voice is made: its transcript, the word and frame timings, the mix and
+        the rendered video all came from the old voice, so none may be reused (new audio with
+        old caption times could show words early). The music choice stays: it depends only on
+        the topic."""
+        for path in (
+            self.transcript_path,
+            self.word_timings_path,
+            self.timing_path,
+            self.mixed_audio_path,
+            self.audio_mix_path,
+            self.rendered_video_path,
+        ):
+            path.unlink(missing_ok=True)
 
     def read_job_record(self) -> VideoJobRecord:
         try:

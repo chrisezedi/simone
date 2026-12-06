@@ -36,6 +36,7 @@ def test_the_video_and_its_credits_are_saved_in_the_days_folder(tmp_path: Path) 
         folder_from_an_earlier_try=None,
         remember_folder=remembered.append,
         voice_name="Qwen Audio 3.1 TTS Plus",
+        music_credit='"Windswept" Kevin MacLeod (incompetech.com) Licensed under ...',
         today=date(2026, 12, 3),
     )
     expected_folder = tmp_path / "Simone Videos" / "2026-12-03 Why cats"
@@ -45,7 +46,9 @@ def test_the_video_and_its_credits_are_saved_in_the_days_folder(tmp_path: Path) 
     assert saved.video_path.read_bytes() == b"mp4 bytes"
     assert saved.file_bytes == 9
     assert sorted(p.name for p in expected_folder.iterdir()) == ["Why cats.mp4", "credits.txt"]
-    assert "AI-generated image" in (expected_folder / "credits.txt").read_text()
+    credits = (expected_folder / "credits.txt").read_text()
+    assert "AI-generated image" in credits
+    assert 'Music: "Windswept" Kevin MacLeod' in credits
 
 
 def test_a_retry_reuses_the_folder_it_made(tmp_path: Path) -> None:

@@ -1,8 +1,8 @@
 """Step 4, rendering: the HyperFrames page rendered to ``render/video.mp4``.
 
-The page is rebuilt from the saved pictures, voice and timings, every picture is checked first
-(so a broken one is named), and the MP4 is written under a temporary name. It counts as saved
-only once it opens, has a picture, and is within 1 s of the frames' total length.
+The page is rebuilt from the saved pictures, audio, timings and captions, every picture is
+checked first (so a broken one is named), and the MP4 is written under a temporary name. It
+counts as saved only once it opens, has a picture, and is within 1 s of the frames' total length.
 """
 
 import time
@@ -10,6 +10,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
+from simone.video.captions import CaptionGroup
 from simone.video.frame_pictures import FramePicture
 from simone.video.frame_timing import FrameTimings
 from simone.video.media_checks import ProbedMedia, picture_problem, video_problem
@@ -53,8 +54,11 @@ def render_the_video(
     probe: Callable[[Path], ProbedMedia | None],
     should_stop: Callable[[], bool],
     clock: Callable[[], float] = time.monotonic,
+    captions: Sequence[CaptionGroup] = (),
+    audio_path: Path | None = None,
 ) -> float:
-    """Render and check the video; returns how long the render took, in seconds."""
+    """Render and check the video; returns how long the render took, in seconds. The audio is
+    ``audio_path`` (the mix), or the plain voice when it is ``None``."""
     for picture in pictures:
         picture_file = folder.pictures_dir / picture.file_name
         problem = picture_problem(probe(picture_file))
@@ -64,7 +68,9 @@ def render_the_video(
                 f"Couldn't render: frame {picture.frame_number}'s picture {problem}",
                 picture_file,
             )
-    project_dir = prepare_render_project(folder, pictures, timings)
+    project_dir = prepare_render_project(
+        folder, pictures, timings, captions=captions, audio_path=audio_path
+    )
     unchecked = partial_path_for(folder.rendered_video_path)
     unchecked.unlink(missing_ok=True)
     started = clock()

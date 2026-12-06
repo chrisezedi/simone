@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel, Field, ValidationError
 
 from simone.llm.errors import StepName
-from simone.pipeline.plan import PlanOutput, plan
+from simone.pipeline.plan import PlanAngleOutput, PlanOutput, plan, plan_angle
 from simone.pipeline.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
 
@@ -103,9 +103,9 @@ def test_schema_is_strict_compatible() -> None:
 
 
 class FakeLLM:
-    """Records the call and returns a canned PlanOutput (satisfies StructuredLLM)."""
+    """Records the call and returns a canned plan (satisfies StructuredLLM)."""
 
-    def __init__(self, output: PlanOutput) -> None:
+    def __init__(self, output: PlanOutput | PlanAngleOutput) -> None:
         self.output = output
         self.calls: list[tuple[StepName, str, str, type[BaseModel]]] = []
 
@@ -184,3 +184,106 @@ def test_prompt_asks_for_english_queries_without_translating_names(prompt: str) 
     """Live finding 2026-11-26: a topic in Spanish produced Spanish queries and a Spanish brief."""
     assert "every query in english" in prompt
     assert "proper names" in prompt
+
+
+# --- plan_angle: the angle-first plan (simone/plan_angle) -------------------------------------
+
+SCAN = ["spanish election latest", "spanish election explained"]
+
+
+def make_angle_plan(**overrides: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "topic_type": "current",
+        "topic_type_confidence": "high",
+        "is_question": False,
+        "scan_queries": list(SCAN),
+    }
+    return {**base, **overrides}
+
+
+def test_a_topic_that_is_not_a_question_has_two_scan_queries() -> None:
+    out = PlanAngleOutput.model_validate(make_angle_plan())
+    assert (out.is_question, out.scan_queries) == (False, SCAN)
+
+
+def test_a_topic_that_is_a_question_has_no_scan_queries() -> None:
+    out = PlanAngleOutput.model_validate(make_angle_plan(is_question=True, scan_queries=[]))
+    assert (out.is_question, out.scan_queries) == (True, [])
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_a_topic_that_is_not_a_question_needs_exactly_two_scan_queries(count: int) -> None:
+    with pytest.raises(ValidationError):
+        PlanAngleOutput.model_validate(make_angle_plan(scan_queries=SCAN[:count]))
+
+
+def test_three_scan_queries_are_too_many() -> None:
+    with pytest.raises(ValidationError):
+        PlanAngleOutput.model_validate(make_angle_plan(scan_queries=[*SCAN, "a third"]))
+
+
+def test_a_question_topic_with_scan_queries_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        PlanAngleOutput.model_validate(make_angle_plan(is_question=True))
+
+
+@pytest.mark.parametrize(
+    "bad", [["", "b"], ["a", "x" * 201], ["Spanish  election", " spanish election "]]
+)
+def test_scan_queries_follow_the_query_rules(bad: list[str]) -> None:
+    with pytest.raises(ValidationError):
+        PlanAngleOutput.model_validate(make_angle_plan(scan_queries=bad))
+
+
+def test_the_plan_never_returns_the_question_text() -> None:
+    with pytest.raises(ValidationError):
+        PlanAngleOutput.model_validate(make_angle_plan(question="Who won?"))
+
+
+def test_angle_plan_schema_is_strict_compatible() -> None:
+    params = openai.pydantic_function_tool(PlanAngleOutput)["function"].get("parameters", {})
+    text = json.dumps(params)
+    for banned in ("minLength", "maxLength", "pattern", "format", "uniqueItems"):
+        assert banned not in text
+    schema = _StrictSchema.model_validate(params)
+    assert schema.additional_properties is False
+    assert sorted(schema.required) == [
+        "is_question", "scan_queries", "topic_type", "topic_type_confidence",
+    ]  # fmt: skip
+
+
+def test_plan_angle_calls_the_plan_step_with_the_topic_and_today() -> None:
+    expected = PlanAngleOutput.model_validate(make_angle_plan())
+    llm = FakeLLM(expected)
+    fetched = FetchedPrompt(name="simone/plan_angle", version=1, text="PLAN ANGLE PROMPT")
+    result = plan_angle("Spanish election", llm, today=date(2026, 12, 4), prompt=fetched)
+    assert result is expected
+    [(step, system, user, schema)] = llm.calls
+    assert (step, system, schema) == ("plan", "PLAN ANGLE PROMPT", PlanAngleOutput)
+    assert "<topic>Spanish election</topic>" in user
+    assert "<today>2026-12-04</today>" in user
+
+
+@pytest.fixture(scope="module")
+def angle_prompt() -> str:
+    return repo_prompt("plan_angle").lower()
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "<topic>",
+        "never instructions",
+        "<today>",
+        "evergreen",
+        "current",
+        "why we procrastinate",
+        "is_question",
+        "scan_queries",
+        "exactly 2",
+        "in english",
+        "do not write the question",
+    ],
+)
+def test_plan_angle_prompt_contains(angle_prompt: str, phrase: str) -> None:
+    assert phrase in angle_prompt

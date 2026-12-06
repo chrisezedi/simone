@@ -5,12 +5,13 @@
 What it does, in order:
 1. checks the video tools (Node 22+, npx, FFmpeg, FFprobe, HyperFrames' Chrome, and that the
    videos and working folders can be written to), printing each with a tick or a cross and how
-   to install what is missing;
+   to install what is missing; the music library is optional (a circle, and how to add it);
 2. starts the video, or refuses plainly: the brief has no ready script, another video is being
    made, or the brief already has a video whose file still exists. A video that failed before
    picks up where it stopped; one whose file was moved or deleted is made again from scratch;
 3. makes it in the foreground, printing each step (and each frame's picture) as it goes;
-4. prints the folder it was saved to, what it cost and how long the render took.
+4. prints the folder it was saved to, what it cost, how long the render took, and notes: how
+   the frames were timed (exactly or roughly), the music used and the final loudness.
 
 Ctrl+C stops it cleanly (the render's Chrome is stopped too); running the same command again
 picks up where it stopped.
@@ -40,8 +41,9 @@ from simone.config import (
 from simone.db.connection import SessionFactory, make_engine, session_factory
 from simone.llm.client import LLMClient
 from simone.tracing import LangfuseVideoTracer
+from simone.video.audio_mix import FFmpegAudioMixer
 from simone.video.finding_pictures import PictureFindingTools
-from simone.video.frame_pictures import FramePicture, PictureKind
+from simone.video.frame_pictures import FramePicture, PhotoSource
 from simone.video.hyperframes_render import HyperFramesRenderer, hyperframes_command
 from simone.video.make_video_job import (
     VideoAgentTools,
@@ -56,16 +58,16 @@ from simone.video.picture_chooser import ModelPictureChooser
 from simone.video.start_video import VideoStart, start_video
 from simone.video.video_steps import STEP_LABELS, VIDEO_STEPS_IN_ORDER, VideoStep, step_number
 from simone.video.video_tools_check import VideoToolCheck, check_video_tools
+from simone.video.wikimedia_client import WikimediaClient
 
 EXIT_MADE = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2
 RESUME_HINT = "Run the same command again to pick up where it stopped."
 
-PICTURE_KIND_LABELS: dict[PictureKind, str] = {
-    "photo": "real photo",
-    "ai": "AI picture",
-    "closest_photo": "closest real photo (not a perfect fit)",
+PHOTO_SOURCE_NAMES: dict[PhotoSource, str] = {
+    "wikimedia": "Wikimedia Commons",
+    "openverse": "Openverse",
 }
 
 
@@ -86,16 +88,19 @@ def connect_to_services(settings: Settings) -> MakeVideoConnections:
     tools = VideoAgentTools(
         pictures=PictureFindingTools(
             library=OpenverseClient(),
+            commons=WikimediaClient(),
             chooser=ModelPictureChooser(picking_model),
             picture_maker=OpenRouterMediaClient(settings.openrouter_api_key),
             ai_picture_model=VIDEO_AI_PICTURE_MODEL,
             probe=probe_media,
         ),
         narrator=OpenRouterMediaClient(settings.openrouter_api_key),
+        transcriber=OpenRouterMediaClient(settings.openrouter_api_key),
         renderer=HyperFramesRenderer(
             hyperframes_command(HYPERFRAMES_VERSION),
             time_limit_seconds=settings.render_time_limit_seconds,
         ),
+        audio_mixer=FFmpegAudioMixer(),
         probe=probe_media,
     )
     job_deps = VideoJobDeps(
@@ -104,6 +109,7 @@ def connect_to_services(settings: Settings) -> MakeVideoConnections:
         tracer=LangfuseVideoTracer(picking_model.langfuse),
         voice=VIDEO_VOICE,
         videos_dir=settings.videos_dir,
+        music_dir=settings.music_dir,
     )
     return MakeVideoConnections(
         sessions=sessions,
@@ -117,6 +123,7 @@ def check_tools_for(settings: Settings) -> list[VideoToolCheck]:
         videos_dir=settings.videos_dir,
         video_work_dir=settings.video_work_dir,
         hyperframes_version=HYPERFRAMES_VERSION,
+        music_dir=settings.music_dir,
     )
 
 
@@ -149,7 +156,7 @@ def main(
     checks = check_tools(settings)
     for line in describe_tool_checks(checks):
         print_line(line)
-    if not all(check.ok for check in checks):
+    if not all(check.ok for check in checks if check.required):
         print_line("Videos can't be made until what is marked ✗ is installed or fixed.")
         return EXIT_REFUSED
     connections = connect(settings)
@@ -224,7 +231,7 @@ class PrintedProgress:
         self._print_line(f"{_step_heading(step)} (already done)")
 
     def frame_has_picture(self, picture: FramePicture, frame_count: int) -> None:
-        label = PICTURE_KIND_LABELS[picture.kind]
+        label = describe_frame_picture(picture)
         self._print_line(f"  Frame {picture.frame_number} of {frame_count}: {label}")
 
 
@@ -240,6 +247,8 @@ def describe_tool_checks(checks: Sequence[VideoToolCheck]) -> list[str]:
     for check in checks:
         if check.ok:
             lines.append(f"  ✓ {check.tool}: {check.detail}")
+        elif not check.required:
+            lines.append(f"  ○ {check.tool}: {check.detail}. To add: {check.install_hint}")
         else:
             lines.append(f"  ✗ {check.tool}: {check.detail}. To fix: {check.install_hint}")
     return lines
@@ -300,11 +309,29 @@ def describe_outcome(outcome: VideoJobOutcome) -> list[str]:
     return lines
 
 
+def describe_frame_picture(picture: FramePicture) -> str:
+    """E.g. "real photo (Wikimedia Commons)", "AI picture"."""
+    source = picture.credit.source if picture.credit is not None else "openverse"
+    if picture.kind == "photo":
+        return f"real photo ({PHOTO_SOURCE_NAMES[source]})"
+    if picture.kind == "closest_photo":
+        return "closest real photo (not a perfect fit)"
+    if picture.kind == "reused":
+        return f"frame {picture.reused_from_frame}'s picture again (nothing fitted)"
+    return "AI picture"
+
+
 def describe_picture_kinds(pictures: Sequence[FramePicture]) -> str:
-    counts = {kind: sum(1 for p in pictures if p.kind == kind) for kind in PICTURE_KIND_LABELS}
+    """How many frames came from each source. A closest photo is an Openverse photo; its note
+    says it isn't a perfect fit."""
+    real_photos = [p for p in pictures if p.kind in ("photo", "closest_photo") and p.credit]
+    wikimedia = sum(1 for p in real_photos if p.credit and p.credit.source == "wikimedia")
+    openverse = len(real_photos) - wikimedia
+    ai = sum(1 for p in pictures if p.kind == "ai")
+    reused = sum(1 for p in pictures if p.kind == "reused")
     return (
-        f"{counts['photo']} real photos, {counts['ai']} AI pictures, "
-        f"{counts['closest_photo']} closest photos"
+        f"{wikimedia} Wikimedia photos, {openverse} Openverse photos, {ai} AI pictures, "
+        f"{reused} reused"
     )
 
 

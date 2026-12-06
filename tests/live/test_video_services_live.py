@@ -1,6 +1,6 @@
 """The video agent's outside services, for real: one test each. About 5 cents in all (the
-voice ~0.3 cents, the picking call a fraction of a cent, one AI picture ~4 cents); Openverse
-and the HyperFrames render are free.
+voice ~0.3 cents, the picking call a fraction of a cent, one AI picture ~4 cents); Openverse,
+Wikidata, Commons and the HyperFrames render are free.
 
 Run: SIMONE_LIVE=1 uv run pytest tests/live/test_video_services_live.py -v -s
 """
@@ -26,11 +26,13 @@ from simone.video.frame_pictures import FramePicture
 from simone.video.frame_timing import time_frames_by_share_of_characters
 from simone.video.hyperframes_render import HyperFramesRenderer, hyperframes_command
 from simone.video.media_checks import picture_problem, probe_media, video_problem, voice_problem
+from simone.video.named_thing_photos import another_person_in
 from simone.video.openrouter_media_client import OpenRouterMediaClient
 from simone.video.openverse_client import OpenverseClient
 from simone.video.picture_chooser import ModelPictureChooser
 from simone.video.render_page import prepare_render_project
 from simone.video.video_working_folder import VideoWorkingFolder
+from simone.video.wikimedia_client import WikimediaClient, commons_file_problem
 
 FRAME = FilmFrame(
     number=1,
@@ -54,9 +56,10 @@ def test_openverse_finds_cc_photos_and_the_picking_model_picks_one() -> None:
     model = LLMClient(load_settings_from_env(), VIDEO_PICKING_PINS)
     chooser = ModelPictureChooser(model)
     searches = chooser.write_photo_searches(FRAME)
-    pick = chooser.pick_photo(FRAME, thumbnails)
+    subjects = chooser.name_frame_subjects(FRAME, [])
+    pick = chooser.pick_photo(FRAME, thumbnails, subjects)
     model.flush()
-    print(f"\nsearches: {searches}\npick: {pick}")
+    print(f"\nsubjects: {subjects}\nsearches: {searches}\npick: {pick}")
     assert searches.search_phrase
     assert 1 <= pick.best_photo_number <= len(thumbnails)
 
@@ -120,3 +123,38 @@ def test_hyperframes_renders_a_two_frame_page(tmp_path: Path) -> None:
         project, output, lambda: False
     )
     assert video_problem(probe_media(output), expected_seconds=timings.total_seconds) is None
+
+
+@pytest.mark.live
+def test_wikimedia_finds_a_usable_commons_photo_of_jensen_huang() -> None:
+    """Free: Wikidata and Commons only. His own image (P18) is CC BY-SA, so the rules reject
+    it; Commons' depicts search still finds a photo that passes them, and it downloads."""
+    commons = WikimediaClient()
+    entity = commons.find_entity("Jensen Huang", "person")
+    assert entity is not None
+    assert entity.qid == "Q305177"
+
+    own_images = commons.file_details(commons.image_files(entity.qid, "P18"))
+    assert own_images
+    for file in own_images:
+        problem = commons_file_problem(file, "modern")
+        print(f"\nP18 {file.title}: {file.licence_name} -> {problem}")
+        if "SA" in file.licence_name:
+            assert problem is not None
+
+    depicting_him_alone = [
+        file
+        for file in commons.files_depicting(entity.qid)
+        if another_person_in(file, "Jensen Huang") is None
+    ]
+    candidates = own_images + depicting_him_alone
+    passing = [file for file in candidates if commons_file_problem(file, "modern") is None]
+    assert not any("Trump" in file.title for file in passing)
+    for file in passing:
+        print(f"passes: {file.title} ({file.licence_name}, {file.width}x{file.height})")
+    assert passing
+
+    downloaded = commons.download(passing[0].picture_url)  # the scaled URL, as Commons gave it
+    assert downloaded is not None
+    assert downloaded.data
+    assert (downloaded.content_type or "").startswith("image/")

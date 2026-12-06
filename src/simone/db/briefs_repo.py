@@ -21,7 +21,15 @@ from sqlmodel import Session, col, insert, select, update
 
 from simone.db.models import BriefEventRow, BriefRow, ScriptRow, SourcePageRow, VerdictRecordRow
 from simone.db.scripts_repo import ScriptStatus, insert_writing_script_without_commit
-from simone.pipeline.schemas import GATED_SCHEMA_VERSION, SCHEMA_VERSION, Brief, GatedBrief
+from simone.pipeline.schemas import (
+    GATED_QUESTION_SCHEMA_VERSION,
+    GATED_SCHEMA_VERSION,
+    QUESTION_SCHEMA_VERSION,
+    SCHEMA_VERSION,
+    AngleSource,
+    Brief,
+    GatedBrief,
+)
 
 TopicType = Literal["evergreen", "current"]
 Origin = Literal["api", "experiment"]
@@ -119,6 +127,12 @@ class BriefSummary(BaseModel):
     fact_count: int | None = None  # facts in the stored brief; None when there is none
     script_status: ScriptStatus | None = None  # None: the brief has no script
     script_failure_reason: str | None = None  # plain words, when the script failed
+    # The question the brief answers, once known (``set_angle``); None on old briefs.
+    angle_question: str | None = None
+    angle_source: AngleSource | None = None
+    angle_attempt: int | None = None  # 1, or 2 for Simone's second angle
+    first_angle_question: str | None = None  # set when a second angle was tried
+    first_angle_failure: str | None = None  # plain words: why the first angle didn't work
 
 
 class BriefRecord(BriefSummary):
@@ -182,6 +196,51 @@ def set_topic_type(session: Session, brief_id: str, topic_type: TopicType) -> bo
         update(BriefRow)
         .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
         .values(topic_type=topic_type, updated_at=sa.func.now())
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        updated: str | None = session.execute(stmt).scalar_one_or_none()
+    return updated is not None
+
+
+def set_angle(
+    session: Session, brief_id: str, question: str, source: AngleSource, attempt: int
+) -> bool:
+    """Save the question the brief is researched to answer, who asked it and which attempt it
+    is, as soon as it is known; ``False`` when the brief is not running."""
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
+        .values(
+            angle_question=question,
+            angle_source=source,
+            angle_attempt=attempt,
+            updated_at=sa.func.now(),
+        )
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        updated: str | None = session.execute(stmt).scalar_one_or_none()
+    return updated is not None
+
+
+def set_second_angle(
+    session: Session, brief_id: str, question: str, first_question: str, first_failure: str
+) -> bool:
+    """Save Simone's second angle (ADR 0042) in one update: the new question (Simone's, attempt
+    2) and the first question with why it didn't work, in plain words, so the board can show
+    both. ``False`` when the brief is not running."""
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
+        .values(
+            angle_question=question,
+            angle_source="simone",
+            angle_attempt=2,
+            first_angle_question=first_question,
+            first_angle_failure=first_failure,
+            updated_at=sa.func.now(),
+        )
         .returning(col(BriefRow.id))
     )
     with _unit_of_work(session):
@@ -353,6 +412,15 @@ def insert_verdicts(session: Session, brief_id: str, verdicts: list[VerdictRow])
         _insert_verdict_rows(session, brief_id, verdicts)
 
 
+def stored_schema_version(brief: Brief | GatedBrief) -> int:
+    """1 or 2 for a brief without a question (ungated, gated), as before; 3 or 4 for one that
+    answers a question (ungated: experiments; gated: the board)."""
+    gated = isinstance(brief, GatedBrief)
+    if brief.angle_question is None:
+        return GATED_SCHEMA_VERSION if gated else SCHEMA_VERSION
+    return GATED_QUESTION_SCHEMA_VERSION if gated else QUESTION_SCHEMA_VERSION
+
+
 def complete_brief(
     session: Session,
     brief_id: str,
@@ -366,14 +434,15 @@ def complete_brief(
 ) -> bool:
     """Complete a running brief: status update, verdict rows and event in one transaction.
 
-    A ``GatedBrief`` is stored as schema v2 (creation wrote v1). With ``judged`` (the gate ran),
+    The stored schema version says whether the brief was gated and whether it answers a
+    question (``stored_schema_version``). With ``judged`` (the gate ran),
     its judge rows, ``judged`` event and ``judged_with`` go in the same transaction. A passed
     board brief (origin ``api``) also gets its ``writing`` script row in that transaction, so it
     never looks as if it has no script (ADR 0039); the server submits the script job after the
     run returns. Returns ``False`` (writing nothing) when the brief is not running. Any database
     failure rolls everything back and re-raises.
     """
-    schema_version = GATED_SCHEMA_VERSION if isinstance(brief, GatedBrief) else SCHEMA_VERSION
+    schema_version = stored_schema_version(brief)
     stmt = (
         update(BriefRow)
         .where(col(BriefRow.id) == brief_id, col(BriefRow.status) == "running")
@@ -560,6 +629,11 @@ def list_briefs(
         col(BriefRow.finished_at),
         col(BriefRow.judged_with),
         col(BriefRow.current_step),
+        col(BriefRow.angle_question),
+        col(BriefRow.angle_source),
+        col(BriefRow.angle_attempt),
+        col(BriefRow.first_angle_question),
+        col(BriefRow.first_angle_failure),
         fact_count,
         col(ScriptRow.status).label("script_status"),
         col(ScriptRow.failure_reason).label("script_failure_reason"),

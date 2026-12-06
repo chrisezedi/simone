@@ -3,6 +3,10 @@
 The model never sees page text or quotes and never writes quotes, source ids, support,
 disputed or hook_potential: code fills those from the cross-checked claims. The model only
 names hook candidates; contradiction caveats are written by code.
+
+It is given the question the brief answers and writes ``answer``, one plain sentence citing its
+facts, in place of the old ``angle`` (ADR 0040). The question and who asked it are copied onto
+the Brief by code.
 """
 
 import re
@@ -13,6 +17,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from simone.pipeline.angle import AngleQuestion
 from simone.pipeline.cross_check import Contradiction, CrossCheckResult, MergedClaim
 from simone.pipeline.llm_protocol import StructuredLLM
 from simone.pipeline.prompt_store import FetchedPrompt
@@ -20,6 +25,7 @@ from simone.pipeline.prompts import load_prompt
 from simone.pipeline.quotes import normalise
 from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Source
 from simone.pipeline.search_stage import SourceDoc
+from simone.pipeline.untrusted import question_block
 
 MIN_CLAIMS = 8
 MAX_CLAIMS = 15
@@ -28,7 +34,8 @@ MAX_CAVEATS = 6
 
 _CLOSING_TAG = re.compile(r"</(\s*claim)", re.IGNORECASE)
 _FEEDBACK_CLOSING_TAG = re.compile(
-    r"</(\s*(?:previous_draft|problems|problem|claim_ids|hooks|summary|angle|key_point|caveat))",
+    r"</(\s*(?:previous_draft|problems|problem|claim_ids|hooks|summary|angle|answer|key_point"
+    r"|caveat))",
     re.IGNORECASE,
 )
 
@@ -204,7 +211,7 @@ class SynthOutput(BaseModel):
     # Counts are strict-mode compatible; uniqueness and blank text are enforced by validators.
     claim_ids: list[str] = Field(min_length=MIN_CLAIMS, max_length=MAX_CLAIMS)
     summary: CitedOut
-    angle: CitedOut
+    answer: CitedOut
     key_points: list[CitedOut] = Field(min_length=5, max_length=8)
     caveats: list[CitedOut] = Field(max_length=MAX_CAVEATS)
     attributions: list[Attribution]
@@ -272,6 +279,7 @@ def _claim_element(
 
 def _user_message(
     topic: str,
+    question: AngleQuestion,
     researched_at: datetime,
     merged: list[MergedClaim],
     sources: dict[str, SourceDoc],
@@ -280,6 +288,7 @@ def _user_message(
     elements = "\n".join(_claim_element(c, sources, contradictions) for c in merged)
     return (
         f"<topic>{topic}</topic>\n"
+        f"{question_block(question.text)}\n"
         f"<today>{researched_at.date().isoformat()}</today>\n"
         f"<claims>\n{elements}\n</claims>"
     )
@@ -287,6 +296,15 @@ def _user_message(
 
 def _feedback_text(value: str) -> str:
     return _FEEDBACK_CLOSING_TAG.sub(r"<\\/\1", value)
+
+
+def _optional_cited_element(tag: str, cited: Cited | None) -> list[str]:
+    """``<tag cites="..">text</tag>`` for a part of the draft that may be missing (an old
+    brief's angle, or a new brief's answer); nothing when the draft has none."""
+    if cited is None:
+        return []
+    claim_ids = escape(", ".join(cited.claim_ids))
+    return [f'<{tag} cites="{claim_ids}">{_feedback_text(cited.text)}</{tag}>']
 
 
 def _feedback_message(feedback: Revision, contradictions: list[Contradiction]) -> str:
@@ -305,7 +323,8 @@ def _feedback_message(feedback: Revision, contradictions: list[Contradiction]) -
         f"<hooks>{cites(hooks)}</hooks>",
         f'<summary cites="{cites(draft.summary.claim_ids)}">'
         f"{_feedback_text(draft.summary.text)}</summary>",
-        f'<angle cites="{cites(draft.angle.claim_ids)}">{_feedback_text(draft.angle.text)}</angle>',
+        *_optional_cited_element("angle", draft.angle),
+        *_optional_cited_element("answer", draft.answer),
         *(
             f'<key_point id="{kp.id}" cites="{cites(kp.claim_ids)}">'
             f"{_feedback_text(kp.text)}</key_point>"
@@ -334,11 +353,16 @@ def synthesize(
     llm: StructuredLLM,
     feedback: Revision | None = None,
     revise_prompt: FetchedPrompt | None = None,
+    *,
+    question: AngleQuestion,
 ) -> Brief:
-    """Write a Brief; with ``feedback``, revise it using ``revise_prompt`` (``simone/revise``)."""
+    """Write a Brief that answers ``question``; with ``feedback``, revise it using
+    ``revise_prompt`` (``simone/revise``)."""
     source_by_id = {source.id: source for source in sources}
     system = load_prompt("synthesize")
-    user = _user_message(topic, researched_at, cross.claims, source_by_id, cross.contradictions)
+    user = _user_message(
+        topic, question, researched_at, cross.claims, source_by_id, cross.contradictions
+    )
     if feedback is not None:
         if revise_prompt is None:
             raise ValueError("synthesize: feedback needs the revise prompt")
@@ -417,7 +441,7 @@ def synthesize(
         topic_type=topic_type,
         researched_at=researched_at,
         summary=Cited(text=output.summary.text, claim_ids=output.summary.claim_ids),
-        angle=Cited(text=output.angle.text, claim_ids=output.angle.claim_ids),
+        angle=None,
         claims=claims,
         key_points=[
             KeyPoint(id=f"K{i}", text=kp.text, claim_ids=kp.claim_ids)
@@ -425,4 +449,7 @@ def synthesize(
         ],
         caveats=caveats,
         sources=brief_sources,
+        angle_question=question.text,
+        angle_source=question.source,
+        answer=Cited(text=output.answer.text, claim_ids=output.answer.claim_ids),
     )

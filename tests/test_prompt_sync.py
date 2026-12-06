@@ -171,10 +171,15 @@ def test_an_empty_agent_folder_has_no_prompt_files(tmp_path: Path) -> None:
         read_agent_prompt_files(tmp_path, "scriptwriter")
 
 
-def test_the_repository_holds_simones_five_langfuse_prompts() -> None:
+def test_the_repository_holds_simones_langfuse_prompts() -> None:
+    # plan and extract stay for old code; angle first uses plan_angle and extract_for_question.
     assert set(read_agent_prompt_files(REPO_PROMPTS, "simone")) == {
         "simone/plan",
+        "simone/plan_angle",
+        "simone/choose_angle",
+        "simone/target_queries",
         "simone/extract",
+        "simone/extract_for_question",
         "simone/cross_check",
         "simone/reflect",
         "simone/revise",

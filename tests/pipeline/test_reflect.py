@@ -15,6 +15,7 @@ from simone.pipeline.reflect import ReflectorProblem, ReflectOutput, reflect
 from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
 from simone.pipeline.search_stage import SourceDoc
 from simone.rulebook import reviewer_criteria
+from tests.prompt_files import repo_prompt
 
 PAGE_TEXT = "SECRET PAGE TEXT that the reflector must never see"
 # The real wording lives in Langfuse (simone/reflect); tests use a stand-in with the variable.
@@ -89,7 +90,7 @@ class FakeLLM:
 
 
 @pytest.mark.parametrize(
-    "target", ["summary", "angle", "K1", "K12", "C3", "C15", "caveat 1", "caveat 6"]
+    "target", ["summary", "angle", "answer", "K1", "K12", "C3", "C15", "caveat 1", "caveat 6"]
 )
 def test_valid_targets(target: str) -> None:
     ReflectOutput.model_validate({"problems": [problem(target)]})
@@ -242,3 +243,43 @@ def test_system_prompt_is_the_fetched_text_with_criteria_filled_in() -> None:
         f"- {item.id} ({item.name}): fails when {item.fails_when}." for item in reviewer_criteria()
     )
     assert llm.calls[0][1] == f"Before.\n{rules}\nAfter."
+
+
+# --- a brief without an angle ------------------------------------------------------------------
+
+
+def test_a_brief_without_an_angle_is_reviewed_without_an_angle_item() -> None:
+    llm = FakeLLM(output={"problems": []})
+    no_angle = brief().model_copy(update={"angle": None})
+    assert reflect(no_angle, sources=SOURCES, llm=llm, prompt=PROMPT) == []
+    [(_, _, user, _)] = llm.calls
+    assert 'id="angle"' not in user
+    assert 'id="summary"' in user and 'id="K1"' in user
+
+
+def test_a_brief_with_an_answer_has_the_answer_reviewed_with_the_claims_it_cites() -> None:
+    llm = FakeLLM(output={"problems": [problem("answer")]})
+    answered = brief().model_copy(
+        update={
+            "angle": None,
+            "angle_question": "Is fact 3 true?",
+            "angle_source": "owner",
+            "answer": Cited(text="Answer sentence.", claim_ids=["C3"]),
+        }
+    )
+    [found] = reflect(answered, sources=SOURCES, llm=llm, prompt=PROMPT)
+    assert found.target == "answer"
+    [(_, _, user, _)] = llm.calls
+    item = user.split('<item id="answer">')[1].split("</item>")[0]
+    assert "Answer sentence." in item
+    assert "cites C3: Fact 3 may be true." in item
+
+
+@pytest.mark.parametrize("target", ["summary", "angle", "answer", "K<n>", "caveat <n>"])
+def test_the_reflect_prompt_names_every_target(target: str) -> None:
+    assert f"`{target}`" in repo_prompt("reflect")
+
+
+def test_the_reflect_prompt_checks_the_answer_for_overstating() -> None:
+    m4 = repo_prompt("reflect").split("3. M4:")[1].split("4. M5:")[0]
+    assert "answer" in m4

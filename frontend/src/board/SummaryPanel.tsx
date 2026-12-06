@@ -12,7 +12,12 @@ import {
 
 import { useBoardSnapshot } from "./boardQuery"
 import { BriefDetail } from "./BriefDetail"
-import { displayFor, hasPassedBrief } from "./cardDisplay"
+import {
+  angleShown,
+  displayFor,
+  firstAngleLine,
+  hasPassedBrief,
+} from "./cardDisplay"
 import { StateBadge } from "./StateBadge"
 import { dayAndTime, finishedLine, startedAgo, useNow } from "./time"
 
@@ -72,6 +77,16 @@ function Summary({ item }: { item: BriefSummaryOut }) {
   const { card } = item
   const running = card.state === "running"
   const display = displayFor(card.state)
+  const angle = angleShown(
+    card.angle_question,
+    card.angle_source,
+    card.angle_attempt
+  )
+  // After Simone's second try, the first angle and why it didn't work, passed or failed.
+  const firstAngle = firstAngleLine(
+    card.first_angle_question,
+    card.first_angle_failure
+  )
 
   return (
     <>
@@ -85,6 +100,14 @@ function Summary({ item }: { item: BriefSummaryOut }) {
         <StateBadge card={card} />
       </SheetHeader>
       <dl className="grid gap-4 px-4 pb-4">
+        {angle !== null && (
+          <Row term={angle.label}>
+            <span className="block">{angle.question}</span>
+            {firstAngle !== null && (
+              <span className="mt-1 block text-ink-soft">{firstAngle}</span>
+            )}
+          </Row>
+        )}
         {running && <Row term="Status">{display.word}</Row>}
         {card.reason !== null && <Row term="Reason">{card.reason}</Row>}
         <Row term="Time">

@@ -4,6 +4,11 @@ Schema v1 (``Brief``) is the writer's output and what the format check (M1) read
 (``GatedBrief``) is what the judges gate stores for an API brief: code may have deleted the
 summary, the angle or key points that cited a removed fact. Every v1 document is also a valid v2
 document, so readers parse both as ``GatedBrief``.
+
+Schemas v3 (ungated) and v4 (gated) are the same two models for a brief researched to answer one
+question (ADR 0040): it carries the question, who asked it and Simone's one-sentence answer, and
+no angle. The new fields are optional, so every v1 and v2 document still reads; the stored
+version keeps saying whether the brief was gated.
 """
 
 from datetime import date, datetime
@@ -13,6 +18,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA_VERSION = 1
 GATED_SCHEMA_VERSION = 2
+QUESTION_SCHEMA_VERSION = 3  # an ungated brief that answers a question
+GATED_QUESTION_SCHEMA_VERSION = 4  # a gated brief that answers a question
+
+# Who asked the brief's question: the owner (the topic itself was a question) or Simone (she
+# picked an angle from a quick scan).
+AngleSource = Literal["owner", "simone"]
 
 
 class _Model(BaseModel):
@@ -59,11 +70,15 @@ class Brief(_Model):
     topic_type: Literal["evergreen", "current"]
     researched_at: datetime
     summary: Cited
-    angle: Cited
+    angle: Cited | None  # old briefs have one; a brief that answers a question has none
     claims: list[Claim] = Field(min_length=8, max_length=15)
     key_points: list[KeyPoint] = Field(min_length=5, max_length=8)
     caveats: list[Cited]
     sources: list[Source] = Field(min_length=1)
+    # Schema v3: the question the brief was researched to answer, and its answer.
+    angle_question: str | None = None
+    angle_source: AngleSource | None = None
+    answer: Cited | None = None  # one plain sentence citing its facts
 
 
 class GatedBrief(_Model):
@@ -78,3 +93,7 @@ class GatedBrief(_Model):
     key_points: list[KeyPoint] = Field(max_length=8)
     caveats: list[Cited]
     sources: list[Source] = Field(min_length=1)
+    # Schema v4: as in ``Brief``; the gate deletes an answer that cited a removed fact.
+    angle_question: str | None = None
+    angle_source: AngleSource | None = None
+    answer: Cited | None = None

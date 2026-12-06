@@ -46,6 +46,8 @@ class BriefRow(SQLModel, table=True):
             "status <> 'running' OR finished_at IS NULL",
             name="ck_briefs_running_not_finished",
         ),
+        sa.CheckConstraint("angle_source IN ('owner', 'simone')", name="ck_briefs_angle_source"),
+        sa.CheckConstraint("angle_attempt IN (1, 2)", name="ck_briefs_angle_attempt"),
         sa.Index("idx_briefs_status", "origin", "status", "passed"),
         sa.Index("idx_briefs_updated_at", "updated_at"),
     )
@@ -80,6 +82,15 @@ class BriefRow(SQLModel, table=True):
     finished_at: datetime | None = Field(
         default=None, sa_column=sa.Column(sa.DateTime(timezone=True))
     )
+    # The question the brief is researched to answer (ADR 0040), saved as soon as it is known so
+    # the board can show it while the brief runs; NULL on old briefs. ``owner``: the topic was
+    # the owner's question; ``simone``: Simone picked it. ``angle_attempt`` is 1, or 2 for
+    # Simone's second angle, which also records the first one and why it failed (ADR 0042).
+    angle_question: str | None = Field(default=None, sa_type=sa.Text)
+    angle_source: str | None = Field(default=None, sa_type=sa.Text)
+    angle_attempt: int | None = None
+    first_angle_question: str | None = Field(default=None, sa_type=sa.Text)
+    first_angle_failure: str | None = Field(default=None, sa_type=sa.Text)
     created_at: datetime = Field(sa_column=_timestamp())
     updated_at: datetime = Field(sa_column=_timestamp())
 
