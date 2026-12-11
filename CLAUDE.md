@@ -34,6 +34,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - Top layer the owner tests: the board UI (`frontend/`, `pnpm dev` on http://localhost:5173, talking to the API on :8000). For a backend-only slice, the API endpoints (http://localhost:8000/docs).
 - Paid services: OpenRouter (Opus, Veo, Seedream), Exa, voice. An agent may spend under $1 per slice test without asking; if a test's estimate reaches $1, skip it and list it under "Your decisions" with the estimate. Set `SIMONE_VIDEO_COST_LIMIT_USD=1` for test runs. Reports show "Cost so far".
+- Feature tester's own instance (never the owner's server on :8000 or the real database). Run the full `uv run pytest` first: it drops and rebuilds the `simone_test` schema, so it must never run while the tester is using it. Then, with `TEST` = the `TEST_DATABASE_URL` value from `.env`:
+  - `DATABASE_URL=$TEST uv run alembic upgrade head`
+  - API: `DATABASE_URL=$TEST SIMONE_PORT=8001 SIMONE_CORS_ORIGINS=http://localhost:5174 uv run simone`
+  - Board: in `frontend/`, `VITE_SIMONE_API_URL=http://127.0.0.1:8001 pnpm dev --port 5174`
+  - Stop only the processes you started.
+- Parallel slices: not supported yet. There is one test database, so build Simone's slices one at a time.
 - Ship: squash-merge the feature branch into `main` with one clear commit, delete the branch, restart `uv run simone` if an agent started it (otherwise tell the owner to restart). There is no remote.
 - Work list: `docs/backlog.md` (Proposed / Approved / Done).
 - Signals (for the watcher, not built yet): failed board runs, Langfuse traces and costs, judge scores.
