@@ -26,9 +26,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - Readable code first: long, descriptive names; file and module names that can't be confused; one job per function; plain-English docstrings.
 - Fix problems with general rules that work for every topic, not fixes for one video or topic. Find the root cause for free before spending money.
-- No paid runs (OpenRouter, Veo, Seedream, etc.) without the owner's OK. Before a paid run, send any new or changed strict JSON answer format to Anthropic once via OpenRouter with `max_completion_tokens` ~16; read `error.metadata.raw` on refusal.
+- Paid runs of $1 or more need the owner's OK (see Factory settings). Before a paid run, send any new or changed strict JSON answer format to Anthropic once via OpenRouter with `max_completion_tokens` ~16; read `error.metadata.raw` on refusal.
 - Commit only what the code needs to run, plus `docs/glossary.md`, `docs/dataset/*.json` and `prompts/`. Never commit specs, plans, briefs, ADRs, council or research notes, or diagrams (`docs/` is gitignored for this reason).
 - Langfuse allows only 50 score deletions per day: get score ids, names and dates right before uploading. Resending with the same id, name and date replaces a score without deleting.
+
+## Factory settings (see ~/.claude/WORKFLOW.md)
+
+- Top layer the owner tests: the board UI (`frontend/`, `pnpm dev` on http://localhost:5173, talking to the API on :8000). For a backend-only slice, the API endpoints (http://localhost:8000/docs).
+- Paid services: OpenRouter (Opus, Veo, Seedream), Exa, voice. An agent may spend under $1 per slice test without asking; if a test's estimate reaches $1, skip it and list it under "Your decisions" with the estimate. Set `SIMONE_VIDEO_COST_LIMIT_USD=1` for test runs. Reports show "Cost so far".
+- Ship: squash-merge the feature branch into `main` with one clear commit, delete the branch, restart `uv run simone` if an agent started it (otherwise tell the owner to restart). There is no remote.
+- Work list: `docs/backlog.md` (Proposed / Approved / Done).
+- Signals (for the watcher, not built yet): failed board runs, Langfuse traces and costs, judge scores.
 
 ## Docs
 
