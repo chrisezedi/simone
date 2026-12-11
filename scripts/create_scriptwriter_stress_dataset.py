@@ -247,6 +247,20 @@ def main(
     except Exception as error:
         print(f"Couldn't start the gate: unexpected error ({type(error).__name__})")
         return 2
+    outcomes = gate_every_topic(
+        topics_in_run, brief_records, connections.brief_reader, run_gate_on_brief, simone_run.name
+    )
+    return write_outcomes_and_report(connections.langfuse_client, outcomes)
+
+
+def gate_every_topic(
+    topics_in_run: Sequence[StressTopicInRun],
+    brief_records: Sequence[BriefRecord | None],
+    brief_reader: SimoneBriefReader,
+    run_gate_on_brief: GateRunner,
+    simone_run_name: str,
+) -> list[StressTopicOutcome]:
+    """Gate each topic's brief, showing progress for the briefs that are ready for the gate."""
     ready_count = sum(
         1
         for brief_record in brief_records
@@ -263,14 +277,22 @@ def main(
             gate_stress_topic(
                 topic_in_run,
                 brief_record,
-                brief_reader=connections.brief_reader,
+                brief_reader=brief_reader,
                 run_gate_on_brief=run_gate_on_brief,
-                simone_run_name=simone_run.name,
+                simone_run_name=simone_run_name,
             )
         )
+    return outcomes
+
+
+def write_outcomes_and_report(
+    langfuse_client: StressDatasetLangfuseClient, outcomes: list[StressTopicOutcome]
+) -> int:
+    """Print the gate results, write the passed briefs to the dataset, and return the exit
+    code (0 all fine, 2 the write failed, 3 some briefs had problems)."""
     print_gate_results_by_kind(outcomes)
     try:
-        written_count = write_stress_dataset(connections.langfuse_client, outcomes)
+        written_count = write_stress_dataset(langfuse_client, outcomes)
     except Exception as error:
         print(
             f"Couldn't finish writing {SCRIPTWRITER_STRESS_TEST_DATASET_NAME}: Langfuse or "

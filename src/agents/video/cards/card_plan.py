@@ -421,6 +421,18 @@ def _card_word_problems(card: PlannedCard, script: ScriptForm) -> list[str]:
     """The card's on-screen words must come from its own lines."""
     lines = card_lines(card, script)
     name = f"Card '{card.id}'"
+    return [
+        *_headline_and_sub_line_problems(card, lines, name),
+        *_card_kind_problems(card, lines, name),
+        *_caption_key_word_problems(card, lines, name),
+        *_emphasis_and_arrow_word_problems(card, lines, name),
+    ]
+
+
+def _headline_and_sub_line_problems(
+    card: PlannedCard, lines: Sequence[str], name: str
+) -> list[str]:
+    """The headline and sub-line must be short enough and use only words from the lines."""
     problems: list[str] = []
     headline_words = _word_count(card.headline)
     if not 1 <= headline_words <= MOST_HEADLINE_WORDS:
@@ -438,6 +450,12 @@ def _card_word_problems(card: PlannedCard, script: ScriptForm) -> list[str]:
             f"{name}'s sub-line '{card.sub_line}' must be at most {MOST_SUB_LINE_WORDS} words, "
             "all from its lines."
         )
+    return problems
+
+
+def _card_kind_problems(card: PlannedCard, lines: Sequence[str], name: str) -> list[str]:
+    """A number card needs a number that is said, and a photo card needs a photo search."""
+    problems: list[str] = []
     if card.kind == "number" and card.number is None:
         problems.append(f"{name} is a number card with no number.")
     if (
@@ -448,6 +466,12 @@ def _card_word_problems(card: PlannedCard, script: ScriptForm) -> list[str]:
         problems.append(f"{name}'s number '{card.number}' isn't said in its lines.")
     if card.kind == "photo" and not card.photo_search:
         problems.append(f"{name} is a photo card with no photo search.")
+    return problems
+
+
+def _caption_key_word_problems(card: PlannedCard, lines: Sequence[str], name: str) -> list[str]:
+    """The card needs a few caption key words, each said in its lines."""
+    problems: list[str] = []
     if not 1 <= len(card.caption_key_words) <= MOST_CAPTION_KEY_WORDS:
         problems.append(
             f"{name} has {len(card.caption_key_words)} caption key words; it needs 1 to "
@@ -458,6 +482,14 @@ def _card_word_problems(card: PlannedCard, script: ScriptForm) -> list[str]:
         for word in card.caption_key_words
         if not words_are_in_lines(word, lines)
     )
+    return problems
+
+
+def _emphasis_and_arrow_word_problems(
+    card: PlannedCard, lines: Sequence[str], name: str
+) -> list[str]:
+    """The emphasis word (text cards only) and the arrow draw word must be said in the lines."""
+    problems: list[str] = []
     if card.emphasis_word is not None and card.kind != "text":
         problems.append(f"{name} has an emphasis word, but only text cards may have one.")
     if card.emphasis_word is not None and not words_are_in_lines(card.emphasis_word, lines):

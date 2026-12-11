@@ -30,6 +30,7 @@ from core.api.models import CreateBriefResponse
 from core.config import ConfigError, read_env_value
 from core.db.briefs_repo import (
     PASSED_BEFORE_GATE,
+    UngatedBrief,
     list_ungated_passed_briefs,
     unpass_ungated_briefs,
 )
@@ -88,6 +89,58 @@ def database_sessions() -> SessionFactory:
     return session_factory(make_engine(url))
 
 
+class SetupProblemError(Exception):
+    """Something needed before changing anything is missing; the message is safe to print."""
+
+
+def _list_briefs_that_passed_before_the_gate(factory: SessionFactory) -> list[UngatedBrief]:
+    """The API briefs that passed without ever being judged."""
+    try:
+        with factory() as session:
+            return list_ungated_passed_briefs(session)
+    except SQLAlchemyError as error:
+        raise SetupProblemError(
+            f"Setup problem: database unreachable ({type(error).__name__})"
+        ) from None
+
+
+def _print_what_would_be_done(briefs: list[UngatedBrief], topics: list[str]) -> None:
+    """Show the briefs found and the topics that would be submitted again."""
+    print(f"{len(briefs)} API brief(s) passed before the gate:")
+    for brief in briefs:
+        print(f"  {brief.id}  {brief.topic}")
+    print(f"{len(topics)} topic(s) to submit again:")
+    for topic in topics:
+        print(f"  {topic}")
+
+
+def _mark_briefs_not_passed(
+    factory: SessionFactory, briefs: list[UngatedBrief]
+) -> list[UngatedBrief]:
+    """Set ``passed = false`` on the briefs and return the ones that changed."""
+    try:
+        with factory() as session:
+            return unpass_ungated_briefs(
+                session, [brief.id for brief in briefs], reason=PASSED_BEFORE_GATE
+            )
+    except SQLAlchemyError as error:
+        raise SetupProblemError(
+            f"Setup problem: database unreachable ({type(error).__name__}); nothing changed."
+        ) from None
+
+
+def _submit_topics_again(client: BriefsApi, changed_briefs: list[UngatedBrief]) -> list[str]:
+    """Submit each distinct topic once; return the topics the API refused."""
+    failed_topics: list[str] = []
+    for topic in dict.fromkeys(brief.topic for brief in changed_briefs):
+        try:
+            print(f"submitted {topic!r}: {client.submit(topic)}")
+        except ApiError as error:
+            print(f"not submitted: {topic!r} ({error})")
+            failed_topics.append(topic)
+    return failed_topics
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -105,25 +158,19 @@ def main(
 
     try:
         factory = sessions()
-        with factory() as session:
-            briefs = list_ungated_passed_briefs(session)
+        briefs = _list_briefs_that_passed_before_the_gate(factory)
     except ConfigError as error:
         print(f"Setup problem: {error}")
         return 2
-    except SQLAlchemyError as error:
-        print(f"Setup problem: database unreachable ({type(error).__name__})")
+    except SetupProblemError as problem:
+        print(problem)
         return 2
 
     if not briefs:
         print("Nothing to do: no API brief passed before the gate.")
         return 0
-    print(f"{len(briefs)} API brief(s) passed before the gate:")
-    for brief in briefs:
-        print(f"  {brief.id}  {brief.topic}")
-    topics = list(dict.fromkeys(b.topic for b in briefs))
-    print(f"{len(topics)} topic(s) to submit again:")
-    for topic in topics:
-        print(f"  {topic}")
+    topics = list(dict.fromkeys(brief.topic for brief in briefs))
+    _print_what_would_be_done(briefs, topics)
     if not apply:
         print(f"Dry run: nothing changed. Add --apply (with the API running on port {port}).")
         return 0
@@ -135,22 +182,13 @@ def main(
         print(f"Setup problem: API not reachable on 127.0.0.1:{port} ({error}); nothing changed.")
         return 2
     try:
-        with factory() as session:
-            changed = unpass_ungated_briefs(
-                session, [b.id for b in briefs], reason=PASSED_BEFORE_GATE
-            )
-    except SQLAlchemyError as error:
-        print(f"Setup problem: database unreachable ({type(error).__name__}); nothing changed.")
+        changed = _mark_briefs_not_passed(factory, briefs)
+    except SetupProblemError as problem:
+        print(problem)
         return 2
     print(f"marked {len(changed)} brief(s) not passed")
 
-    failed: list[str] = []
-    for topic in dict.fromkeys(b.topic for b in changed):
-        try:
-            print(f"submitted {topic!r}: {client.submit(topic)}")
-        except ApiError as error:
-            print(f"not submitted: {topic!r} ({error})")
-            failed.append(topic)
+    failed = _submit_topics_again(client, changed)
     if failed:
         print(f"{len(failed)} topic(s) not submitted: POST them to /briefs by hand.")
         return 2

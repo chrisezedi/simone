@@ -221,6 +221,18 @@ def main(
     if not command_line_arguments.should_write:
         print("Dry run: nothing was written. Run again with --apply to save these grades.")
         return 0
+    return write_scores_and_read_them_back(
+        langfuse_client, grades_to_save, command_line_arguments, wait
+    )
+
+
+def write_scores_and_read_them_back(
+    langfuse_client: SaveGradesLangfuseClient,
+    grades_to_save: list[GradeToSave],
+    command_line_arguments: CommandLineArguments,
+    wait: Callable[[float], None],
+) -> int:
+    """Write the scores, wait until Langfuse shows every one, and return the exit code."""
     try:
         write_scores(langfuse_client, grades_to_save, command_line_arguments)
     except Exception as error:
@@ -319,6 +331,23 @@ def check_answer(
 ) -> tuple[list[str], list[GradeToSave]]:
     """Every problem with the answer, and (when there are none) the grades to save in script
     order."""
+    problems, valid_grades, script_numbers_with_an_entry = read_pasted_entries(pasted_entries)
+    match_problems, grades_to_save = match_grades_to_scripts(
+        valid_grades, numbered_scripts, gradable_scripts, score_name
+    )
+    problems += match_problems
+    problems += find_scripts_graded_twice_or_not_at_all(
+        script_numbers_with_an_entry, gradable_scripts
+    )
+    grades_to_save.sort(key=lambda grade_to_save: grade_to_save.script.number)
+    return problems, grades_to_save
+
+
+def read_pasted_entries(
+    pasted_entries: list[JsonValue],
+) -> tuple[list[str], list[PastedGrade], list[int]]:
+    """The problems in the entries' own shape, the entries that are well formed, and the script
+    number of every entry that has one (even a broken entry)."""
     problems: list[str] = []
     valid_grades: list[PastedGrade] = []
     script_numbers_with_an_entry: list[int] = []
@@ -334,6 +363,18 @@ def check_answer(
                 entry_label += f" (script {script_number})"
             for error_details in validation_error.errors():
                 problems.append(f"{entry_label}: {describe_entry_error(error_details)}")
+    return problems, valid_grades, script_numbers_with_an_entry
+
+
+def match_grades_to_scripts(
+    valid_grades: list[PastedGrade],
+    numbered_scripts: Sequence[NumberedScript],
+    gradable_scripts: list[GradableScript],
+    score_name: str,
+) -> tuple[list[str], list[GradeToSave]]:
+    """Check each well-formed grade against the script it names; the problems found and the
+    grades that are fine to save."""
+    problems: list[str] = []
     numbered_scripts_by_number = {script.number: script for script in numbered_scripts}
     gradable_scripts_by_number = {script.number: script for script in gradable_scripts}
     grades_to_save: list[GradeToSave] = []
@@ -350,6 +391,15 @@ def check_answer(
         problems += entry_problems
         if not entry_problems:
             grades_to_save.append(make_grade_to_save(pasted_grade, gradable_script, score_name))
+    return problems, grades_to_save
+
+
+def find_scripts_graded_twice_or_not_at_all(
+    script_numbers_with_an_entry: list[int], gradable_scripts: list[GradableScript]
+) -> list[str]:
+    """A problem for each script with more than one entry, and for each gradable script with
+    none."""
+    problems: list[str] = []
     entry_counts_by_script_number = Counter(script_numbers_with_an_entry)
     for script_number, entry_count in sorted(entry_counts_by_script_number.items()):
         if entry_count > 1:
@@ -357,8 +407,7 @@ def check_answer(
     for gradable_script in gradable_scripts:
         if gradable_script.number not in entry_counts_by_script_number:
             problems.append(f"script {gradable_script.number}: not graded")
-    grades_to_save.sort(key=lambda grade_to_save: grade_to_save.script.number)
-    return problems, grades_to_save
+    return problems
 
 
 def read_script_number(pasted_entry: JsonValue) -> int | None:

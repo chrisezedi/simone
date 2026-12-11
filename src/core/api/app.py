@@ -9,7 +9,7 @@ import logging
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -322,86 +322,88 @@ def _run_in_background(name: str, check: Callable[[], None]) -> None:
     threading.Thread(target=run_and_log_failure, name=name, daemon=True).start()
 
 
-def create_app(
-    *,
-    settings: Settings,
-    session_factory: SessionFactory,
-    runner: PipelineRunner,
-    script_writer: BoardScriptWriter,
-    on_startup: Callable[[], None] | None = None,
-    on_shutdown: Callable[[], None] | None = None,
-    video_job: VideoJob | None = None,
-    video_tools_problem: Callable[[], str | None] = lambda: None,
-    reveal_in_folder: Callable[[Path], None] = reveal_in_finder,
-    can_show_in_folder: bool | None = None,
-) -> FastAPI:
-    """The API. ``runner`` runs research for one brief; ``script_writer`` writes one board
-    brief's script. Both run on the one worker pool. ``video_job`` makes one brief's video, one
-    at a time in the video lane (``None``: this server can't make videos);
-    ``video_tools_problem`` says why the video tools aren't ready, or ``None``.
-    ``reveal_in_folder`` opens Finder at a made video (Show in folder), which only works when
-    ``can_show_in_folder`` (default: the server is on a Mac). ``on_startup``
-    runs once in the background after the startup sweeps (the scriptwriter prompt warning);
-    ``on_shutdown`` runs after the pool has finished (sending Langfuse data)."""
-    pool = _Pool()
-    show_in_folder_works = (
-        can_reveal_in_finder() if can_show_in_folder is None else can_show_in_folder
-    )
-    lanes: dict[str, VideoLane] = {}  # "video" while the server runs and can make videos
+class _BackgroundJobs:
+    """The research runs and script jobs of one server, queued on its one worker pool."""
 
-    def write_script_never_raising(brief_id: str) -> None:
+    def __init__(
+        self,
+        pool: _Pool,
+        session_factory: SessionFactory,
+        runner: PipelineRunner,
+        script_writer: BoardScriptWriter,
+    ) -> None:
+        self.pool = pool
+        self._session_factory = session_factory
+        self._runner = runner
+        self._script_writer = script_writer
+
+    def _write_script_never_raising(self, brief_id: str) -> None:
         try:
-            script_writer(brief_id)
+            self._script_writer(brief_id)
         except Exception:
             logger.exception("script job for brief %s crashed", brief_id)
-            _fail_script(session_factory, brief_id, WENT_WRONG_REASON)
+            _fail_script(self._session_factory, brief_id, WENT_WRONG_REASON)
 
-    def submit_script_job(executor: ThreadPoolExecutor, brief_id: str) -> None:
+    def submit_script_job(self, executor: ThreadPoolExecutor, brief_id: str) -> None:
         """Queue the script job of a brief whose script is ``writing``. Raises ``RuntimeError``
         when the pool has been shut down."""
-        pool.submit(
+        self.pool.submit(
             executor,
-            lambda: write_script_never_raising(brief_id),
+            lambda: self._write_script_never_raising(brief_id),
             _QueuedJob(
                 brief_id,
                 when_cancelled=lambda: _fail_script(
-                    session_factory, brief_id, SCRIPT_INTERRUPTED_REASON
+                    self._session_factory, brief_id, SCRIPT_INTERRUPTED_REASON
                 ),
             ),
         )
 
-    def queue_script_if_waiting(brief_id: str) -> None:
+    def _queue_script_if_waiting(self, brief_id: str) -> None:
         """After a research run: a passed board brief was saved with a ``writing`` script row
         (same transaction), so submit its job. If the server is shutting down, or the check for
         that row fails, the script is marked failed ("Interrupted") so Retry shows, and the brief
         is left alone."""
         try:
-            with session_factory() as session:
+            with self._session_factory() as session:
                 waiting = has_writing_script(session, brief_id)
         except Exception:
             logger.exception("could not check for a script waiting on brief %s", brief_id)
             # Guarded: only a row still ``writing`` is failed; a brief with no script is untouched.
-            _fail_script(session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
+            _fail_script(self._session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
             return
         if not waiting:
             return
-        executor = pool.executor
+        executor = self.pool.executor
         if executor is None:
-            _fail_script(session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
+            _fail_script(self._session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
             return
         try:
-            submit_script_job(executor, brief_id)
+            self.submit_script_job(executor, brief_id)
         except RuntimeError:  # the pool was shut down meanwhile
-            _fail_script(session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
+            _fail_script(self._session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
 
-    def research_then_queue_script(brief_id: str, topic: str) -> None:
+    def research_then_queue_script(self, brief_id: str, topic: str) -> None:
         """Run one pipeline; whatever happens, never let it escape the worker thread. Then queue
         the brief's script if it passed, even when the run crashed after saving."""
         try:
-            runner(brief_id, topic)
+            self._runner(brief_id, topic)
         except Exception:
             logger.exception("pipeline run %s crashed", brief_id)
-        queue_script_if_waiting(brief_id)
+        self._queue_script_if_waiting(brief_id)
+
+
+def _make_lifespan(
+    *,
+    settings: Settings,
+    session_factory: SessionFactory,
+    pool: _Pool,
+    lanes: dict[str, VideoLane],
+    video_job: VideoJob | None,
+    video_tools_problem: Callable[[], str | None],
+    on_startup: Callable[[], None] | None,
+    on_shutdown: Callable[[], None] | None,
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+    """The app's lifespan: start the worker pool and video lane, and stop them at shutdown."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -413,43 +415,101 @@ def create_app(
             max_workers=settings.max_concurrent_runs, thread_name_prefix="simone-run"
         )
         if video_job is not None:
-            lanes["video"] = VideoLane(
-                video_job, lambda brief_id: _interrupt_video(session_factory, brief_id)
-            )
-            lanes["video"].start()
-            # Warm the video tools check, so the first Make video doesn't wait for it (npx can
-            # be slow on first use); it is remembered once it passes.
-            _run_in_background(
-                "simone-video-tools-check",
-                lambda: _warn_if_video_tools_missing(video_tools_problem),
-            )
+            _start_video_lane(session_factory, lanes, video_job, video_tools_problem)
         if on_startup is not None:
             _run_in_background("simone-startup-check", on_startup)
         try:
             yield
         finally:
-            video_lane = lanes.pop("video", None)
-            if video_lane is not None:  # first, so a video stops while research finishes
-                video_lane.stop(wait_seconds=VIDEO_SHUTDOWN_WAIT_SECONDS)
-            executor, pool.executor = pool.executor, None
-            executor.shutdown(wait=True, cancel_futures=True)  # jobs already executing finish
-            for cancelled in pool.take_cancelled():
-                cancelled.when_cancelled()
-            if on_shutdown is not None:
-                on_shutdown()  # after the jobs finish, so their Langfuse data is sent
+            _stop_workers(pool, lanes, on_shutdown)
 
-    app = _SimoneAPI(title="Simone", lifespan=lifespan)
-    # The board runs on another address; browsers need the API to allow it. Only the configured
-    # origins, and only what the board uses (a JSON POST is preflighted for Content-Type).
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(settings.cors_origins),
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type"],
+    return lifespan
+
+
+def _start_video_lane(
+    session_factory: SessionFactory,
+    lanes: dict[str, VideoLane],
+    video_job: VideoJob,
+    video_tools_problem: Callable[[], str | None],
+) -> None:
+    """Start the lane that makes videos one at a time."""
+    lanes["video"] = VideoLane(
+        video_job, lambda brief_id: _interrupt_video(session_factory, brief_id)
     )
-    app.add_exception_handler(RequestValidationError, _on_validation_error)
-    app.add_exception_handler(StarletteHTTPException, _on_http_error)
-    app.add_exception_handler(Exception, _on_unexpected_error)
+    lanes["video"].start()
+    # Warm the video tools check, so the first Make video doesn't wait for it (npx can
+    # be slow on first use); it is remembered once it passes.
+    _run_in_background(
+        "simone-video-tools-check",
+        lambda: _warn_if_video_tools_missing(video_tools_problem),
+    )
+
+
+def _stop_workers(
+    pool: _Pool, lanes: dict[str, VideoLane], on_shutdown: Callable[[], None] | None
+) -> None:
+    """Stop the video lane, then the worker pool, then run the shutdown hook."""
+    video_lane = lanes.pop("video", None)
+    if video_lane is not None:  # first, so a video stops while research finishes
+        video_lane.stop(wait_seconds=VIDEO_SHUTDOWN_WAIT_SECONDS)
+    executor, pool.executor = pool.executor, None
+    if executor is None:
+        raise RuntimeError("the worker pool was already stopped")
+    executor.shutdown(wait=True, cancel_futures=True)  # jobs already executing finish
+    for cancelled in pool.take_cancelled():
+        cancelled.when_cancelled()
+    if on_shutdown is not None:
+        on_shutdown()  # after the jobs finish, so their Langfuse data is sent
+
+
+def _queue_research_run(
+    jobs: _BackgroundJobs, session_factory: SessionFactory, body: CreateBriefRequest
+) -> CreateBriefResponse:
+    """Save a running brief and queue its research on the worker pool."""
+    executor = jobs.pool.executor
+    if executor is None:
+        raise HTTPException(status_code=503, detail="server is not running")
+    with session_factory() as session:
+        brief_id = create_running_brief(session, topic=body.topic, origin="api", forced=body.force)
+    try:
+        jobs.pool.submit(
+            executor,
+            lambda: jobs.research_then_queue_script(brief_id, body.topic),
+            _QueuedJob(
+                brief_id, when_cancelled=lambda: _mark_interrupted(session_factory, brief_id)
+            ),
+        )
+    except RuntimeError:  # the executor was shut down after the row was inserted
+        _mark_interrupted(session_factory, brief_id)
+        raise HTTPException(status_code=503, detail="server is shutting down") from None
+    return CreateBriefResponse(id=brief_id, status="running")
+
+
+def _read_brief_for_board(
+    session_factory: SessionFactory, brief_id: str, *, show_in_folder_works: bool
+) -> BriefOut:
+    """One brief with its sources, script and video, or a 404."""
+    with session_factory() as session:
+        record = get_brief(session, brief_id)
+        source_urls = get_source_urls(session, brief_id) if record is not None else {}
+        script = get_script_for_brief(session, brief_id) if record is not None else None
+        video = get_video_for_brief(session, brief_id) if record is not None else None
+    if record is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return BriefOut.from_record(
+        record, source_urls, script, video, can_show_in_folder=show_in_folder_works
+    )
+
+
+def _add_brief_routes(
+    app: FastAPI,
+    jobs: _BackgroundJobs,
+    session_factory: SessionFactory,
+    *,
+    show_in_folder_works: bool,
+) -> None:
+    """The routes that start research and read briefs: POST /briefs, GET /briefs/{brief_id}
+    and GET /briefs."""
 
     @app.post(
         "/briefs",
@@ -458,87 +518,7 @@ def create_app(
         responses={400: {"model": ErrorOut}, 503: {"model": ErrorOut}},
     )
     def post_brief(body: CreateBriefRequest) -> CreateBriefResponse:
-        executor = pool.executor
-        if executor is None:
-            raise HTTPException(status_code=503, detail="server is not running")
-        with session_factory() as session:
-            brief_id = create_running_brief(
-                session, topic=body.topic, origin="api", forced=body.force
-            )
-        try:
-            pool.submit(
-                executor,
-                lambda: research_then_queue_script(brief_id, body.topic),
-                _QueuedJob(
-                    brief_id, when_cancelled=lambda: _mark_interrupted(session_factory, brief_id)
-                ),
-            )
-        except RuntimeError:  # the executor was shut down after the row was inserted
-            _mark_interrupted(session_factory, brief_id)
-            raise HTTPException(status_code=503, detail="server is shutting down") from None
-        return CreateBriefResponse(id=brief_id, status="running")
-
-    @app.post(
-        "/briefs/{brief_id}/script",
-        status_code=202,
-        response_model=WriteScriptResponse,
-        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 503: {"model": ErrorOut}},
-    )
-    def post_script(brief_id: str) -> WriteScriptResponse:
-        """Write the script of a passed board brief that has none, or whose script failed (the
-        board's "Write script" and Retry buttons)."""
-        executor = pool.executor
-        if executor is None:
-            raise HTTPException(status_code=503, detail="server is not running")
-        try:
-            with session_factory() as session:
-                outcome = start_script_on_request(session, brief_id)
-        except IntegrityError:  # another request inserted the brief's script first
-            outcome = "already_writing"
-        if outcome != "started":
-            status_code, message = SCRIPT_REFUSALS[outcome]
-            raise HTTPException(status_code=status_code, detail=message)
-        try:
-            submit_script_job(executor, brief_id)
-        except RuntimeError:  # the executor was shut down after the row was written
-            _fail_script(session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
-            raise HTTPException(status_code=503, detail="server is shutting down") from None
-        return WriteScriptResponse(id=brief_id, script_status="writing")
-
-    @app.post(
-        "/briefs/{brief_id}/video",
-        status_code=202,
-        response_model=MakeVideoResponse,
-        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 503: {"model": ErrorOut}},
-    )
-    def post_video(brief_id: str) -> MakeVideoResponse:
-        """Make a board brief's video, or continue a failed one (the board's Make video and
-        Retry buttons, and ``make_video``). It waits its turn in the video lane."""
-        lane = lanes.get("video")
-        if lane is None or lane.is_stopping():
-            raise HTTPException(status_code=503, detail="This server can't make videos right now")
-        problem = video_tools_problem()
-        if problem is not None:
-            raise HTTPException(status_code=503, detail=problem)
-        try:
-            with session_factory() as session:
-                outcome = start_video_on_request(
-                    session,
-                    brief_id,
-                    working_dir=str(settings.video_work_dir / CARD_FOLDER_NAME / brief_id),
-                    cost_limit_usd=settings.video_cost_limit_usd,
-                )
-        except IntegrityError:  # another request added the brief's video first
-            outcome = "already_queued"
-        if outcome not in ("queued", "requeued"):
-            status_code, message = VIDEO_REFUSALS[outcome]
-            raise HTTPException(status_code=status_code, detail=message)
-        try:
-            lane.submit(brief_id)
-        except RuntimeError:  # the lane was stopped after the row was written
-            _interrupt_video(session_factory, brief_id)
-            raise HTTPException(status_code=503, detail="server is shutting down") from None
-        return MakeVideoResponse(id=brief_id, video_status="waiting")
+        return _queue_research_run(jobs, session_factory, body)
 
     @app.get(
         "/briefs/{brief_id}",
@@ -546,75 +526,9 @@ def create_app(
         responses={404: {"model": ErrorOut}},
     )
     def get_one(brief_id: str) -> BriefOut:
-        with session_factory() as session:
-            record = get_brief(session, brief_id)
-            source_urls = get_source_urls(session, brief_id) if record is not None else {}
-            script = get_script_for_brief(session, brief_id) if record is not None else None
-            video = get_video_for_brief(session, brief_id) if record is not None else None
-        if record is None:
-            raise HTTPException(status_code=404, detail="not found")
-        return BriefOut.from_record(
-            record, source_urls, script, video, can_show_in_folder=show_in_folder_works
+        return _read_brief_for_board(
+            session_factory, brief_id, show_in_folder_works=show_in_folder_works
         )
-
-    @app.post(
-        "/briefs/{brief_id}/video/stop",
-        status_code=202,
-        response_model=StopVideoResponse,
-        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}},
-    )
-    def post_stop_video(brief_id: str) -> StopVideoResponse:
-        """The board's Stop button: a waiting video stops at once, a video being made at its
-        job's next check (between paid calls)."""
-        with session_factory() as session:
-            outcome = request_video_stop(session, brief_id)
-        if outcome == "stopped":
-            return StopVideoResponse(id=brief_id, video_status="failed")
-        if outcome == "stopping":
-            return StopVideoResponse(id=brief_id, video_status="making")
-        status_code, message = VIDEO_STOP_REFUSALS[outcome]
-        raise HTTPException(status_code=status_code, detail=message)
-
-    def _made_video_file(brief_id: str) -> Path:
-        """The made video's file, from the path recorded on its row only (ADR 0038)."""
-        with session_factory() as session:
-            video = get_video_for_brief(session, brief_id)
-        if video is None or video.status != "ready" or video.video_path is None:
-            raise HTTPException(status_code=404, detail=MOVED_OR_DELETED)
-        path = Path(video.video_path)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail=MOVED_OR_DELETED)
-        return path
-
-    @app.get(
-        "/briefs/{brief_id}/video/file",
-        response_class=FileResponse,
-        responses={
-            200: {"content": {"video/mp4": {}}},
-            206: {"content": {"video/mp4": {}}},
-            404: {"model": ErrorOut},
-        },
-    )
-    def get_video_file(brief_id: str) -> FileResponse:
-        """The made video, for the panel's player (Range requests let it seek)."""
-        return FileResponse(_made_video_file(brief_id), media_type="video/mp4")
-
-    @app.post(
-        "/briefs/{brief_id}/video/show-in-folder",
-        status_code=204,
-        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 500: {"model": ErrorOut}},
-    )
-    def post_show_in_folder(brief_id: str) -> Response:
-        """Open Finder with the made video selected (the panel's Show in folder button)."""
-        if not show_in_folder_works:
-            raise HTTPException(status_code=409, detail=NOT_ON_A_MAC)
-        path = _made_video_file(brief_id)
-        try:
-            reveal_in_folder(path)
-        except RevealFailedError:
-            logger.exception("Finder couldn't show %s", path)
-            raise HTTPException(status_code=500, detail=FINDER_FAILED) from None
-        return Response(status_code=204)
 
     @app.get("/briefs", response_model=BriefListOut, responses={400: {"model": ErrorOut}})
     def list_all(
@@ -640,6 +554,252 @@ def create_app(
             next_cursor=page.next_cursor,
         )
 
+
+def _start_script_writing(
+    jobs: _BackgroundJobs, session_factory: SessionFactory, brief_id: str
+) -> WriteScriptResponse:
+    """Mark the brief's script as writing and queue its job, or refuse with the reason."""
+    executor = jobs.pool.executor
+    if executor is None:
+        raise HTTPException(status_code=503, detail="server is not running")
+    try:
+        with session_factory() as session:
+            outcome = start_script_on_request(session, brief_id)
+    except IntegrityError:  # another request inserted the brief's script first
+        outcome = "already_writing"
+    if outcome != "started":
+        status_code, message = SCRIPT_REFUSALS[outcome]
+        raise HTTPException(status_code=status_code, detail=message)
+    try:
+        jobs.submit_script_job(executor, brief_id)
+    except RuntimeError:  # the executor was shut down after the row was written
+        _fail_script(session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
+        raise HTTPException(status_code=503, detail="server is shutting down") from None
+    return WriteScriptResponse(id=brief_id, script_status="writing")
+
+
+def _add_script_routes(
+    app: FastAPI, jobs: _BackgroundJobs, session_factory: SessionFactory
+) -> None:
+    """The route that writes a brief's script: POST /briefs/{brief_id}/script."""
+
+    @app.post(
+        "/briefs/{brief_id}/script",
+        status_code=202,
+        response_model=WriteScriptResponse,
+        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 503: {"model": ErrorOut}},
+    )
+    def post_script(brief_id: str) -> WriteScriptResponse:
+        """Write the script of a passed board brief that has none, or whose script failed (the
+        board's "Write script" and Retry buttons)."""
+        return _start_script_writing(jobs, session_factory, brief_id)
+
+
+def _start_video_making(
+    lane: VideoLane | None,
+    session_factory: SessionFactory,
+    settings: Settings,
+    video_tools_problem: Callable[[], str | None],
+    brief_id: str,
+) -> MakeVideoResponse:
+    """Mark the brief's video as waiting and queue it in the video lane, or refuse with the
+    reason."""
+    if lane is None or lane.is_stopping():
+        raise HTTPException(status_code=503, detail="This server can't make videos right now")
+    problem = video_tools_problem()
+    if problem is not None:
+        raise HTTPException(status_code=503, detail=problem)
+    try:
+        with session_factory() as session:
+            outcome = start_video_on_request(
+                session,
+                brief_id,
+                working_dir=str(settings.video_work_dir / CARD_FOLDER_NAME / brief_id),
+                cost_limit_usd=settings.video_cost_limit_usd,
+            )
+    except IntegrityError:  # another request added the brief's video first
+        outcome = "already_queued"
+    if outcome not in ("queued", "requeued"):
+        status_code, message = VIDEO_REFUSALS[outcome]
+        raise HTTPException(status_code=status_code, detail=message)
+    try:
+        lane.submit(brief_id)
+    except RuntimeError:  # the lane was stopped after the row was written
+        _interrupt_video(session_factory, brief_id)
+        raise HTTPException(status_code=503, detail="server is shutting down") from None
+    return MakeVideoResponse(id=brief_id, video_status="waiting")
+
+
+def _stop_video(session_factory: SessionFactory, brief_id: str) -> StopVideoResponse:
+    """Ask for the brief's video to stop, or refuse with the reason."""
+    with session_factory() as session:
+        outcome = request_video_stop(session, brief_id)
+    if outcome == "stopped":
+        return StopVideoResponse(id=brief_id, video_status="failed")
+    if outcome == "stopping":
+        return StopVideoResponse(id=brief_id, video_status="making")
+    status_code, message = VIDEO_STOP_REFUSALS[outcome]
+    raise HTTPException(status_code=status_code, detail=message)
+
+
+def _made_video_file(session_factory: SessionFactory, brief_id: str) -> Path:
+    """The made video's file, from the path recorded on its row only (ADR 0038)."""
+    with session_factory() as session:
+        video = get_video_for_brief(session, brief_id)
+    if video is None or video.status != "ready" or video.video_path is None:
+        raise HTTPException(status_code=404, detail=MOVED_OR_DELETED)
+    path = Path(video.video_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=MOVED_OR_DELETED)
+    return path
+
+
+def _show_video_in_finder(
+    session_factory: SessionFactory,
+    reveal_in_folder: Callable[[Path], None],
+    brief_id: str,
+    *,
+    show_in_folder_works: bool,
+) -> Response:
+    """Open Finder with the made video selected."""
+    if not show_in_folder_works:
+        raise HTTPException(status_code=409, detail=NOT_ON_A_MAC)
+    path = _made_video_file(session_factory, brief_id)
+    try:
+        reveal_in_folder(path)
+    except RevealFailedError:
+        logger.exception("Finder couldn't show %s", path)
+        raise HTTPException(status_code=500, detail=FINDER_FAILED) from None
+    return Response(status_code=204)
+
+
+def _add_video_routes(
+    app: FastAPI,
+    *,
+    settings: Settings,
+    session_factory: SessionFactory,
+    lanes: dict[str, VideoLane],
+    video_tools_problem: Callable[[], str | None],
+    reveal_in_folder: Callable[[Path], None],
+    show_in_folder_works: bool,
+) -> None:
+    """The routes that make, stop and show a brief's video: POST /briefs/{brief_id}/video,
+    .../video/stop, .../video/file and .../video/show-in-folder."""
+
+    @app.post(
+        "/briefs/{brief_id}/video",
+        status_code=202,
+        response_model=MakeVideoResponse,
+        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 503: {"model": ErrorOut}},
+    )
+    def post_video(brief_id: str) -> MakeVideoResponse:
+        """Make a board brief's video, or continue a failed one (the board's Make video and
+        Retry buttons, and ``make_video``). It waits its turn in the video lane."""
+        return _start_video_making(
+            lanes.get("video"), session_factory, settings, video_tools_problem, brief_id
+        )
+
+    @app.post(
+        "/briefs/{brief_id}/video/stop",
+        status_code=202,
+        response_model=StopVideoResponse,
+        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}},
+    )
+    def post_stop_video(brief_id: str) -> StopVideoResponse:
+        """The board's Stop button: a waiting video stops at once, a video being made at its
+        job's next check (between paid calls)."""
+        return _stop_video(session_factory, brief_id)
+
+    @app.get(
+        "/briefs/{brief_id}/video/file",
+        response_class=FileResponse,
+        responses={
+            200: {"content": {"video/mp4": {}}},
+            206: {"content": {"video/mp4": {}}},
+            404: {"model": ErrorOut},
+        },
+    )
+    def get_video_file(brief_id: str) -> FileResponse:
+        """The made video, for the panel's player (Range requests let it seek)."""
+        return FileResponse(_made_video_file(session_factory, brief_id), media_type="video/mp4")
+
+    @app.post(
+        "/briefs/{brief_id}/video/show-in-folder",
+        status_code=204,
+        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 500: {"model": ErrorOut}},
+    )
+    def post_show_in_folder(brief_id: str) -> Response:
+        """Open Finder with the made video selected (the panel's Show in folder button)."""
+        return _show_video_in_finder(
+            session_factory,
+            reveal_in_folder,
+            brief_id,
+            show_in_folder_works=show_in_folder_works,
+        )
+
+
+def create_app(
+    *,
+    settings: Settings,
+    session_factory: SessionFactory,
+    runner: PipelineRunner,
+    script_writer: BoardScriptWriter,
+    on_startup: Callable[[], None] | None = None,
+    on_shutdown: Callable[[], None] | None = None,
+    video_job: VideoJob | None = None,
+    video_tools_problem: Callable[[], str | None] = lambda: None,
+    reveal_in_folder: Callable[[Path], None] = reveal_in_finder,
+    can_show_in_folder: bool | None = None,
+) -> FastAPI:
+    """The API. ``runner`` runs research for one brief; ``script_writer`` writes one board
+    brief's script. Both run on the one worker pool. ``video_job`` makes one brief's video, one
+    at a time in the video lane (``None``: this server can't make videos);
+    ``video_tools_problem`` says why the video tools aren't ready, or ``None``.
+    ``reveal_in_folder`` opens Finder at a made video (Show in folder), which only works when
+    ``can_show_in_folder`` (default: the server is on a Mac). ``on_startup``
+    runs once in the background after the startup sweeps (the scriptwriter prompt warning);
+    ``on_shutdown`` runs after the pool has finished (sending Langfuse data)."""
+    pool = _Pool()
+    jobs = _BackgroundJobs(pool, session_factory, runner, script_writer)
+    show_in_folder_works = (
+        can_reveal_in_finder() if can_show_in_folder is None else can_show_in_folder
+    )
+    lanes: dict[str, VideoLane] = {}  # "video" while the server runs and can make videos
+
+    lifespan = _make_lifespan(
+        settings=settings,
+        session_factory=session_factory,
+        pool=pool,
+        lanes=lanes,
+        video_job=video_job,
+        video_tools_problem=video_tools_problem,
+        on_startup=on_startup,
+        on_shutdown=on_shutdown,
+    )
+    app = _SimoneAPI(title="Simone", lifespan=lifespan)
+    # The board runs on another address; browsers need the API to allow it. Only the configured
+    # origins, and only what the board uses (a JSON POST is preflighted for Content-Type).
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type"],
+    )
+    app.add_exception_handler(RequestValidationError, _on_validation_error)
+    app.add_exception_handler(StarletteHTTPException, _on_http_error)
+    app.add_exception_handler(Exception, _on_unexpected_error)
+
+    _add_brief_routes(app, jobs, session_factory, show_in_folder_works=show_in_folder_works)
+    _add_script_routes(app, jobs, session_factory)
+    _add_video_routes(
+        app,
+        settings=settings,
+        session_factory=session_factory,
+        lanes=lanes,
+        video_tools_problem=video_tools_problem,
+        reveal_in_folder=reveal_in_folder,
+        show_in_folder_works=show_in_folder_works,
+    )
     return app
 
 

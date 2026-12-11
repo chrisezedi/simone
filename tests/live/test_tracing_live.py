@@ -71,6 +71,38 @@ def test_traced_run_is_readable_back(
     print(f"BRIEF: {brief_id}\nTRACE: {trace_id}\nURL: {url}")
     expected_scores = len(record.verdicts)
 
+    observations, scores = wait_for_trace_to_be_readable(client, trace_id, expected_scores)
+    print_observation_tree(observations)
+    print_trace_summary(observations, scores)
+    assert record.status == "complete"
+    assert any(o.get("name") == "simone-research-brief" for o in observations)
+    assert len(scores) >= expected_scores
+
+
+def trace_is_complete(
+    observations: list[dict[str, JSONValue]],
+    scores: list[dict[str, JSONValue]],
+    expected_scores: int,
+) -> bool:
+    """True once Langfuse shows every step of the run, a model on each generation, and the
+    scores."""
+    names = [o.get("name") for o in observations]
+    generations = [o for o in observations if o.get("type") == "GENERATION"]
+    return (
+        "simone-research-brief" in names
+        and "validate-brief" in names
+        and names.count("extract-claims") == names.count("extract")
+        and "synthesize" in names
+        and all(g.get("model") for g in generations)
+        and len(scores) >= expected_scores
+    )
+
+
+def wait_for_trace_to_be_readable(
+    client: LLMClient, trace_id: str, expected_scores: int
+) -> tuple[list[dict[str, JSONValue]], list[dict[str, JSONValue]]]:
+    """Poll Langfuse (it takes a while to show a trace) until the trace is complete or the time
+    is up; return what was found."""
     observations: list[dict[str, JSONValue]] = []
     scores: list[dict[str, JSONValue]] = []
     deadline = time.monotonic() + POLL_SECONDS
@@ -88,22 +120,16 @@ def test_traced_run_is_readable_back(
             scores = [item for item in (to_json(s) for s in found.data) if isinstance(item, dict)]
         except ApiError as error:
             print(f"poll error: {error.status_code}")
-        names = [o.get("name") for o in observations]
-        generations = [o for o in observations if o.get("type") == "GENERATION"]
-        complete = (
-            "simone-research-brief" in names
-            and "validate-brief" in names
-            and names.count("extract-claims") == names.count("extract")
-            and "synthesize" in names
-            and all(g.get("model") for g in generations)
-            and len(scores) >= expected_scores
-        )
-        if complete:
+        if trace_is_complete(observations, scores, expected_scores):
             break
         if time.monotonic() >= deadline:
             break
         time.sleep(POLL_INTERVAL)
+    return observations, scores
 
+
+def print_observation_tree(observations: list[dict[str, JSONValue]]) -> None:
+    """Print each observation under its parent, indented, with its input, output and cost."""
     keys = sorted(observations[0]) if observations else []
     print(f"\nOBSERVATIONS ({len(observations)}); keys: {keys}")
     children: dict[str | None, list[dict[str, JSONValue]]] = {}
@@ -135,6 +161,12 @@ def test_traced_run_is_readable_back(
                 show(obs_id, depth + 1)
 
     show(None, 0)
+
+
+def print_trace_summary(
+    observations: list[dict[str, JSONValue]], scores: list[dict[str, JSONValue]]
+) -> None:
+    """Print the trace's root (name, tags, environment, input, output) and every score."""
     [root] = [o for o in observations if o.get("isRootObservation") is True]
     print(
         f"\nTRACE: name={root.get('traceName')} tags={root.get('tags')} "
@@ -149,6 +181,3 @@ def test_traced_run_is_readable_back(
             f"  {score.get('name')} = {score.get('value')} [{score.get('dataType')}] "
             f"comment={short(score.get('comment'), 80)} meta={score.get('metadata')}"
         )
-    assert record.status == "complete"
-    assert any(o.get("name") == "simone-research-brief" for o in observations)
-    assert len(scores) >= expected_scores

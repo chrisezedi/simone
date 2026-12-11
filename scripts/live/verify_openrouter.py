@@ -216,6 +216,68 @@ def analyse(sent_body: JSONValue, response: JSONValue) -> dict[str, JSONValue]:
     return analysis
 
 
+def call_each_generator(
+    client: OpenAI, endpoint_reports: dict[str, dict[str, JSONValue]]
+) -> dict[str, JSONValue]:
+    """Call each generator model once, through the first provider that lists structured outputs."""
+    calls: dict[str, JSONValue] = {}
+    for slug in GENERATOR_SLUGS:
+        report = endpoint_reports.get(slug)
+        providers = report["providers"] if report else []
+        provider = pick_provider(providers if isinstance(providers, list) else [])
+        if provider is None:
+            calls[slug] = {"skipped": "no provider lists structured_outputs (or slug missing)"}
+            continue
+        calls[slug] = call_generator(client, slug, provider)
+    return calls
+
+
+def print_providers_of_each_model(endpoint_reports: dict[str, dict[str, JSONValue]]) -> None:
+    """Print which providers each model has and what each supports."""
+    for slug, report in endpoint_reports.items():
+        print(f"providers for {slug}:")
+        providers = report["providers"]
+        for provider in providers if isinstance(providers, list) else []:
+            if isinstance(provider, dict):
+                print(
+                    f"  {provider['tag']}: structured_outputs={provider['structured_outputs']} "
+                    f"response_format={provider['response_format']}"
+                )
+
+
+def print_analysis_of_one_call(analysis: dict[str, JSONValue]) -> None:
+    """Print the cost, finish reason and schema checks found in one generator call."""
+    usage = analysis.get("usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    print(f"  returned model: {analysis.get('returned_model')}")
+    print(f"  usage: {usage}")
+    print(f"  cost: {cost}")
+    print(f"  finish_reason: {analysis.get('finish_reason')}")
+    print(
+        f"  validated: {analysis.get('validated')} "
+        f"bounds_respected: {analysis.get('bounds_respected')}"
+    )
+    print(
+        f"  schema sent minItems={analysis['schema_sent_has_minItems']} "
+        f"maxItems={analysis['schema_sent_has_maxItems']}"
+    )
+
+
+def print_generator_calls(calls: dict[str, JSONValue]) -> None:
+    """Print what happened in each generator call."""
+    for slug, call in calls.items():
+        print(f"--- {slug}")
+        if not isinstance(call, dict):
+            continue
+        if "error" in call or "skipped" in call:
+            print(f"  {call.get('error') or call.get('skipped')}")
+            continue
+        analysis = call.get("analysis")
+        if isinstance(analysis, dict):
+            print_analysis_of_one_call(analysis)
+        print(f"  sdk parse ok: {call.get('sdk_parse_ok')}")
+
+
 def main() -> int:
     api_key = os.environ.get("OPENROUTER_API_KEY", "")
     if not api_key:
@@ -230,15 +292,7 @@ def main() -> int:
 
     # api_key is passed explicitly so the SDK never falls back to OPENAI_API_KEY.
     client = OpenAI(base_url=BASE_URL, api_key=api_key, max_retries=0, timeout=TIMEOUT_SECONDS)
-    calls: dict[str, JSONValue] = {}
-    for slug in GENERATOR_SLUGS:
-        report = endpoint_reports.get(slug)
-        providers = report["providers"] if report else []
-        provider = pick_provider(providers if isinstance(providers, list) else [])
-        if provider is None:
-            calls[slug] = {"skipped": "no provider lists structured_outputs (or slug missing)"}
-            continue
-        calls[slug] = call_generator(client, slug, provider)
+    calls = call_each_generator(client, endpoint_reports)
 
     payload: JSONValue = {
         "slugs_found": {slug: ok for slug, ok in found.items()},
@@ -251,38 +305,8 @@ def main() -> int:
     print(f"Saved: {path}")
     for slug, ok in found.items():
         print(f"slug {slug}: {'FOUND' if ok else 'MISSING'}")
-    for slug, report in endpoint_reports.items():
-        print(f"providers for {slug}:")
-        providers = report["providers"]
-        for p in providers if isinstance(providers, list) else []:
-            if isinstance(p, dict):
-                print(
-                    f"  {p['tag']}: structured_outputs={p['structured_outputs']} "
-                    f"response_format={p['response_format']}"
-                )
-    for slug, call in calls.items():
-        print(f"--- {slug}")
-        if not isinstance(call, dict):
-            continue
-        if "error" in call or "skipped" in call:
-            print(f"  {call.get('error') or call.get('skipped')}")
-            continue
-        a = call.get("analysis")
-        if isinstance(a, dict):
-            usage = a.get("usage")
-            cost = usage.get("cost") if isinstance(usage, dict) else None
-            print(f"  returned model: {a.get('returned_model')}")
-            print(f"  usage: {usage}")
-            print(f"  cost: {cost}")
-            print(f"  finish_reason: {a.get('finish_reason')}")
-            print(
-                f"  validated: {a.get('validated')} bounds_respected: {a.get('bounds_respected')}"
-            )
-            print(
-                f"  schema sent minItems={a['schema_sent_has_minItems']} "
-                f"maxItems={a['schema_sent_has_maxItems']}"
-            )
-        print(f"  sdk parse ok: {call.get('sdk_parse_ok')}")
+    print_providers_of_each_model(endpoint_reports)
+    print_generator_calls(calls)
     return 0
 
 

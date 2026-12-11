@@ -153,14 +153,51 @@ def cross_check(
     )
 
     groups = _valid_groups(output, by_id)
-    merged_id: dict[str, str] = {}  # every claim id -> the id of the claim it ends up in
+    merged_id = _merged_claim_ids(claims, groups)
+    contradictions, in_conflict = _map_contradictions(output, merged_id)
+
+    # A merged claim sits where its earliest member was, so the original order is kept.
+    placed: list[tuple[int, MergedClaim]] = []
+    grouped = {cid for members, _ in groups for cid in members}
+    for members, canonical in groups:
+        merged_claim = _build_merged_claim(members, canonical, by_id, origin_of, in_conflict)
+        placed.append((min(position[m] for m in members), merged_claim))
+    for claim in claims:
+        if claim.id not in grouped:
+            merged_claim = _build_merged_claim([claim.id], claim.id, by_id, origin_of, in_conflict)
+            placed.append((position[claim.id], merged_claim))
+    placed.sort(key=lambda item: item[0])
+    source_group_count = sum(
+        1
+        for g in output.source_groups
+        if len({sid for sid in g.source_ids if sid in source_by_id}) >= 2
+    )
+    return CrossCheckResult(
+        [m for _, m in placed],
+        origin_of,
+        contradictions,
+        source_group_count=source_group_count,
+        claim_group_count=len(groups),
+    )
+
+
+def _merged_claim_ids(
+    claims: list[IdentifiedCandidate], groups: list[tuple[list[str], str]]
+) -> dict[str, str]:
+    """Every claim id -> the id of the claim it ends up in (itself when it was not merged)."""
+    merged_id: dict[str, str] = {}
     for members, canonical in groups:
         for cid in members:
             merged_id[cid] = canonical
     for claim in claims:
         merged_id.setdefault(claim.id, claim.id)
+    return merged_id
 
-    # Contradictions, mapped onto merged claim ids.
+
+def _map_contradictions(
+    output: CrossCheckOutput, merged_id: dict[str, str]
+) -> tuple[list[Contradiction], set[str]]:
+    """The contradictions mapped onto merged claim ids, and the ids of the claims in conflict."""
     contradictions: list[Contradiction] = []
     in_conflict: set[str] = set()
     for raw in output.contradictions:
@@ -177,38 +214,26 @@ def cross_check(
             continue
         contradictions.append(Contradiction(ids, explanation))
         in_conflict.update(ids)
+    return contradictions, in_conflict
 
-    def build(members: list[str], canonical: str) -> MergedClaim:
-        quotes, source_ids = _quotes_and_sources(members, canonical, by_id)
-        origins = {origin_of.get(sid, sid) for sid in source_ids}
-        return MergedClaim(
-            id=canonical,
-            text=by_id[canonical].text,
-            quotes=quotes,
-            source_ids=source_ids,
-            support="corroborated" if len(origins) >= 2 else "single_source",
-            # Only opposing positions dispute a claim; a hedge ("may") does not.
-            disputed=canonical in in_conflict,
-        )
 
-    # A merged claim sits where its earliest member was, so the original order is kept.
-    placed: list[tuple[int, MergedClaim]] = []
-    grouped = {cid for members, _ in groups for cid in members}
-    for members, canonical in groups:
-        placed.append((min(position[m] for m in members), build(members, canonical)))
-    for claim in claims:
-        if claim.id not in grouped:
-            placed.append((position[claim.id], build([claim.id], claim.id)))
-    placed.sort(key=lambda item: item[0])
-    source_group_count = sum(
-        1
-        for g in output.source_groups
-        if len({sid for sid in g.source_ids if sid in source_by_id}) >= 2
-    )
-    return CrossCheckResult(
-        [m for _, m in placed],
-        origin_of,
-        contradictions,
-        source_group_count=source_group_count,
-        claim_group_count=len(groups),
+def _build_merged_claim(
+    members: list[str],
+    canonical: str,
+    by_id: dict[str, IdentifiedCandidate],
+    origin_of: dict[str, str],
+    in_conflict: set[str],
+) -> MergedClaim:
+    """One merged claim: the canonical member's text, one quote per source, and whether two
+    independent origins back it."""
+    quotes, source_ids = _quotes_and_sources(members, canonical, by_id)
+    origins = {origin_of.get(sid, sid) for sid in source_ids}
+    return MergedClaim(
+        id=canonical,
+        text=by_id[canonical].text,
+        quotes=quotes,
+        source_ids=source_ids,
+        support="corroborated" if len(origins) >= 2 else "single_source",
+        # Only opposing positions dispute a claim; a hedge ("may") does not.
+        disputed=canonical in in_conflict,
     )

@@ -110,18 +110,27 @@ class FakeLLM:
         if step == "reflect":
             return self._reflect(user, schema)
         if step == "choose_angle":
-            self.choose_users.append(user)
-            if self.choose_error is not None:
-                raise self.choose_error
-            second_try = "<first_angle>" in user
-            question = self.second_angle_question if second_try else self.angle_question
-            return schema.model_validate({"question": question})
+            return self._choose_angle(user, schema)
         if step == "target_queries":
-            self.target_users.append(user)
-            if self.on_target_queries is not None:
-                self.on_target_queries()
-            return schema.model_validate({"queries": QUERIES})
+            return self._target_queries(user, schema)
         assert step == "plan"
+        return self._plan(user, schema)
+
+    def _choose_angle[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        self.choose_users.append(user)
+        if self.choose_error is not None:
+            raise self.choose_error
+        second_try = "<first_angle>" in user
+        question = self.second_angle_question if second_try else self.angle_question
+        return schema.model_validate({"question": question})
+
+    def _target_queries[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        self.target_users.append(user)
+        if self.on_target_queries is not None:
+            self.on_target_queries()
+        return schema.model_validate({"queries": QUERIES})
+
+    def _plan[T: BaseModel](self, user: str, schema: type[T]) -> T:
         self.users.append(user)
         if self.on_plan is not None:
             self.on_plan()

@@ -161,6 +161,28 @@ def upload(
     }
     existing = {name: _existing(client, dataset_name(version, name)) for name in SPLIT_NAMES}
 
+    plan = _plan_each_dataset(version, wanted, existing)
+
+    if any(result.outcome == "refused" for result in plan.values()):
+        return UploadReport(_refuse_every_dataset_that_would_be_written(list(plan.values())))
+
+    metadata: JsonValue = {
+        "version": version,
+        "seed": seed,
+        "test_name": test_name,
+        "source_file": source_file,
+    }
+    for name in SPLIT_NAMES:
+        _write_missing_items(client, plan[name], existing[name], wanted[name], name, metadata)
+    return UploadReport(list(plan.values()))
+
+
+def _plan_each_dataset(
+    version: int,
+    wanted: Mapping[SplitName, Mapping[str, _Item]],
+    existing: Mapping[SplitName, Mapping[str, _Item] | None],
+) -> dict[SplitName, DatasetResult]:
+    """Decide for each split whether it is created, skipped, resumed or refused."""
     plan: dict[SplitName, DatasetResult] = {}
     for name in SPLIT_NAMES:
         full_name, items, current = dataset_name(version, name), wanted[name], existing[name]
@@ -172,41 +194,44 @@ def upload(
             plan[name] = DatasetResult(full_name, "skipped", len(items))
         else:
             plan[name] = DatasetResult(full_name, "resumed", len(items))
+    return plan
 
-    if any(result.outcome == "refused" for result in plan.values()):
-        return UploadReport(
-            [
-                result
-                if result.outcome in ("refused", "skipped")
-                else DatasetResult(
-                    result.name, "refused", result.items, "not written: another dataset differs"
-                )
-                for result in plan.values()
-            ]
+
+def _refuse_every_dataset_that_would_be_written(
+    results: list[DatasetResult],
+) -> list[DatasetResult]:
+    """When any dataset is refused nothing is written, so datasets that would have been created
+    or resumed are reported as refused too."""
+    return [
+        result
+        if result.outcome in ("refused", "skipped")
+        else DatasetResult(
+            result.name, "refused", result.items, "not written: another dataset differs"
         )
+        for result in results
+    ]
 
-    metadata: JsonValue = {
-        "version": version,
-        "seed": seed,
-        "test_name": test_name,
-        "source_file": source_file,
-    }
-    for name in SPLIT_NAMES:
-        result, current = plan[name], existing[name]
-        if result.outcome == "skipped":
+
+def _write_missing_items(
+    client: DatasetsClient,
+    result: DatasetResult,
+    current: Mapping[str, _Item] | None,
+    wanted_items: Mapping[str, _Item],
+    name: SplitName,
+    metadata: JsonValue,
+) -> None:
+    """Create the dataset if it is new, then add the items it does not have yet."""
+    if result.outcome == "skipped":
+        return
+    if current is None:
+        client.create_dataset(name=result.name, description=DESCRIPTIONS[name], metadata=metadata)
+    for key, item in wanted_items.items():
+        if current is not None and key in current:
             continue
-        if current is None:
-            client.create_dataset(
-                name=result.name, description=DESCRIPTIONS[name], metadata=metadata
-            )
-        for key, item in wanted[name].items():
-            if current is not None and key in current:
-                continue
-            client.create_dataset_item(
-                dataset_name=result.name,
-                input=item.input,
-                expected_output=item.expected_output,
-                metadata=item.metadata,
-                id=key,
-            )
-    return UploadReport(list(plan.values()))
+        client.create_dataset_item(
+            dataset_name=result.name,
+            input=item.input,
+            expected_output=item.expected_output,
+            metadata=item.metadata,
+            id=key,
+        )
