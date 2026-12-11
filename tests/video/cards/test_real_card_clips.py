@@ -6,21 +6,21 @@ from pathlib import Path
 
 import pytest
 
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.video.cards.real_card_clips import (
+from agents.video.cards.real_card_clips import (
     PICK_REAL_CLIP_STEP,
     FoundRealClip,
     NoRealClip,
     RealClipPick,
     find_real_clip,
 )
-from simone.video.cards.real_clip_sources import (
+from agents.video.cards.real_clip_sources import (
     RealClip,
     RealClipSource,
     RealClipSourceUnavailableError,
 )
-from simone.video.photo_credit import PhotoCredit
-from simone.video.video_cost_ledger import CostLedger
+from agents.video.photo_credit import PhotoCredit
+from agents.video.video_cost_ledger import CostLedger
+from core.prompt_store import FetchedPrompt
 from tests.video.cards.test_ai_card_images import FakeChecker
 
 PROMPT = FetchedPrompt(name="video/pick_real_clip", version=1, text="Pick the clip.")

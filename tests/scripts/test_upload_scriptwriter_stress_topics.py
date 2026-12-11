@@ -7,8 +7,10 @@ from pathlib import Path
 import pytest
 from langfuse.api import DatasetItem, NotFoundError
 
+from agents.research.evals.datasets import (
+    STRESS_TEST_DATASET_NAME as SIMONE_STRESS_TEST_DATASET_NAME,
+)
 from scripts.upload_scriptwriter_stress_topics import main
-from simone.evals.datasets import STRESS_TEST_DATASET_NAME as SIMONE_STRESS_TEST_DATASET_NAME
 
 REAL_STRESS_TOPICS_FILE = (
     Path(__file__).resolve().parents[2]

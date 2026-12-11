@@ -1,6 +1,6 @@
 """A video's credits as plain lines for the panel, from either stored shape (no database)."""
 
-from simone.api.video_credits import CreditLineOut, credit_lines
+from core.api.video_credits import CreditLineOut, credit_lines
 
 COMMONS_PAGE = "https://commons.wikimedia.org/wiki/File:Ada_Lovelace.jpg"
 CC_BY = "https://creativecommons.org/licenses/by/4.0"

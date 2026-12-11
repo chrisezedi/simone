@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from simone.costs import CostMeter, add_cost, metered
+from core.costs import CostMeter, add_cost, metered
 
 
 def test_unknown_until_a_cost_is_reported() -> None:

@@ -2,10 +2,10 @@
 
 import json
 
-from simone.evals.judges.page_text import page_texts, pages_from_extract_inputs
-from simone.evals.langfuse_read import Step
-from simone.pipeline.search_stage import SourceDoc
-from simone.pipeline.untrusted import source_block
+from agents.research.evals.judges.page_text import page_texts, pages_from_extract_inputs
+from agents.research.evals.langfuse_read import Step
+from agents.research.pipeline.search_stage import SourceDoc
+from agents.research.pipeline.untrusted import source_block
 
 
 def doc(source_id: str, text: str) -> SourceDoc:

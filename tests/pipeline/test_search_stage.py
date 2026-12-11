@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from simone.pipeline.search_stage import SearchStageResult, run_search
-from simone.search.exa_search import SearchHit, SearchResponse
+from agents.research.pipeline.search_stage import SearchStageResult, run_search
+from agents.research.search.exa_search import SearchHit, SearchResponse
 
 
 def hit(url: str, rank: int, *, title: str | None = None, text: str | None = "body") -> SearchHit:

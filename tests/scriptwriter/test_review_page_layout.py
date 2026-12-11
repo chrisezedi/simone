@@ -10,11 +10,12 @@ from collections.abc import Sequence
 
 import pytest
 
-from scriptwriter import review_page_layout
-from scriptwriter.brief_to_model_input import validate_brief
-from scriptwriter.code_checks import CODE_CHECK_NAMES, CheckResult
-from scriptwriter.review_page_data import ReviewedBrief, SavedScript
-from scriptwriter.review_page_layout import (
+from agents.research.pipeline.schemas import GatedBrief
+from agents.scriptwriter import review_page_layout
+from agents.scriptwriter.brief_to_model_input import validate_brief
+from agents.scriptwriter.code_checks import CODE_CHECK_NAMES, CheckResult
+from agents.scriptwriter.review_page_data import ReviewedBrief, SavedScript
+from agents.scriptwriter.review_page_layout import (
     CodeCheckOutcome,
     FactMarks,
     FactTag,
@@ -27,9 +28,8 @@ from scriptwriter.review_page_layout import (
     lay_out_reviewed_briefs,
     time_frames_and_tag_facts,
 )
-from scriptwriter.script_form import ScriptForm, ScriptFrame
-from scriptwriter.storyboard_markdown import build_storyboard_markdown
-from simone.pipeline.schemas import GatedBrief
+from agents.scriptwriter.script_form import ScriptForm, ScriptFrame
+from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 from tests.scriptwriter.test_script_form import make_script_form
 

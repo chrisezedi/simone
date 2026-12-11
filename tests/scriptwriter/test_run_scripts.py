@@ -11,14 +11,14 @@ from dataclasses import replace
 import pytest
 from langfuse.api import Experiment, ExperimentItem
 
-from scriptwriter.review_page_data import (
+from agents.scriptwriter.review_page_data import (
     ScriptwriterRunNotFoundError,
     find_scriptwriter_run,
     read_reviewed_brief,
     read_reviewed_briefs,
 )
-from scriptwriter.review_page_layout import lay_out_reviewed_briefs
-from scriptwriter.run_scripts import number_reviewed_briefs, read_run_scripts
+from agents.scriptwriter.review_page_layout import lay_out_reviewed_briefs
+from agents.scriptwriter.run_scripts import number_reviewed_briefs, read_run_scripts
 from tests.scriptwriter.test_review_page_data import (
     FakeLangfuseClient,
     change_experiment_item,

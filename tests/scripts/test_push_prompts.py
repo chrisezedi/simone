@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from core.config import ConfigError
+from core.prompt_sync import PromptSyncClient
 from scripts.push_prompts import PROMPTS_FOLDER, git_commit_message, main
-from simone.config import ConfigError
-from simone.prompt_sync import PromptSyncClient
 from tests.test_prompt_sync import FakeLangfuse, make_agent_folder, write
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

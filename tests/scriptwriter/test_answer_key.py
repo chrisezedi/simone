@@ -7,7 +7,7 @@ from langfuse.api import GetScoresV3Response
 from langfuse.api.core.pydantic_utilities import parse_obj_as
 from pydantic import JsonValue
 
-from scriptwriter.answer_key import (
+from agents.scriptwriter.answer_key import (
     NoAnswerKeyScoreError,
     find_latest_answer_key_score_on_trace,
 )

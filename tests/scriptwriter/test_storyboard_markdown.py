@@ -10,8 +10,8 @@ from decimal import Decimal
 
 import pytest
 
-from scriptwriter.script_form import ScriptForm, ScriptFrame
-from scriptwriter.storyboard_markdown import (
+from agents.scriptwriter.script_form import ScriptForm, ScriptFrame
+from agents.scriptwriter.storyboard_markdown import (
     add_up_rounded_frame_durations,
     build_storyboard_markdown,
     clean_fact_ids,

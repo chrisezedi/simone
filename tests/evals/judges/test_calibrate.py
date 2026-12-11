@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import pytest
 from pydantic import BaseModel
 
-from simone.evals.judges.calibrate import (
+from agents.research.evals.judges.calibrate import (
     Agreement,
     Grade,
     JudgeOutput,
@@ -18,10 +18,10 @@ from simone.evals.judges.calibrate import (
     totals,
     trust_problems,
 )
-from simone.evals.judges.factual_accuracy import JudgeAnswer, JudgeSource
-from simone.llm.errors import StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.search.exa_search import SearchHit, SearchResponse
+from agents.research.evals.judges.factual_accuracy import JudgeAnswer, JudgeSource
+from agents.research.search.exa_search import SearchHit, SearchResponse
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 
 
 @pytest.mark.parametrize(

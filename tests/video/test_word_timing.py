@@ -2,8 +2,8 @@
 
 import pytest
 
-from simone.video.voice_transcript import SpokenWord
-from simone.video.word_timing import (
+from agents.video.voice_transcript import SpokenWord
+from agents.video.word_timing import (
     ScriptWord,
     align_script_with_transcript,
     normalised_word,

@@ -22,18 +22,18 @@ from langfuse.experiment import (
 )
 from pydantic import BaseModel, JsonValue
 
-from scriptwriter import code_check_evaluators
-from scriptwriter.code_checks import CODE_CHECK_NAMES
-from scriptwriter.run_on_dataset import (
+from agents.scriptwriter import code_check_evaluators
+from agents.scriptwriter.code_checks import CODE_CHECK_NAMES
+from agents.scriptwriter.run_on_dataset import (
     BriefOutcome,
     ScriptwriterRunSummary,
     build_write_script_task,
     run_scriptwriter_on_dataset,
 )
-from scriptwriter.storyboard_markdown import build_storyboard_markdown
-from simone.costs import add_cost
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
+from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
+from core.costs import add_cost
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt, PromptUnavailableError
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief, weathernext_brief
 from tests.scriptwriter.test_write_script import make_script
 

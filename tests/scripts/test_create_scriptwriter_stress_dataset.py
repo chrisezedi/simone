@@ -16,11 +16,11 @@ from langfuse.api import (
 )
 from pydantic import JsonValue
 
+from agents.research.pipeline.gate import GateResult
+from agents.research.pipeline.schemas import Brief, GatedBrief
+from core.db.briefs_repo import BriefRecord, Status
+from core.prompt_store import PromptUnavailableError
 from scripts.create_scriptwriter_stress_dataset import StressDatasetConnections, main
-from simone.db.briefs_repo import BriefRecord, Status
-from simone.pipeline.gate import GateResult
-from simone.pipeline.prompt_store import PromptUnavailableError
-from simone.pipeline.schemas import Brief, GatedBrief
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 from tests.scriptwriter.test_stress_dataset import make_gate_result
 

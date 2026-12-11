@@ -7,7 +7,7 @@
 
 Without --apply it only reads v1 and prints, for each brief, what would be removed: the facts,
 and the summary, angle, key points, caveats and sources that cited them (the gate's rule,
-``scriptwriter.dataset_v2``). Every new brief is checked with the scriptwriter's own input
+``agents.scriptwriter.dataset_v2``). Every new brief is checked with the scriptwriter's own input
 builder first; if any fails, nothing is written.
 
 With --apply it creates the dataset if needed and writes every item under a fixed ID
@@ -30,18 +30,18 @@ from typing import Protocol
 from langfuse import Langfuse
 from langfuse.api import DatasetItem, NotFoundError
 
-from scriptwriter.dataset_v2 import (
+from agents.scriptwriter.dataset_v2 import (
     V1_ITEM_ID_PREFIX,
     V2_ITEM_ID_PREFIX,
     DatasetV2BuildError,
     DatasetV2Item,
     build_dataset_v2_item,
 )
-from scriptwriter.run_on_dataset import (
+from agents.scriptwriter.run_on_dataset import (
     SCRIPTWRITER_HISTORY_DATASET_NAMES,
     SCRIPTWRITER_RUN_DATASET_NAME,
 )
-from simone.config import ConfigError, load_settings_from_env
+from core.config import ConfigError, load_settings_from_env
 
 V1_DATASET_NAME = SCRIPTWRITER_HISTORY_DATASET_NAMES[0]
 V2_DATASET_NAME = SCRIPTWRITER_RUN_DATASET_NAME

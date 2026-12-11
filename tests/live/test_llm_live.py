@@ -9,8 +9,8 @@ import pytest
 from langfuse import get_client
 from pydantic import BaseModel, Field
 
-from simone.config import PINS, load_settings_from_env
-from simone.llm.client import LLMClient
+from core.config import PINS, load_settings_from_env
+from core.llm.client import LLMClient
 
 POLL_SECONDS = 45
 

@@ -6,9 +6,7 @@ from dataclasses import dataclass, field
 import httpx2
 import pytest
 
-from simone.config import JEV_MODEL
-from simone.costs import metered
-from simone.pipeline.jev import (
+from agents.research.pipeline.jev import (
     DECISIONS_URL,
     SUPPORT_FALSE,
     SUPPORT_TRUE,
@@ -16,6 +14,8 @@ from simone.pipeline.jev import (
     JevError,
     support_wording_id,
 )
+from core.config import JEV_MODEL
+from core.costs import metered
 
 API_KEY = "sk-or-test-SECRET-123"
 CLAIM = "Honey bees can see ultraviolet light."

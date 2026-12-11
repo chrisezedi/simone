@@ -5,8 +5,8 @@ import random
 
 import openai
 
-from scriptwriter.script_form import ScriptForm, ScriptFrame
-from simone.video.cards.card_plan import (
+from agents.scriptwriter.script_form import ScriptForm, ScriptFrame
+from agents.video.cards.card_plan import (
     CardPlan,
     PlannedCard,
     card_times,
@@ -15,7 +15,7 @@ from simone.video.cards.card_plan import (
     repair_card_plan,
     words_are_in_lines,
 )
-from simone.video.word_timing import TimedScriptWord, WordAlignment, script_words_of
+from agents.video.word_timing import TimedScriptWord, WordAlignment, script_words_of
 
 HYDRO_LINES = [
     "Every dam hides a power station inside its wall.",

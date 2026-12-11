@@ -15,9 +15,9 @@ from typing import Protocol
 
 from langfuse import Langfuse
 
-from simone.config import ConfigError, EnvName, read_env_value
-from simone.evals.datasets import SPLIT_NAMES, DatasetsClient, upload
-from simone.evals.topics import SEED, load_topics, split
+from agents.research.evals.datasets import SPLIT_NAMES, DatasetsClient, upload
+from agents.research.evals.topics import SEED, load_topics, split
+from core.config import ConfigError, EnvName, read_env_value
 
 DEFAULT_FILE = Path("docs/dataset/simone-v1-topics.json")
 # Scripts read whole runs (briefs, page text, scores); the SDK default of 5 s times out.

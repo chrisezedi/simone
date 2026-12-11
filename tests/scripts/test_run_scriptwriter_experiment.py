@@ -13,10 +13,10 @@ from pathlib import Path
 import pytest
 from langfuse.api import Experiment
 
+from core.config import ConfigError
 from scripts.build_scriptwriter_review_page import ReviewPageConnections
 from scripts.run_scriptwriter import ScriptwriterConnections
 from scripts.run_scriptwriter_experiment import Clock, ExperimentConnections, main
-from simone.config import ConfigError
 from tests.scripts.test_build_scriptwriter_review_page import (
     FakeReviewPageLangfuse,
     make_review_page_langfuse,

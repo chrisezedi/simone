@@ -25,8 +25,8 @@ from langfuse.api import (
     ScoreConfigs,
 )
 
+from core.config import ConfigError
 from scripts.create_scriptwriter_grading_queue import TRACE_OBJECT_TYPE, main
-from simone.config import ConfigError
 from tests.scripts.test_save_scriptwriter_grades import FakeScoresApi, make_stored_score
 from tests.scriptwriter.test_review_page_data import (
     FakeDataset,

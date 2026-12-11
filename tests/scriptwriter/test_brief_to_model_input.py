@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
-from scriptwriter.brief_to_model_input import InvalidBriefError, build_model_input_from_brief
+from agents.scriptwriter.brief_to_model_input import InvalidBriefError, build_model_input_from_brief
 
 FIXTURES_FOLDER = Path(__file__).parent / "fixtures"
 JSON_VALUE_VALIDATOR = TypeAdapter(JsonValue)

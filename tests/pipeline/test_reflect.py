@@ -9,12 +9,12 @@ import openai
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from simone.llm.errors import StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.reflect import ReflectorProblem, ReflectOutput, reflect
-from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
-from simone.pipeline.search_stage import SourceDoc
-from simone.rulebook import reviewer_criteria
+from agents.research.pipeline.reflect import ReflectorProblem, ReflectOutput, reflect
+from agents.research.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
+from agents.research.pipeline.search_stage import SourceDoc
+from agents.research.rulebook import reviewer_criteria
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
 
 PAGE_TEXT = "SECRET PAGE TEXT that the reflector must never see"

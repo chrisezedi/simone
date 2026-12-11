@@ -8,13 +8,13 @@ import openai
 import pytest
 from pydantic import BaseModel
 
-from simone.config import PINS
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.cross_check import CrossCheckOutput, CrossCheckResult, cross_check
-from simone.pipeline.extract import IdentifiedCandidate
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.schemas import Quote
-from simone.pipeline.search_stage import SourceDoc
+from agents.research.pipeline.cross_check import CrossCheckOutput, CrossCheckResult, cross_check
+from agents.research.pipeline.extract import IdentifiedCandidate
+from agents.research.pipeline.schemas import Quote
+from agents.research.pipeline.search_stage import SourceDoc
+from core.config import PINS
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
 
 PROMPT = FetchedPrompt(name="simone/cross_check", version=6, text="FAKE CROSS-CHECK PROMPT")

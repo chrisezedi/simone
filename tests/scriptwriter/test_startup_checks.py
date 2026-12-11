@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from scriptwriter.startup_checks import (
+from agents.scriptwriter.startup_checks import (
     ScriptwriterStartupError,
     check_scriptwriter_prompt_matches_production,
     fetch_dataset_items_to_run,
     fetch_write_script_prompt,
 )
-from simone.pipeline.prompt_store import FetchedPrompt
+from core.prompt_store import FetchedPrompt
 from tests.scriptwriter.test_run_on_dataset import (
     DATASET_NAME,
     STRESS_TEST_DATASET_NAME,

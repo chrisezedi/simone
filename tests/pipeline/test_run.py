@@ -14,9 +14,18 @@ from pydantic import BaseModel
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlmodel import Session
 
-from simone.api.card import CardOut, card_for
-from simone.config import JUDGE_TRUE_PROMPT_VERSION, PINS
-from simone.db.briefs_repo import (
+from agents.research.pipeline.cross_check import CrossCheckOutput
+from agents.research.pipeline.extract import ExtractOutput
+from agents.research.pipeline.reflect import ReflectOutput
+from agents.research.pipeline.run import PipelineDeps, make_runner, run_pipeline
+from agents.research.pipeline.schemas import Brief, GatedBrief
+from agents.research.pipeline.steps import BOARD_STEPS, step_for_stage
+from agents.research.pipeline.synthesize import SynthOutput
+from agents.research.rulebook import RULEBOOK_VERSION, check_name
+from agents.research.search.exa_search import SearchError, SearchHit, SearchResponse
+from core.api.card import CardOut, card_for
+from core.config import JUDGE_TRUE_PROMPT_VERSION, PINS
+from core.db.briefs_repo import (
     BriefRecord,
     Judged,
     Origin,
@@ -29,19 +38,10 @@ from simone.db.briefs_repo import (
     get_source_pages,
     list_briefs,
 )
-from simone.db.connection import SessionFactory, session_factory
-from simone.llm.errors import ErrorKind, LLMCallError, StepName
-from simone.pipeline.cross_check import CrossCheckOutput
-from simone.pipeline.extract import ExtractOutput
-from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
-from simone.pipeline.reflect import ReflectOutput
-from simone.pipeline.run import PipelineDeps, make_runner, run_pipeline
-from simone.pipeline.schemas import Brief, GatedBrief
-from simone.pipeline.steps import BOARD_STEPS, step_for_stage
-from simone.pipeline.synthesize import SynthOutput
-from simone.rulebook import RULEBOOK_VERSION, check_name
-from simone.search.exa_search import SearchError, SearchHit, SearchResponse
-from simone.tracing import JsonValue, RunSpan, Score, StageKind, StepScore, Tracer, excerpt
+from core.db.connection import SessionFactory, session_factory
+from core.llm.errors import ErrorKind, LLMCallError, StepName
+from core.prompt_store import FetchedPrompt, PromptUnavailableError
+from core.tracing import JsonValue, RunSpan, Score, StageKind, StepScore, Tracer, excerpt
 from tests.fake_judges import FakeGate, FakeJudgeLLM, FakeJudgeSearch
 from tests.fake_tracer import Node, RecordingRunSpan, RecordingSpan, RecordingTracer
 
@@ -414,7 +414,7 @@ def flaky_complete(failures: int) -> CompleteBrief:
 def test_final_save_is_retried_once_after_a_database_blip(
     factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("simone.pipeline.run.complete_brief", flaky_complete(1))
+    monkeypatch.setattr("agents.research.pipeline.run.complete_brief", flaky_complete(1))
     sleeps: list[float] = []
     brief_id = new_brief(factory)
     deps = replace(
@@ -430,7 +430,7 @@ def test_final_save_is_retried_once_after_a_database_blip(
 def test_final_save_failing_twice_falls_back_to_the_error_path(
     factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("simone.pipeline.run.complete_brief", flaky_complete(2))
+    monkeypatch.setattr("agents.research.pipeline.run.complete_brief", flaky_complete(2))
     sleeps: list[float] = []
     brief_id = new_brief(factory)
     deps = replace(
@@ -471,7 +471,7 @@ def test_insufficient_save_is_retried_once(
             judged=judged,
         )  # fmt: skip
 
-    monkeypatch.setattr("simone.pipeline.run.finish_brief", flaky_finish)
+    monkeypatch.setattr("agents.research.pipeline.run.finish_brief", flaky_finish)
     brief_id = new_brief(factory)
     deps = replace(
         deps_for(factory, FakeLLM(claims_per_source=7), FakeSearch([hit("https://a.com/1", 1)])),
@@ -488,8 +488,8 @@ def test_run_never_raises_when_every_save_fails(
     def always_fail(*args: object, **kwargs: object) -> bool:
         raise blip()
 
-    monkeypatch.setattr("simone.pipeline.run.complete_brief", always_fail)
-    monkeypatch.setattr("simone.pipeline.run.finish_brief", always_fail)
+    monkeypatch.setattr("agents.research.pipeline.run.complete_brief", always_fail)
+    monkeypatch.setattr("agents.research.pipeline.run.finish_brief", always_fail)
     brief_id = new_brief(factory)
     deps = replace(
         deps_for(factory, FakeLLM(), FakeSearch([hit("https://a.com/1", 1)])),
@@ -2278,7 +2278,7 @@ def test_a_step_that_cannot_be_saved_never_stops_the_run(
     def broken(*args: object, **kwargs: object) -> bool:
         raise OperationalError("UPDATE", {}, Exception("down"))
 
-    monkeypatch.setattr("simone.pipeline.run.set_current_step", broken)
+    monkeypatch.setattr("agents.research.pipeline.run.set_current_step", broken)
     brief_id, _ = probed_run(factory, FakeLLM(), two_sources())
     record = load(factory, brief_id)
     assert (record.status, record.passed) == ("complete", True)
@@ -2657,7 +2657,7 @@ class TestSecondAngle:
         def no_longer_running(*args: object, **kwargs: object) -> bool:
             return False
 
-        monkeypatch.setattr("simone.pipeline.run.set_second_angle", no_longer_running)
+        monkeypatch.setattr("agents.research.pipeline.run.set_second_angle", no_longer_running)
         llm = first_round_short()
         brief_id = run_topic(factory, TOPIC, llm, two_sources())
         assert load(factory, brief_id).status == "running"  # left as it is: stopped quietly

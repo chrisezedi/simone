@@ -2,7 +2,7 @@
 in order, in the script or the brief. The word matching (number words, one in ten, plurals,
 decimals) is shared with the 3D look's fact check."""
 
-from simone.video.on_screen_facts import (
+from agents.video.on_screen_facts import (
     OnScreenText,
     find_on_screen_fact_problems,
     says,

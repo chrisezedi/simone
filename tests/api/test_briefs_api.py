@@ -16,11 +16,13 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue
 from sqlmodel import Session
 
-from simone.api.app import BoardScriptWriter, create_app
-from simone.api.models import brief_doc
-from simone.api.video_lane import VideoJob
-from simone.config import Settings, load_settings
-from simone.db.briefs_repo import (
+from agents.research.pipeline.run import PipelineRunner, run_stub_pipeline
+from agents.research.pipeline.schemas import GatedBrief
+from core.api.app import BoardScriptWriter, create_app
+from core.api.models import brief_doc
+from core.api.video_lane import VideoJob
+from core.config import Settings, load_settings
+from core.db.briefs_repo import (
     Judged,
     Outcome,
     Pins,
@@ -36,9 +38,7 @@ from simone.db.briefs_repo import (
     set_current_step,
     set_second_angle,
 )
-from simone.db.connection import session_factory
-from simone.pipeline.run import PipelineRunner, run_stub_pipeline
-from simone.pipeline.schemas import GatedBrief
+from core.db.connection import session_factory
 from tests.db.test_briefs_repo import make_brief
 
 TOPIC_ERROR = {"error": "topic must be 1\u2013200 characters"}

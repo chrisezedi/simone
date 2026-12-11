@@ -4,9 +4,9 @@ from dataclasses import dataclass, field
 
 import pytest
 
+from core.config import JUDGE_TRUE_PROMPT_VERSION
+from core.prompt_store import FetchedPrompt, PromptUnavailableError
 from scripts.calibrate_judge import SetupError, fetch_judge_prompt, parse_args
-from simone.config import JUDGE_TRUE_PROMPT_VERSION
-from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
 
 
 @dataclass

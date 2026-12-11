@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from simone.evals.judges.grounding import (
+from agents.research.evals.judges.grounding import (
     GroundingResult,
     QuoteResult,
     QuoteStatus,
@@ -12,8 +12,8 @@ from simone.evals.judges.grounding import (
     passage_for,
     verdict_for,
 )
-from simone.pipeline.jev import JevError
-from simone.pipeline.schemas import Claim, Quote
+from agents.research.pipeline.jev import JevError
+from agents.research.pipeline.schemas import Claim, Quote
 
 FACT = "Honey bees can see ultraviolet light."
 Q1 = "Honey bees can see ultraviolet light patterns on many flowers that humans cannot see"

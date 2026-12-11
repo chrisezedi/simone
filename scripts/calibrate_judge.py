@@ -35,18 +35,7 @@ from langfuse import Evaluation, Langfuse
 from langfuse.api import DatasetItem, NotFoundError
 from langfuse.experiment import ExperimentItemResult, TaskFunction
 
-from scripts.load_topics import langfuse_from_env
-from simone.config import (
-    JEV_MODEL,
-    JUDGE_MAX_FLIP_RATE,
-    JUDGE_MIN_AGREEMENT,
-    JUDGE_PINS,
-    JUDGE_TRUE_PROMPT_VERSION,
-    ConfigError,
-    load_settings_from_env,
-)
-from simone.costs import metered
-from simone.evals.judges.calibrate import (
+from agents.research.evals.judges.calibrate import (
     Grade,
     ItemMark,
     JudgeOutput,
@@ -60,17 +49,28 @@ from simone.evals.judges.calibrate import (
     totals,
     trust_problems,
 )
-from simone.evals.judges.calibration import FOLDERS, Judge, dataset_name
-from simone.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
-from simone.llm.client import LLMClient
-from simone.pipeline.jev import JevClient, support_wording_id
-from simone.pipeline.prompt_store import (
+from agents.research.evals.judges.calibration import FOLDERS, Judge, dataset_name
+from agents.research.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
+from agents.research.pipeline.jev import JevClient, support_wording_id
+from agents.research.search.exa_search import ExaSearch
+from core.config import (
+    JEV_MODEL,
+    JUDGE_MAX_FLIP_RATE,
+    JUDGE_MIN_AGREEMENT,
+    JUDGE_PINS,
+    JUDGE_TRUE_PROMPT_VERSION,
+    ConfigError,
+    load_settings_from_env,
+)
+from core.costs import metered
+from core.llm.client import LLMClient
+from core.prompt_store import (
     FetchedPrompt,
     LangfusePromptSource,
     PromptSource,
     PromptUnavailableError,
 )
-from simone.search.exa_search import ExaSearch
+from scripts.load_topics import langfuse_from_env
 
 JUDGE_BY_FOLDER: dict[str, Judge] = {folder: judge for judge, folder in FOLDERS.items()}
 CONCURRENCY = 6

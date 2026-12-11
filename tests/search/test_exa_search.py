@@ -6,14 +6,14 @@ from datetime import date, datetime
 import pytest
 from exa_py import ExaTimeoutError
 
-from simone.config import PINS
-from simone.search.exa_search import (
+from agents.research.search.exa_search import (
     ExaSearch,
     RawResult,
     RawSearchResponse,
     SearchError,
     SearchHit,
 )
+from core.config import PINS
 
 API_KEY = "exa-test-SECRET-456"
 

@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from simone.video.video_tools_check import (
+from agents.video.video_tools_check import (
     CommandResult,
     check_video_tools,
     doctor_chrome_check,

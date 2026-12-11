@@ -7,14 +7,14 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
-from simone.api.card import CardOut, CardStep, card_for, card_reason
-from simone.db.briefs_repo import INTERRUPTED, BriefSummary, Status
-from simone.db.scripts_repo import ScriptStatus
-from simone.db.videos_repo import VideoStatus, VideoStep
-from simone.pipeline.gate import INVALID_BRIEF, NOT_ENOUGH
-from simone.pipeline.run import GATE_ERROR, ORIGIN_UNREADABLE, SCAN_NO_USABLE_SOURCES
-from simone.pipeline.schemas import AngleSource
-from simone.pipeline.steps import BOARD_STEPS, BoardStep
+from agents.research.pipeline.gate import INVALID_BRIEF, NOT_ENOUGH
+from agents.research.pipeline.run import GATE_ERROR, ORIGIN_UNREADABLE, SCAN_NO_USABLE_SOURCES
+from agents.research.pipeline.schemas import AngleSource
+from agents.research.pipeline.steps import BOARD_STEPS, BoardStep
+from core.api.card import CardOut, CardStep, card_for, card_reason
+from core.db.briefs_repo import INTERRUPTED, BriefSummary, Status
+from core.db.scripts_repo import ScriptStatus
+from core.db.videos_repo import VideoStatus, VideoStep
 
 JUDGED: dict[str, JsonValue] = {"M2": {"model": "typesafe/jev-1.14"}}
 WHEN = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)

@@ -14,9 +14,9 @@ import pytest
 from langfuse.api import DatasetItem
 from langfuse.model import ChatPromptClient, TextPromptClient
 
+from core.config import ConfigError
+from core.llm.errors import LLMCallError
 from scripts.run_scriptwriter import ScriptwriterConnections, main
-from simone.config import ConfigError
-from simone.llm.errors import LLMCallError
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief, weathernext_brief
 from tests.scriptwriter.test_run_on_dataset import (
     AIRPLANE_MODE_TOPIC,

@@ -10,21 +10,21 @@ import openai
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from simone.llm.errors import StepName
-from simone.pipeline.angle import AngleQuestion
-from simone.pipeline.cross_check import Contradiction, CrossCheckResult, MergedClaim
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.prompts import load_prompt
-from simone.pipeline.quotes import normalise
-from simone.pipeline.schemas import Brief, Cited, Quote
-from simone.pipeline.search_stage import SourceDoc
-from simone.pipeline.synthesize import (
+from agents.research.pipeline.angle import AngleQuestion
+from agents.research.pipeline.cross_check import Contradiction, CrossCheckResult, MergedClaim
+from agents.research.pipeline.prompts import load_prompt
+from agents.research.pipeline.quotes import normalise
+from agents.research.pipeline.schemas import Brief, Cited, Quote
+from agents.research.pipeline.search_stage import SourceDoc
+from agents.research.pipeline.synthesize import (
     Revision,
     SynthesisError,
     SynthOutput,
     lower_first,
     synthesize,
 )
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)

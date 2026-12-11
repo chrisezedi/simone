@@ -4,7 +4,7 @@ real clips instead of failing the video."""
 import httpx2
 import pytest
 
-from simone.video.pexels_client import PexelsClient, PexelsUnavailableError
+from agents.video.pexels_client import PexelsClient, PexelsUnavailableError
 
 KEY = "pexels-test-key"
 

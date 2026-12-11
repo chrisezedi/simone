@@ -18,11 +18,18 @@ from pathlib import Path
 
 from langfuse import Langfuse
 
+from agents.research.evals.langfuse_read import (
+    Score,
+    brief_of,
+    fact_steps,
+    root_step,
+    scores,
+    trace_steps,
+)
+from agents.research.pipeline.schemas import Brief, Cited, KeyPoint
+from core.config import ConfigError, read_env_value
 from scripts.grades.sheet import SheetError, trace_order
 from scripts.load_topics import langfuse_from_env
-from simone.config import ConfigError, read_env_value
-from simone.evals.langfuse_read import Score, brief_of, fact_steps, root_step, scores, trace_steps
-from simone.pipeline.schemas import Brief, Cited, KeyPoint
 
 CSS = Path(__file__).with_name("page.css")
 FONTS = (

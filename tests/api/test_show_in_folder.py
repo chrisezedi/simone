@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.api.show_in_folder import RevealFailedError, reveal_in_finder
+from core.api.show_in_folder import RevealFailedError, reveal_in_finder
 
 
 def test_it_runs_open_r_with_the_path_as_one_argument(monkeypatch: pytest.MonkeyPatch) -> None:

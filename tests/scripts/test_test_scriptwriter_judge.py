@@ -15,12 +15,12 @@ from langfuse.experiment import EvaluatorFunction, RunEvaluatorFunction, TaskFun
 from langfuse.model import ChatPromptClient, TextPromptClient
 from pydantic import BaseModel
 
+from agents.scriptwriter.script_judges import JudgeVerdict
+from core.config import SCRIPT_JUDGE_PINS, ConfigError
+from core.costs import add_cost
+from core.db.briefs_repo import Pins
+from core.llm.errors import LLMCallError, StepName
 from scripts.test_scriptwriter_judge import JudgeTestConnections, main
-from scriptwriter.script_judges import JudgeVerdict
-from simone.config import SCRIPT_JUDGE_PINS, ConfigError
-from simone.costs import add_cost
-from simone.db.briefs_repo import Pins
-from simone.llm.errors import LLMCallError, StepName
 from tests.scripts.test_build_scriptwriter_review_page import FakeProjectsApi
 from tests.scriptwriter.test_judge_test_run import (
     FakeJudgeClient,

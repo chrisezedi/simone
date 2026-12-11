@@ -9,8 +9,7 @@ import openai
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-from simone.llm.errors import ErrorKind, LLMCallError, StepName
-from simone.pipeline.extract import (
+from agents.research.pipeline.extract import (
     AllSourcesFailedError,
     ClaimCandidate,
     ExtractedClaim,
@@ -18,9 +17,10 @@ from simone.pipeline.extract import (
     extract,
     extract_all,
 )
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.search_stage import SourceDoc
-from simone.pipeline.untrusted import source_block
+from agents.research.pipeline.search_stage import SourceDoc
+from agents.research.pipeline.untrusted import source_block
+from core.llm.errors import ErrorKind, LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
 
 QUESTION = "Why do we put things off?"

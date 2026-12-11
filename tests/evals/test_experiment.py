@@ -13,17 +13,17 @@ from langfuse.api import DatasetItem, NotFoundError
 from langfuse.experiment import TaskFunction
 from sqlmodel import Session
 
-from simone.config import PINS
-from simone.db.briefs_repo import BriefRecord, Status, finish_brief, get_brief
-from simone.db.connection import session_factory
-from simone.evals.experiment import (
+from agents.research.evals.experiment import (
     DatasetUnavailableError,
     ExperimentDeps,
     ItemOutcome,
     experiment_deps,
     run_experiment,
 )
-from simone.pipeline.schemas import GatedBrief
+from agents.research.pipeline.schemas import GatedBrief
+from core.config import PINS
+from core.db.briefs_repo import BriefRecord, Status, finish_brief, get_brief
+from core.db.connection import session_factory
 from tests.pipeline.test_schemas import make_brief
 
 # Set by the fake experiment runner around each task call, as Langfuse's item span would be.

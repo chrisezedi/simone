@@ -2,7 +2,7 @@
 
 import pytest
 
-from simone.pipeline.origins import origin_map, origin_seed, publisher_of
+from agents.research.pipeline.origins import origin_map, origin_seed, publisher_of
 
 
 @pytest.mark.parametrize(

@@ -3,16 +3,16 @@
 import pytest
 from fastapi import FastAPI
 
-from simone.api.app import (
+from core.api.app import (
     build_app_from_environ,
     build_board_script_writer,
     build_gate_factory,
     build_pipeline_runner,
 )
-from simone.config import JUDGE_PINS, PINS, SCRIPTWRITER_PINS, ConfigError, load_settings
-from simone.db.connection import make_engine, session_factory
-from simone.llm.client import LLMClient
-from simone.pipeline.prompt_store import FetchedPrompt
+from core.config import JUDGE_PINS, PINS, SCRIPTWRITER_PINS, ConfigError, load_settings
+from core.db.connection import make_engine, session_factory
+from core.llm.client import LLMClient
+from core.prompt_store import FetchedPrompt
 
 REQUIRED = {
     "OPENROUTER_API_KEY": "or-key",

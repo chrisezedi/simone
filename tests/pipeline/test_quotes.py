@@ -2,8 +2,8 @@
 
 import pytest
 
-from simone.pipeline.extract import IdentifiedCandidate
-from simone.pipeline.quotes import (
+from agents.research.pipeline.extract import IdentifiedCandidate
+from agents.research.pipeline.quotes import (
     MAX_WIDENED_CHARS,
     normalise,
     sentence_blocks,
@@ -11,7 +11,7 @@ from simone.pipeline.quotes import (
     widen_all,
     widen_quote,
 )
-from simone.pipeline.search_stage import SourceDoc
+from agents.research.pipeline.search_stage import SourceDoc
 
 SENTENCE = "People delay tasks because they want to avoid the bad feelings tied to them"
 

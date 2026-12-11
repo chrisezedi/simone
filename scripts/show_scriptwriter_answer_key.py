@@ -4,7 +4,7 @@
 
 Read-only. For each of the four ``human-*`` score names it reads every score in Langfuse (on any
 trace) and counts the passes and fails. Each grade is put under its grader (gemini, owner or
-unknown), read the way ``scriptwriter.answer_key`` reads every grade.
+unknown), read the way ``agents.scriptwriter.answer_key`` reads every grade.
 
 If one trace has more than one score of the same name, only the latest counts, and a warning
 names the trace. Then, for each rubric, it says whether it has at least SCRIPT_JUDGE_MIN_FAILS
@@ -21,7 +21,7 @@ from typing import Protocol
 
 from langfuse import Langfuse
 
-from scriptwriter.answer_key import (
+from agents.scriptwriter.answer_key import (
     ANSWER_KEY_SCORE_NAMES,
     FAIL_GRADE,
     GRADER_ORDER,
@@ -32,7 +32,7 @@ from scriptwriter.answer_key import (
     keep_latest_score_per_trace,
     read_every_score,
 )
-from simone.config import SCRIPT_JUDGE_MIN_FAILS, ConfigError, load_settings_from_env
+from core.config import SCRIPT_JUDGE_MIN_FAILS, ConfigError, load_settings_from_env
 
 LANGFUSE_TIMEOUT_SECONDS = 30
 

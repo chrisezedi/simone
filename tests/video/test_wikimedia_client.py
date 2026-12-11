@@ -9,8 +9,8 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from simone.video.frame_subjects import SubjectKind
-from simone.video.wikimedia_client import (
+from agents.video.frame_subjects import SubjectKind
+from agents.video.wikimedia_client import (
     SEARCH_TOO_BUSY_WAIT_SECONDS,
     USER_AGENT,
     CommonsFile,

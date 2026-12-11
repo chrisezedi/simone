@@ -15,28 +15,28 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from simone.config import VIDEO_VOICE, VideoVoice
-from simone.costs import add_cost
-from simone.llm.client import StructuredResult
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.tracing import NoopVideoTracer
-from simone.video.cards.ai_card_images import AiImageCheck
-from simone.video.cards.arrow_placing import ArrowCheckAnswer, ArrowTipAnswer
-from simone.video.cards.card_plan import CardPlan
-from simone.video.cards.make_card_video_job import (
+from agents.video.cards.ai_card_images import AiImageCheck
+from agents.video.cards.arrow_placing import ArrowCheckAnswer, ArrowTipAnswer
+from agents.video.cards.card_plan import CardPlan
+from agents.video.cards.make_card_video_job import (
     STOPPED_REASON,
     CardVideoJobDeps,
     CardVideoTools,
     make_card_video,
 )
-from simone.video.cards.photo_picking import PhotoPick
-from simone.video.frame_timing import saved_frame_timings
-from simone.video.video_outcome import VideoOutcome
-from simone.video.video_steps import VideoStep
-from simone.video.video_working_folder import VideoWorkingFolder
-from simone.video.voice_transcript import SpokenWord, VoiceTranscript
-from simone.video.wikimedia_client import CommonsFile
+from agents.video.cards.photo_picking import PhotoPick
+from agents.video.frame_timing import saved_frame_timings
+from agents.video.video_outcome import VideoOutcome
+from agents.video.video_steps import VideoStep
+from agents.video.video_working_folder import VideoWorkingFolder
+from agents.video.voice_transcript import SpokenWord, VoiceTranscript
+from agents.video.wikimedia_client import CommonsFile
+from core.config import VIDEO_VOICE, VideoVoice
+from core.costs import add_cost
+from core.llm.client import StructuredResult
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
+from core.tracing import NoopVideoTracer
 from tests.video.cards.test_ai_card_images import FakeImageMaker
 from tests.video.cards.test_arrow_placing import fake_crop, fake_mark
 from tests.video.cards.test_card_plan import HYDRO_LINES, good_hydro_plan, make_script, with_card

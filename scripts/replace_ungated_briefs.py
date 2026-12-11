@@ -26,14 +26,14 @@ import httpx2
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from simone.api.models import CreateBriefResponse
-from simone.config import ConfigError, read_env_value
-from simone.db.briefs_repo import (
+from core.api.models import CreateBriefResponse
+from core.config import ConfigError, read_env_value
+from core.db.briefs_repo import (
     PASSED_BEFORE_GATE,
     list_ungated_passed_briefs,
     unpass_ungated_briefs,
 )
-from simone.db.connection import SessionFactory, make_engine, session_factory
+from core.db.connection import SessionFactory, make_engine, session_factory
 
 DEFAULT_PORT = 8000
 TIMEOUT_SECONDS = 30

@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from simone.config import VIDEO_VOICE, load_settings_from_env
-from simone.video.media_checks import probe_media, voice_problem
-from simone.video.named_thing_photos import another_person_in
-from simone.video.openrouter_media_client import OpenRouterMediaClient
-from simone.video.wikimedia_client import WikimediaClient, commons_file_problem
+from agents.video.media_checks import probe_media, voice_problem
+from agents.video.named_thing_photos import another_person_in
+from agents.video.openrouter_media_client import OpenRouterMediaClient
+from agents.video.wikimedia_client import WikimediaClient, commons_file_problem
+from core.config import VIDEO_VOICE, load_settings_from_env
 
 
 class _Line:

@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 import pytest
 from pydantic import ValidationError
 
-from simone.pipeline.schemas import (
+from agents.research.pipeline.schemas import (
     GATED_QUESTION_SCHEMA_VERSION,
     GATED_SCHEMA_VERSION,
     QUESTION_SCHEMA_VERSION,

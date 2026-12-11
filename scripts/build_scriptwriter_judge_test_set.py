@@ -11,7 +11,7 @@
 It reads every answer key score for the judge (the latest per trace, as
 ``show_scriptwriter_answer_key`` reads them), finds each graded trace's script in the
 scriptwriter runs on the scriptwriter datasets, and builds one item per script with the text
-the judge reads (``scriptwriter.judge_test_set``). Scripts that can't become items are listed
+the judge reads (``agents.scriptwriter.judge_test_set``). Scripts that can't become items are listed
 with the reason and left out.
 
 Without --apply it prints what would go in: the set name, every script, what was left out,
@@ -35,26 +35,26 @@ from typing import Protocol
 from langfuse import Langfuse
 from langfuse.api import ExperimentItemsResponse, NotFoundError, PaginatedDatasets
 
-from scriptwriter.answer_key import (
+from agents.scriptwriter.answer_key import (
     AnswerKeyScoresApi,
     find_answer_key_score_name,
     keep_latest_score_per_trace,
     read_every_score,
 )
-from scriptwriter.brief_to_model_input import read_topic_or_placeholder
-from scriptwriter.judge_test_set import (
+from agents.scriptwriter.brief_to_model_input import read_topic_or_placeholder
+from agents.scriptwriter.judge_test_set import (
     GradedScriptSource,
     JudgeTestSet,
     build_judge_test_set,
     build_judge_test_set_name,
     find_highest_set_number,
 )
-from scriptwriter.review_page_data import (
+from agents.scriptwriter.review_page_data import (
     EARLIEST_SCRIPTWRITER_RUN_START,
     SCRIPTWRITER_DATASET_NAMES_TO_SEARCH,
 )
-from scriptwriter.script_judges import ALL_SCRIPT_JUDGE_NAMES, ScriptJudgeName
-from simone.config import ConfigError, load_settings_from_env
+from agents.scriptwriter.script_judges import ALL_SCRIPT_JUDGE_NAMES, ScriptJudgeName
+from core.config import ConfigError, load_settings_from_env
 
 LANGFUSE_TIMEOUT_SECONDS = 30
 LANGFUSE_PAGE_SIZE = 100

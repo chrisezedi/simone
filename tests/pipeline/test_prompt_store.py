@@ -8,7 +8,7 @@ import pytest
 from langfuse.api import NotFoundError, Prompt_Chat, Prompt_Text
 from langfuse.model import ChatPromptClient, TextPromptClient
 
-from simone.pipeline.prompt_store import (
+from core.prompt_store import (
     CROSS_CHECK_PROMPT,
     EXTRACT_PROMPT,
     REFLECT_PROMPT,

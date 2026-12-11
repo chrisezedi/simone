@@ -10,11 +10,11 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 
-from scriptwriter.review_page_data import ReviewedBrief, SavedScript, ScriptwriterRunDetails
-from scriptwriter.review_page_html import render_review_page
-from scriptwriter.review_page_layout import add_up_run_totals, lay_out_reviewed_briefs
-from scriptwriter.script_form import HardWord, ScriptForm, ScriptFrame
-from simone.pipeline.schemas import GatedBrief, Source
+from agents.research.pipeline.schemas import GatedBrief, Source
+from agents.scriptwriter.review_page_data import ReviewedBrief, SavedScript, ScriptwriterRunDetails
+from agents.scriptwriter.review_page_html import render_review_page
+from agents.scriptwriter.review_page_layout import add_up_run_totals, lay_out_reviewed_briefs
+from agents.scriptwriter.script_form import HardWord, ScriptForm, ScriptFrame
 from tests.scriptwriter.test_review_page_data import (
     marathon_failed_experiment_item,
     read_briefs_of,

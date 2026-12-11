@@ -1,0 +1,44 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+- Start Postgres: `docker compose up -d` (pgvector on 127.0.0.1:5433, databases `simone` and `simone_test`)
+- Migrate: `uv run alembic upgrade head`
+- Run the server: `uv run simone` (localhost:8000; never bind 0.0.0.0)
+- All tests: `uv run pytest` · one file: `uv run pytest tests/path/test_file.py` · one test: add `::test_name`
+- Live tests (real services, cost money): `SIMONE_LIVE=1 uv run pytest -m live`
+- Lint / format / types: `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy`
+- Frontend (in `frontend/`, pnpm): `pnpm dev` · `pnpm test` · `pnpm typecheck` · `pnpm lint` · `pnpm gen:api` (regenerates the API client from the server's OpenAPI)
+- Push prompt files to Langfuse: `uv run python -m scripts.push_prompts`
+- Make a video from a board brief (server running): `uv run make_video <brief_id>`
+
+## How the pieces fit
+
+- `src/agents/` holds one folder per agent: `research` (topic → quote-verified brief), `scriptwriter` (brief → script), `video` (script → card video). `src/core/` is what they share: board API, database, LLM client, settings, costs, tracing, prompt sync. New code shared by two agents goes in `core`.
+- Prompts live as files in `prompts/` (one subfolder per agent besides research) and are the source of truth; Langfuse `production` holds a copy. An agent's run command refuses to start, and the server warns at startup, when a prompt file differs from Langfuse, so push after editing a prompt.
+- The server reads video kit files from disk live, but Python code and prompt versions only at startup: restart `uv run simone` after changes.
+- Tests only ever touch `simone_test`; `TEST_DATABASE_URL` must point there because the schema is dropped every run.
+- mypy is strict with `disallow_any_explicit`; no `Any`, no casts as escape hatches.
+
+## Rules from the owner
+
+- Readable code first: long, descriptive names; file and module names that can't be confused; one job per function; plain-English docstrings.
+- Fix problems with general rules that work for every topic, not fixes for one video or topic. Find the root cause for free before spending money.
+- No paid runs (OpenRouter, Veo, Seedream, etc.) without the owner's OK. Before a paid run, send any new or changed strict JSON answer format to Anthropic once via OpenRouter with `max_completion_tokens` ~16; read `error.metadata.raw` on refusal.
+- Commit only what the code needs to run, plus `docs/glossary.md`, `docs/dataset/*.json` and `prompts/`. Never commit specs, plans, briefs, ADRs, council or research notes, or diagrams (`docs/` is gitignored for this reason).
+- Langfuse allows only 50 score deletions per day: get score ids, names and dates right before uploading. Resending with the same id, name and date replaces a score without deleting.
+
+## Docs
+
+- What Simone's words mean: `docs/glossary.md` (committed).
+- Everything else in `docs/` (specs, plans, briefs, council, research, diagrams) is working notes for features, kept locally and gitignored. They describe ideas that were tried, so they can be out of date: trust the code over them.
+
+## Tried and dropped (don't propose again)
+
+- 3D video looks (stage, director): read as toy-like and generic; replaced by the editorial card look, 3D code deleted (Dec 2026).
+- Illustrated style (flat SVG drawings drawn by the model): owner said it looks bad.
+- Continuous background music under card videos: the owner said no; card videos mix the voice alone.
+- Hand-drawn circles as photo marks: arrows only.
+- Copying a reference creator's palette, fonts or layout: Simone keeps its own look.

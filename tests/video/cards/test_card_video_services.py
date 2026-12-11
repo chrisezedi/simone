@@ -1,7 +1,7 @@
 """The real card-video services are built from the settings without any network call, with
 the card job's working folder, cost limit and trace."""
 
-from simone.video.cards.card_video_services import connect_card_services
+from agents.video.cards.card_video_services import connect_card_services
 from tests.api.test_briefs_api import make_settings
 
 

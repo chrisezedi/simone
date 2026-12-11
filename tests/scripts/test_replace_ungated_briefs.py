@@ -11,9 +11,8 @@ import pytest
 import sqlalchemy as sa
 from sqlmodel import Session
 
-from scripts.replace_ungated_briefs import ApiError, BriefsApi, HttpBriefsApi, main
-from simone.config import ConfigError
-from simone.db.briefs_repo import (
+from core.config import ConfigError
+from core.db.briefs_repo import (
     Origin,
     Pins,
     StepPin,
@@ -21,7 +20,8 @@ from simone.db.briefs_repo import (
     create_running_brief,
     get_brief,
 )
-from simone.db.connection import SessionFactory, session_factory
+from core.db.connection import SessionFactory, session_factory
+from scripts.replace_ungated_briefs import ApiError, BriefsApi, HttpBriefsApi, main
 from tests.db.test_briefs_repo import gated_brief, judge_row, judged, make_brief
 
 PINS = Pins(steps={"plan": StepPin(model="m", provider="p")})

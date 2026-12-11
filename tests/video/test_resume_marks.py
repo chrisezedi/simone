@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from simone.video.resume_marks import fingerprint_of, has_mark, remove_mark, save_mark
+from agents.video.resume_marks import fingerprint_of, has_mark, remove_mark, save_mark
 
 
 def test_a_result_counts_as_saved_only_with_a_matching_mark(tmp_path: Path) -> None:

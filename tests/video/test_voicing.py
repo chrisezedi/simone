@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from simone.config import VIDEO_VOICE, VideoVoice
-from simone.tracing import NoopRunSpan
-from simone.video.media_checks import ProbedMedia, ProbedStream
-from simone.video.openrouter_media_client import MediaCallError
-from simone.video.video_steps import VideoStepError
-from simone.video.video_working_folder import VideoWorkingFolder
-from simone.video.voicing import saved_voice_seconds, voice_the_script
+from agents.video.media_checks import ProbedMedia, ProbedStream
+from agents.video.openrouter_media_client import MediaCallError
+from agents.video.video_steps import VideoStepError
+from agents.video.video_working_folder import VideoWorkingFolder
+from agents.video.voicing import saved_voice_seconds, voice_the_script
+from core.config import VIDEO_VOICE, VideoVoice
+from core.tracing import NoopRunSpan
 
 NARRATION = "x" * 160  # about 10 s at a typical pace
 

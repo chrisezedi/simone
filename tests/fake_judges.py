@@ -5,14 +5,14 @@ from dataclasses import dataclass, field
 
 from pydantic import BaseModel
 
-from simone.config import JUDGE_TRUE_PIN
-from simone.costs import add_cost
-from simone.evals.judges.factual_accuracy import JudgeAnswer
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.gate import GateJudges
-from simone.pipeline.jev import JevError
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.search.exa_search import SearchError, SearchResponse
+from agents.research.evals.judges.factual_accuracy import JudgeAnswer
+from agents.research.pipeline.gate import GateJudges
+from agents.research.pipeline.jev import JevError
+from agents.research.search.exa_search import SearchError, SearchResponse
+from core.config import JUDGE_TRUE_PIN
+from core.costs import add_cost
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 
 
 @dataclass

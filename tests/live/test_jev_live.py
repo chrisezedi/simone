@@ -5,8 +5,8 @@ Run: SIMONE_LIVE=1 uv run pytest tests/live/test_jev_live.py -v -s
 
 import pytest
 
-from simone.config import load_settings_from_env
-from simone.pipeline.jev import JevClient
+from agents.research.pipeline.jev import JevClient
+from core.config import load_settings_from_env
 
 CLAIM = (
     "In one trial, adults who drank two cups of green tea a day had lower LDL cholesterol after "

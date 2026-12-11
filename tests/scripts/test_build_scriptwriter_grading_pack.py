@@ -12,9 +12,9 @@ import pytest
 from langfuse.api import Experiment, ExperimentItem
 from langfuse.api.core.api_error import ApiError
 
+from agents.scriptwriter.review_page_data import ReviewPageLangfuseClient
+from core.config import ConfigError
 from scripts.build_scriptwriter_grading_pack import main
-from scriptwriter.review_page_data import ReviewPageLangfuseClient
-from simone.config import ConfigError
 from tests.scriptwriter.test_review_page_data import (
     FakeLangfuseClient,
     change_experiment_item,

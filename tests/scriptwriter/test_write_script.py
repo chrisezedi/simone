@@ -9,15 +9,15 @@ from dataclasses import dataclass, field
 import pytest
 from pydantic import BaseModel
 
-from scriptwriter.brief_to_model_input import InvalidBriefError, build_model_input_from_brief
-from scriptwriter.script_form import ScriptForm, ScriptFrame
-from scriptwriter.storyboard_markdown import build_storyboard_markdown
-from scriptwriter.write_script import (
+from agents.scriptwriter.brief_to_model_input import InvalidBriefError, build_model_input_from_brief
+from agents.scriptwriter.script_form import ScriptForm, ScriptFrame
+from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
+from agents.scriptwriter.write_script import (
     FailedScriptOutput,
     write_script_for_brief,
 )
-from simone.llm.errors import StepName
-from simone.pipeline.prompt_store import FetchedPrompt
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 from tests.scriptwriter.test_script_form import make_script_form
 

@@ -9,10 +9,10 @@ import pytest
 from langfuse import Langfuse
 from pydantic import BaseModel, Field
 
-from simone.config import PINS, SCRIPTWRITER_PINS, Settings
-from simone.costs import metered
-from simone.llm.client import CallFailure, LLMClient, StepName, call_with_retry_rules
-from simone.llm.errors import LLMCallError
+from core.config import PINS, SCRIPTWRITER_PINS, Settings
+from core.costs import metered
+from core.llm.client import CallFailure, LLMClient, StepName, call_with_retry_rules
+from core.llm.errors import LLMCallError
 
 API_KEY = "sk-or-test-SECRET-123"
 
@@ -449,7 +449,7 @@ def test_passes_the_tracing_environment_to_langfuse(monkeypatch: pytest.MonkeyPa
             seen.append(environment)
             super().__init__(environment=environment, tracing_enabled=False)
 
-    monkeypatch.setattr("simone.llm.client.Langfuse", RecordingLangfuse)
+    monkeypatch.setattr("core.llm.client.Langfuse", RecordingLangfuse)
     custom = replace(settings(), langfuse_tracing_environment="development")
     LLMClient(custom, PINS, tracing_enabled=False)
     assert seen == ["development"]
@@ -459,7 +459,7 @@ def test_every_step_has_an_output_token_limit() -> None:
     """A step without one fails at call time with a KeyError (found with the M3 judge)."""
     from typing import get_args
 
-    from simone.llm.client import MAX_TOKENS
+    from core.llm.client import MAX_TOKENS
 
     assert set(get_args(StepName)) == set(MAX_TOKENS)
 

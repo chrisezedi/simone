@@ -7,9 +7,9 @@ import openai
 import pytest
 from pydantic import BaseModel, Field, ValidationError
 
-from simone.llm.errors import StepName
-from simone.pipeline.plan import PlanAngleOutput, PlanOutput, plan, plan_angle
-from simone.pipeline.prompt_store import FetchedPrompt
+from agents.research.pipeline.plan import PlanAngleOutput, PlanOutput, plan, plan_angle
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
 
 QUERIES = ["a basics", "b surprise", "c criticism", "d recent"]

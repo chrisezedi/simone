@@ -1,6 +1,6 @@
 """The rulebook: version plus the criteria the code checks in feature 1."""
 
-from simone.rulebook import CRITERIA, RULEBOOK_VERSION, criterion, reviewer_criteria
+from agents.research.rulebook import CRITERIA, RULEBOOK_VERSION, criterion, reviewer_criteria
 
 
 def test_version_is_three() -> None:
@@ -24,7 +24,7 @@ def test_lookup_by_id() -> None:
 
 
 def test_check_names_are_plain_words() -> None:
-    from simone.rulebook import check_name
+    from agents.research.rulebook import check_name
 
     assert check_name("M1", "code") == "Format check"
     assert check_name("M2", "code") == "Quote check"
@@ -51,7 +51,7 @@ def test_reviewer_criteria_text() -> None:
 
 
 def test_judge_check_names() -> None:
-    from simone.rulebook import check_name
+    from agents.research.rulebook import check_name
 
     assert check_name("M2", "judge") == "Quote supports fact"
     assert check_name("M3", "judge") == "Accuracy check"

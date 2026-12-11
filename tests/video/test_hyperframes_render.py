@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from simone.video.hyperframes_render import HyperFramesRenderer, hyperframes_command
-from simone.video.video_steps import VideoStepError, VideoStoppedError
+from agents.video.hyperframes_render import HyperFramesRenderer, hyperframes_command
+from agents.video.video_steps import VideoStepError, VideoStoppedError
 
 # Each stand-in gets HyperFrames' arguments: render <dir> --quality looks --json -o <file>
 MAKES_THE_VIDEO = """

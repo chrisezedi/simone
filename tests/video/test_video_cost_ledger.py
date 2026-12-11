@@ -2,14 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from simone.llm.client import Usage
-from simone.video.video_cost_ledger import (
+from agents.video.video_cost_ledger import (
     NOT_PAID_FROM_ANTHROPIC_NOTE,
     CostLedger,
     CostLimitReachedError,
     ModelPrice,
     worst_case_call_cost_usd,
 )
+from core.llm.client import Usage
 
 
 def usage(*, is_byok: bool | None, reported: float | None, upstream: float | None) -> Usage:

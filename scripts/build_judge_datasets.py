@@ -22,12 +22,7 @@ from pathlib import Path
 
 from langfuse import Langfuse
 
-from scripts.grades.sheet import BriefGrades, SheetError, read_sheet
-from scripts.load_topics import langfuse_from_env
-from simone.config import ConfigError, load_settings_from_env
-from simone.db.briefs_repo import get_source_pages_for_trace
-from simone.db.connection import make_engine, session_factory
-from simone.evals.judges.calibration import (
+from agents.research.evals.judges.calibration import (
     DESCRIPTIONS,
     JUDGES,
     CalibrationItem,
@@ -37,8 +32,13 @@ from simone.evals.judges.calibration import (
     grounded_item,
     true_item,
 )
-from simone.evals.judges.page_text import EXTRACT_STEP, page_texts
-from simone.evals.langfuse_read import ROOT_STEP, brief_of, root_step, trace_steps
+from agents.research.evals.judges.page_text import EXTRACT_STEP, page_texts
+from agents.research.evals.langfuse_read import ROOT_STEP, brief_of, root_step, trace_steps
+from core.config import ConfigError, load_settings_from_env
+from core.db.briefs_repo import get_source_pages_for_trace
+from core.db.connection import make_engine, session_factory
+from scripts.grades.sheet import BriefGrades, SheetError, read_sheet
+from scripts.load_topics import langfuse_from_env
 
 RUN_NAME = "research-agent-corroboration-ignores-minor-details"  # run 4: the graded dev run
 

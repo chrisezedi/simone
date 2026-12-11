@@ -10,11 +10,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from simone.costs import add_cost
-from simone.llm.client import StructuredResult, Usage
-from simone.llm.errors import ErrorKind, LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.video.cards.photo_picking import (
+from agents.video.cards.photo_picking import (
     PICK_PHOTO_STEP,
     CardPhotoCandidate,
     PhotoPick,
@@ -25,14 +21,18 @@ from simone.video.cards.photo_picking import (
     shrink_to_candidate_width,
     simpler_photo_search,
 )
-from simone.video.video_cost_ledger import CostLedger, CostLimitReachedError
-from simone.video.video_steps import VideoStepError
-from simone.video.wikimedia_client import (
+from agents.video.video_cost_ledger import CostLedger, CostLimitReachedError
+from agents.video.video_steps import VideoStepError
+from agents.video.wikimedia_client import (
     GENERIC_PHOTO_RESULTS,
     CommonsFile,
     DownloadedFile,
     WikimediaUnavailableError,
 )
+from core.costs import add_cost
+from core.llm.client import StructuredResult, Usage
+from core.llm.errors import ErrorKind, LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 
 PROMPT = FetchedPrompt(name="video/pick_photo", version=1, text="Pick the photo.")
 USAGE = Usage(

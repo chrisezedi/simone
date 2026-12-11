@@ -7,14 +7,14 @@ import pytest
 from langfuse.api import NotFoundError
 from langfuse.api.core.api_error import ApiError
 
-from simone.evals.datasets import (
+from agents.research.evals.datasets import (
     JsonValue,
     UploadReport,
     dataset_name,
     item_id,
     upload,
 )
-from simone.evals.topics import SEED, SplitName, TopicRow, load_topics, split
+from agents.research.evals.topics import SEED, SplitName, TopicRow, load_topics, split
 
 REAL_FILE = Path(__file__).resolve().parents[2] / "docs" / "dataset" / "simone-v1-topics.json"
 NAMES = ("simone/v1/dev", "simone/v1/validation", "simone/v1/heldout")

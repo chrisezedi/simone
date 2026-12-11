@@ -9,12 +9,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from simone.config import SEEDREAM_FIRST_MODEL, SEEDREAM_WORST_CASE_USD
-from simone.costs import add_cost
-from simone.llm.client import StructuredResult
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.video.cards.ai_card_images import (
+from agents.video.cards.ai_card_images import (
     CHECK_AI_IMAGE_PROMPT_NAME,
     CHECK_AI_IMAGE_STEP,
     AcceptedAiImage,
@@ -25,9 +20,14 @@ from simone.video.cards.ai_card_images import (
     make_checked_ai_image,
     why_no_ai_image,
 )
-from simone.video.openrouter_media_client import GeneratedPicture, MediaCallError
-from simone.video.video_cost_ledger import CostLedger, CostLimitReachedError
-from simone.video.video_steps import VideoStepError
+from agents.video.openrouter_media_client import GeneratedPicture, MediaCallError
+from agents.video.video_cost_ledger import CostLedger, CostLimitReachedError
+from agents.video.video_steps import VideoStepError
+from core.config import SEEDREAM_FIRST_MODEL, SEEDREAM_WORST_CASE_USD
+from core.costs import add_cost
+from core.llm.client import StructuredResult
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 from tests.video.cards.test_card_plan import make_card
 from tests.video.cards.test_card_planning import USAGE
 

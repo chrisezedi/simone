@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 import httpx2
 
-from simone.video.make_video_command import (
+from agents.video.make_video_command import (
     EXIT_FAILED,
     EXIT_MADE,
     EXIT_REFUSED,

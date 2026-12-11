@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.evals.topics import (
+from agents.research.evals.topics import (
     SEED,
     Problem,
     ReferenceFact,

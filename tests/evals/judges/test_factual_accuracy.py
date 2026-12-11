@@ -5,10 +5,15 @@ from dataclasses import dataclass, field
 import pytest
 from pydantic import BaseModel
 
-from simone.evals.judges.factual_accuracy import JudgeAnswer, JudgeSource, judge_fact, user_message
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.search.exa_search import SearchHit, SearchResponse
+from agents.research.evals.judges.factual_accuracy import (
+    JudgeAnswer,
+    JudgeSource,
+    judge_fact,
+    user_message,
+)
+from agents.research.search.exa_search import SearchHit, SearchResponse
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 
 PROMPT = FetchedPrompt(name="simone/judge-true", version=3, text="Judge the fact.")
 TOPIC = "Why is the sky blue?"

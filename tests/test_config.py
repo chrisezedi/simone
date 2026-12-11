@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.config import (
+from core.config import (
     HYPERFRAMES_VERSION,
     JUDGE_PINS,
     JUDGE_TRUE_PROMPT_VERSION,
@@ -323,7 +323,7 @@ def test_invalid_video_cost_limit(value: str) -> None:
 
 
 def test_card_videos_use_opus_with_the_owners_key_and_its_list_price() -> None:
-    from simone.config import VIDEO_OPUS_PRICE, VIDEO_SCENE_PINS
+    from core.config import VIDEO_OPUS_PRICE, VIDEO_SCENE_PINS
 
     plan = VIDEO_SCENE_PINS.steps["video_plan_cards"]
     pick = VIDEO_SCENE_PINS.steps["video_pick_photo"]

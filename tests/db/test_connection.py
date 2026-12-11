@@ -1,6 +1,6 @@
 """Engine construction."""
 
-from simone.db.connection import make_engine
+from core.db.connection import make_engine
 
 
 def test_engine_pings_connections_before_use() -> None:

@@ -575,7 +575,7 @@ def test_a_langfuse_error_while_reading_the_score_exits_2_without_printing_its_t
 
 
 def test_missing_settings_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
-    from simone.config import ConfigError
+    from core.config import ConfigError
 
     def missing_settings() -> FakeCorrectGradeLangfuse:
         raise ConfigError("missing required environment variable LANGFUSE_SECRET_KEY")

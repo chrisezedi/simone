@@ -23,10 +23,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
-from scripts.grades.sheet import BriefGrades, SheetError, read_sheet
-from scripts.load_topics import LANGFUSE_VARIABLES, langfuse_from_env
-from simone.config import ConfigError, read_env_value
-from simone.evals.langfuse_read import (
+from agents.research.evals.langfuse_read import (
     FACT_PREFIX,
     Step,
     brief_of,
@@ -34,8 +31,17 @@ from simone.evals.langfuse_read import (
     root_step,
     trace_steps,
 )
-from simone.evals.scores import GradeScore, boolean, categorical, ensure_configs, write_scores
-from simone.pipeline.schemas import Brief
+from agents.research.evals.scores import (
+    GradeScore,
+    boolean,
+    categorical,
+    ensure_configs,
+    write_scores,
+)
+from agents.research.pipeline.schemas import Brief
+from core.config import ConfigError, read_env_value
+from scripts.grades.sheet import BriefGrades, SheetError, read_sheet
+from scripts.load_topics import LANGFUSE_VARIABLES, langfuse_from_env
 
 HUMAN_SCORES = [
     categorical("human-matches-quote", "Per fact: the quote backs the fact at the same strength."),

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.scriptwriter_prompt_warning import warn_if_scriptwriter_prompt_differs
+from core.scriptwriter_prompt_warning import warn_if_scriptwriter_prompt_differs
 from tests.test_prompt_sync import FakeLangfuse
 
 PROMPT_NAME = "scriptwriter/write_script"

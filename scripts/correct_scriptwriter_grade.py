@@ -52,8 +52,7 @@ from typing import Literal, Protocol
 
 from pydantic import JsonValue, ValidationError
 
-from scripts.load_topics import langfuse_from_env
-from scriptwriter.answer_key import (
+from agents.scriptwriter.answer_key import (
     FAIL_GRADE,
     OWNER_GRADER,
     PASS_GRADE,
@@ -65,8 +64,9 @@ from scriptwriter.answer_key import (
     find_latest_answer_key_score_on_trace,
     read_every_score,
 )
-from scriptwriter.script_judges import ALL_SCRIPT_JUDGE_NAMES, ScriptJudgeName
-from simone.config import ConfigError
+from agents.scriptwriter.script_judges import ALL_SCRIPT_JUDGE_NAMES, ScriptJudgeName
+from core.config import ConfigError
+from scripts.load_topics import langfuse_from_env
 
 SCORE_DATA_TYPE: Literal["CATEGORICAL"] = "CATEGORICAL"
 # Langfuse saves a score a little after it is sent: read back every 5 seconds, 6 times at most.

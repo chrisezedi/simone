@@ -9,14 +9,14 @@ import pytest
 import sqlalchemy as sa
 from sqlmodel import Session
 
-from simone.api.app import build_gate_factory
-from simone.config import PINS, load_settings_from_env
-from simone.db.briefs_repo import create_running_brief, get_brief
-from simone.db.connection import session_factory
-from simone.llm.client import LLMClient
-from simone.pipeline.prompt_store import LangfusePromptSource
-from simone.pipeline.run import PipelineDeps, run_pipeline
-from simone.search.exa_search import ExaSearch
+from agents.research.pipeline.run import PipelineDeps, run_pipeline
+from agents.research.search.exa_search import ExaSearch
+from core.api.app import build_gate_factory
+from core.config import PINS, load_settings_from_env
+from core.db.briefs_repo import create_running_brief, get_brief
+from core.db.connection import session_factory
+from core.llm.client import LLMClient
+from core.prompt_store import LangfusePromptSource
 
 TOPIC = "why we procrastinate"
 

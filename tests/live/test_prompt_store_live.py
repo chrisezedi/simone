@@ -5,9 +5,9 @@ Run: SIMONE_LIVE=1 uv run pytest tests/live/test_prompt_store_live.py -v -s
 
 import pytest
 
-from simone.config import PINS, load_settings_from_env
-from simone.llm.client import LLMClient
-from simone.pipeline.prompt_store import (
+from core.config import PINS, load_settings_from_env
+from core.llm.client import LLMClient
+from core.prompt_store import (
     CROSS_CHECK_PROMPT,
     EXTRACT_PROMPT,
     REFLECT_PROMPT,

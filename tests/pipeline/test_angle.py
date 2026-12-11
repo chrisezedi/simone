@@ -8,8 +8,7 @@ import openai
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from simone.llm.errors import StepName
-from simone.pipeline.angle import (
+from agents.research.pipeline.angle import (
     SCAN_EXCERPT_CHARS,
     ChooseAngleOutput,
     FirstAngle,
@@ -19,8 +18,9 @@ from simone.pipeline.angle import (
     is_owner_question_by_mark,
     scan_excerpts_block,
 )
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.search_stage import SourceDoc
+from agents.research.pipeline.search_stage import SourceDoc
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
 
 PROMPT = FetchedPrompt(name="simone/choose_angle", version=1, text="CHOOSE ANGLE PROMPT")

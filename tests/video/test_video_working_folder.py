@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.video.video_working_folder import (
+from agents.video.video_working_folder import (
     VideoWorkingFolder,
     copy_file_in_one_piece,
     partial_path_for,
@@ -29,7 +29,7 @@ def test_a_failed_write_leaves_no_file(tmp_path: Path, monkeypatch: pytest.Monke
     def broken_replace(source: Path, destination: Path) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr("simone.video.video_working_folder.os.replace", broken_replace)
+    monkeypatch.setattr("agents.video.video_working_folder.os.replace", broken_replace)
     with pytest.raises(OSError):
         save_bytes_in_one_piece(target, b"abc")
     assert list(tmp_path.iterdir()) == []

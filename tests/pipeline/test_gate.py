@@ -6,9 +6,7 @@ from typing import Literal
 
 import pytest
 
-from simone.costs import metered
-from simone.llm.errors import LLMCallError
-from simone.pipeline.gate import (
+from agents.research.pipeline.gate import (
     FactResult,
     GateJudges,
     GateResult,
@@ -17,8 +15,10 @@ from simone.pipeline.gate import (
     outcome_for,
     run_gate,
 )
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
+from agents.research.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
+from core.costs import metered
+from core.llm.errors import LLMCallError
+from core.prompt_store import FetchedPrompt
 from tests.fake_judges import FakeJev, FakeJudgeLLM, FakeJudgeSearch, fake_judges
 
 TOPIC = "green tea"

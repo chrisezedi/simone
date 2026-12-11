@@ -2,7 +2,7 @@
 
 import pytest
 
-from scriptwriter.code_checks import (
+from agents.scriptwriter.code_checks import (
     CODE_CHECK_NAMES,
     CheckResult,
     check_fact_tags_exist_in_brief,
@@ -11,7 +11,7 @@ from scriptwriter.code_checks import (
     check_voiceover_fits_frame_duration,
     count_words,
 )
-from scriptwriter.script_form import ScriptFrame
+from agents.scriptwriter.script_form import ScriptFrame
 from tests.scriptwriter.test_storyboard_markdown import make_frame
 
 

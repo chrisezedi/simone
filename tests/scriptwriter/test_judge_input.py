@@ -1,9 +1,9 @@
 """What a scriptwriter judge reads: only what the viewer gets (ADR 0031)."""
 
-from scriptwriter.judge_input import build_judge_input
-from scriptwriter.review_page_data import SavedScript
-from scriptwriter.script_form import HardWord, ScriptFrame
-from scriptwriter.script_judges import ALL_SCRIPT_JUDGE_NAMES
+from agents.scriptwriter.judge_input import build_judge_input
+from agents.scriptwriter.review_page_data import SavedScript
+from agents.scriptwriter.script_form import HardWord, ScriptFrame
+from agents.scriptwriter.script_judges import ALL_SCRIPT_JUDGE_NAMES
 
 # Marker strings for everything a judge must never see.
 PLANNING_HOOK_OPTION = "PLANNING-HOOK-OPTION-TWO"

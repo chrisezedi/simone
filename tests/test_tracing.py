@@ -13,8 +13,8 @@ from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from simone.db.briefs_repo import Origin, TopicType
-from simone.tracing import (
+from core.db.briefs_repo import Origin, TopicType
+from core.tracing import (
     EXCERPT_CHARS,
     GuardedTracer,
     JsonValue,

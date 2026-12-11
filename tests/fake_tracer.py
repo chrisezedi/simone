@@ -4,8 +4,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 
-from simone.db.briefs_repo import Origin, TopicType
-from simone.tracing import JsonValue, Score, StageKind, StepScore
+from core.db.briefs_repo import Origin, TopicType
+from core.tracing import JsonValue, Score, StageKind, StepScore
 
 
 @dataclass

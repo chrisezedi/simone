@@ -5,9 +5,9 @@ from datetime import UTC, datetime
 
 from pydantic import JsonValue
 
-from scriptwriter.answer_key import AnswerKeyScore, ScoreSubject, find_answer_key_score_name
-from scriptwriter.brief_to_model_input import UNREADABLE_TOPIC
-from scriptwriter.judge_test_set import (
+from agents.scriptwriter.answer_key import AnswerKeyScore, ScoreSubject, find_answer_key_score_name
+from agents.scriptwriter.brief_to_model_input import UNREADABLE_TOPIC
+from agents.scriptwriter.judge_test_set import (
     GradedScriptSource,
     build_judge_test_set,
     build_judge_test_set_name,

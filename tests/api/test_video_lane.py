@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
-from simone.api.video_lane import VideoLane
+from core.api.video_lane import VideoLane
 
 
 def wait_for(condition: Callable[[], bool], seconds: float = 5.0) -> None:

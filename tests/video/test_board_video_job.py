@@ -9,21 +9,21 @@ import sqlalchemy as sa
 from pydantic import JsonValue
 from sqlmodel import Session
 
-from simone.db.connection import session_factory
-from simone.db.scripts_repo import finish_script, record_script_prompt_and_model
-from simone.db.videos_repo import (
+from agents.video.board_video_job import (
+    STOP_CHECK_SECONDS,
+    UNREADABLE_SCRIPT_REASON,
+    BoardVideoJobDeps,
+    make_board_video,
+)
+from core.db.connection import session_factory
+from core.db.scripts_repo import finish_script, record_script_prompt_and_model
+from core.db.videos_repo import (
     VIDEO_INTERRUPTED_REASON,
     VIDEO_STOPPED_REASON,
     VideoRecord,
     get_video_for_brief,
     request_video_stop,
     start_video_on_request,
-)
-from simone.video.board_video_job import (
-    STOP_CHECK_SECONDS,
-    UNREADABLE_SCRIPT_REASON,
-    BoardVideoJobDeps,
-    make_board_video,
 )
 from tests.db.test_scripts_repo import make_finished_brief
 from tests.video.cards.test_make_card_video_job import (
@@ -198,7 +198,7 @@ def test_an_unreadable_script_fails_plainly(board: Board) -> None:
 
 
 def test_text_of_json_lists_every_piece_of_text_one_per_line() -> None:
-    from simone.video.board_video_job import text_of_json
+    from agents.video.board_video_job import text_of_json
 
     claims: list[JsonValue] = [{"text": "Dams hold water."}, {"text": "Turbines spin."}]
     brief: JsonValue = {"claims": claims, "n": 2, "x": None}

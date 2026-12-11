@@ -10,7 +10,7 @@ from langfuse import Evaluation
 from langfuse.experiment import ExperimentItemResult
 from pydantic import JsonValue
 
-from scriptwriter.code_check_evaluators import (
+from agents.scriptwriter.code_check_evaluators import (
     CODE_CHECK_EVALUATORS,
     CheckTally,
     describe_check_tallies,
@@ -21,10 +21,10 @@ from scriptwriter.code_check_evaluators import (
     evaluate_voiceover_fits_frame_duration,
     tally_code_checks_of_item_results,
 )
-from scriptwriter.code_checks import CODE_CHECK_NAMES
-from scriptwriter.script_form import ScriptFrame
-from scriptwriter.storyboard_markdown import build_storyboard_markdown
-from scriptwriter.write_script import FailedScriptOutput, ScriptOutput
+from agents.scriptwriter.code_checks import CODE_CHECK_NAMES
+from agents.scriptwriter.script_form import ScriptFrame
+from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
+from agents.scriptwriter.write_script import FailedScriptOutput, ScriptOutput
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 from tests.scriptwriter.test_script_form import make_script_form
 from tests.scriptwriter.test_storyboard_markdown import make_frame

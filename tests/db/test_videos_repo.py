@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
-from simone.db.videos_repo import (
+from core.db.videos_repo import (
     VIDEO_INTERRUPTED_REASON,
     VIDEO_STOPPED_REASON,
     AnotherVideoIsMakingError,

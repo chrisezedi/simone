@@ -10,8 +10,9 @@ Where it sits in the flow: brief → model input → script → storyboard markd
 **review page**. It only reads from Langfuse and calls no model, so it costs nothing to run.
 
 Steps: read the settings; ask Langfuse for the project ID (for the trace links); find the run
-(``scriptwriter.review_page_data``); read its briefs; arrange them
-(``scriptwriter.review_page_layout``); write the HTML (``scriptwriter.review_page_html``).
+(``agents.scriptwriter.review_page_data``); read its briefs; arrange them
+(``agents.scriptwriter.review_page_layout``); write the HTML
+(``agents.scriptwriter.review_page_html``).
 
 Prints the page's path and "Found N of M briefs" (M is how many briefs the dataset has), with a
 warning when N is lower: Langfuse may still be taking in a run that has just finished.
@@ -31,7 +32,7 @@ from typing import Protocol
 from langfuse import Langfuse
 from langfuse.api import Projects
 
-from scriptwriter.review_page_data import (
+from agents.scriptwriter.review_page_data import (
     LangfuseApiWithExperiments,
     ReviewedBrief,
     ReviewPageLangfuseClient,
@@ -41,9 +42,9 @@ from scriptwriter.review_page_data import (
     read_reviewed_briefs,
     remove_langfuse_timestamp,
 )
-from scriptwriter.review_page_html import LangfuseTraceUrlBuilder, render_review_page
-from scriptwriter.review_page_layout import add_up_run_totals, lay_out_reviewed_briefs
-from simone.config import ConfigError, load_settings_from_env
+from agents.scriptwriter.review_page_html import LangfuseTraceUrlBuilder, render_review_page
+from agents.scriptwriter.review_page_layout import add_up_run_totals, lay_out_reviewed_briefs
+from core.config import ConfigError, load_settings_from_env
 
 REVIEWS_FOLDER = Path("reviews")
 

@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
-from simone.db.briefs_repo import (
+from core.db.briefs_repo import (
     finish_brief,
     get_brief,
     list_briefs,

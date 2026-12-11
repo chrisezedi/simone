@@ -11,7 +11,16 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
-from simone.db.briefs_repo import (
+from agents.research.pipeline.schemas import (
+    Brief,
+    Cited,
+    Claim,
+    GatedBrief,
+    KeyPoint,
+    Quote,
+    Source,
+)
+from core.db.briefs_repo import (
     PASSED_BEFORE_GATE,
     BriefRecord,
     Judged,
@@ -38,7 +47,6 @@ from simone.db.briefs_repo import (
     set_topic_type,
     unpass_ungated_briefs,
 )
-from simone.pipeline.schemas import Brief, Cited, Claim, GatedBrief, KeyPoint, Quote, Source
 
 PINS = Pins(steps={"plan": StepPin(model="m", provider="p")}, embedding_model=None)
 

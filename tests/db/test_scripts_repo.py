@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
-from simone.db.briefs_repo import (
+from core.db.briefs_repo import (
     Origin,
     complete_brief,
     create_running_brief,
@@ -16,7 +16,7 @@ from simone.db.briefs_repo import (
     get_stored_brief_document,
     list_briefs,
 )
-from simone.db.scripts_repo import (
+from core.db.scripts_repo import (
     SCRIPT_INTERRUPTED_REASON,
     WRITE_SCRIPT_PROMPT_NAME,
     fail_script,

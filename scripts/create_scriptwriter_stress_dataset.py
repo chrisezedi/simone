@@ -36,7 +36,11 @@ from langfuse import Langfuse
 from langfuse.api import DatasetItem, Experiment, ExperimentItem, NotFoundError
 from sqlalchemy.exc import SQLAlchemyError
 
-from scriptwriter.review_page_data import (
+from agents.research.evals.datasets import STRESS_TEST_DATASET_NAME as SIMONE_STRESS_DATASET_NAME
+from agents.research.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
+from agents.research.pipeline.gate import GateJudges, GateResult, run_gate
+from agents.research.pipeline.schemas import Brief
+from agents.scriptwriter.review_page_data import (
     LANGFUSE_PAGE_SIZE,
     ReviewPageLangfuseClient,
     is_run_named,
@@ -44,8 +48,8 @@ from scriptwriter.review_page_data import (
     read_dataset_item_id,
     read_metadata,
 )
-from scriptwriter.run_on_dataset import SCRIPTWRITER_STRESS_TEST_DATASET_NAME
-from scriptwriter.stress_dataset import (
+from agents.scriptwriter.run_on_dataset import SCRIPTWRITER_STRESS_TEST_DATASET_NAME
+from agents.scriptwriter.stress_dataset import (
     GateRunner,
     SimoneBriefPages,
     StressDatasetItem,
@@ -55,16 +59,12 @@ from scriptwriter.stress_dataset import (
     gate_stress_topic,
     sort_brief_for_gate,
 )
-from simone.api.app import build_gate_factory
-from simone.config import JUDGE_TRUE_PROMPT_VERSION, PINS, ConfigError, load_settings_from_env
-from simone.db.briefs_repo import BriefRecord, get_brief_by_langfuse_trace_id, get_source_pages
-from simone.db.connection import SessionFactory, make_engine, session_factory
-from simone.evals.datasets import STRESS_TEST_DATASET_NAME as SIMONE_STRESS_DATASET_NAME
-from simone.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
-from simone.llm.client import LLMClient
-from simone.pipeline.gate import GateJudges, GateResult, run_gate
-from simone.pipeline.prompt_store import LangfusePromptSource, PromptUnavailableError
-from simone.pipeline.schemas import Brief
+from core.api.app import build_gate_factory
+from core.config import JUDGE_TRUE_PROMPT_VERSION, PINS, ConfigError, load_settings_from_env
+from core.db.briefs_repo import BriefRecord, get_brief_by_langfuse_trace_id, get_source_pages
+from core.db.connection import SessionFactory, make_engine, session_factory
+from core.llm.client import LLMClient
+from core.prompt_store import LangfusePromptSource, PromptUnavailableError
 
 STRESS_SCRIPTWRITER_DATASET_DESCRIPTION = (
     "Simone's briefs on the hard stress-test topics that passed the gate, for testing the "

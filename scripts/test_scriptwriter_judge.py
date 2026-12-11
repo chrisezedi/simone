@@ -18,8 +18,9 @@ prompt is left as it is); the prompt version is fetched; the test set is fetched
 read; the Langfuse project is read for the trace links.
 
 Then the judge runs once on every script of the set, as one Langfuse experiment on the set's
-dataset (``scriptwriter.judge_test_run``): each item gets ``verdict`` and ``agreement`` scores,
-the run gets ``fails_caught`` and ``passes_kept``. The report is printed from the finished run.
+dataset (``agents.scriptwriter.judge_test_run``): each item gets ``verdict`` and ``agreement``
+scores, the run gets ``fails_caught`` and ``passes_kept``. The report is printed from the
+finished run.
 This is the improving mode: one run can't make a judge trusted (that is the final check's job),
 so a missed bar is shown but doesn't change the exit code.
 
@@ -28,7 +29,7 @@ With ``--final``, after the same startup (done once), the judge runs
 after another, named ``<name> final 1 of 5`` and so on; each run's metadata adds
 ``final_check`` (the name) and ``final_check_run`` (``k of 5``), and each run keeps its own
 scores. Only a progress line is printed per run, then one final-check report
-(``scriptwriter.judge_final_check``): the four bars, the flip rate included, the verdict, the
+(``agents.scriptwriter.judge_final_check``): the four bars, the flip rate included, the verdict, the
 scripts that flipped and, when trusted, the ``LOCKED_SCRIPT_JUDGES`` entry to paste. A final
 check is all five runs or nothing: when a run stops, the runs finished are counted and there is
 no verdict.
@@ -47,15 +48,12 @@ from typing import Protocol
 
 from langfuse.api import DatasetItem, NotFoundError, PaginatedDatasets
 
-from scripts.build_scriptwriter_review_page import LangfuseProjectsApi
-from scripts.push_prompts import PROMPTS_FOLDER, describe_push_failure, git_commit_message
-from scripts.run_scriptwriter import default_run_name
-from scriptwriter.judge_final_check import (
+from agents.scriptwriter.judge_final_check import (
     FinalCheckDescription,
     build_final_check_report,
     check_final_runs,
 )
-from scriptwriter.judge_test_run import (
+from agents.scriptwriter.judge_test_run import (
     JudgedSetItem,
     JudgeTestRunDescription,
     LangfuseTraceUrlBuilder,
@@ -68,29 +66,32 @@ from scriptwriter.judge_test_run import (
     pair_set_items_with_outputs,
     read_judge_test_set_items,
 )
-from scriptwriter.judge_test_set import build_judge_test_set_name, find_highest_set_number
-from scriptwriter.run_on_dataset import ScriptwriterLangfuseClient
-from scriptwriter.script_judges import (
+from agents.scriptwriter.judge_test_set import build_judge_test_set_name, find_highest_set_number
+from agents.scriptwriter.run_on_dataset import ScriptwriterLangfuseClient
+from agents.scriptwriter.script_judges import (
     ALL_SCRIPT_JUDGE_NAMES,
     JUDGE_STEP_BY_JUDGE_NAME,
     ScriptJudgeName,
 )
-from scriptwriter.write_script import ScriptwriterLLMClient
-from simone.config import (
+from agents.scriptwriter.write_script import ScriptwriterLLMClient
+from core.config import (
     SCRIPT_JUDGE_FINAL_CHECK_RUNS,
     SCRIPT_JUDGE_PINS,
     ConfigError,
     load_settings_from_env,
 )
-from simone.costs import metered
-from simone.db.briefs_repo import Pins, StepPin
-from simone.llm.client import LLMClient
-from simone.pipeline.prompt_store import (
+from core.costs import metered
+from core.db.briefs_repo import Pins, StepPin
+from core.llm.client import LLMClient
+from core.prompt_store import (
     FetchedPrompt,
     LangfusePromptSource,
     PromptUnavailableError,
 )
-from simone.prompt_sync import PromptSyncClient, PushResult, push, read_agent_prompt_files
+from core.prompt_sync import PromptSyncClient, PushResult, push, read_agent_prompt_files
+from scripts.build_scriptwriter_review_page import LangfuseProjectsApi
+from scripts.push_prompts import PROMPTS_FOLDER, describe_push_failure, git_commit_message
+from scripts.run_scriptwriter import default_run_name
 
 # The judges' prompt files are in prompts/scriptwriter-judges/, named scriptwriter-judges/<x>.
 SCRIPT_JUDGES_AGENT_NAME = "scriptwriter-judges"

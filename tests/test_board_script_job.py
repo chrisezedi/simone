@@ -10,8 +10,9 @@ import sqlalchemy as sa
 from pydantic import BaseModel
 from sqlmodel import Session
 
-from scriptwriter.storyboard_markdown import build_storyboard_markdown
-from simone.board_script_job import (
+from agents.research.pipeline.schemas import GatedBrief
+from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
+from core.board_script_job import (
     BRIEF_UNREADABLE_REASON,
     PROMPT_UNREADABLE_REASON,
     WENT_WRONG_REASON,
@@ -19,19 +20,18 @@ from simone.board_script_job import (
     reason_for_model_error,
     write_board_script,
 )
-from simone.costs import add_cost
-from simone.db.briefs_repo import complete_brief, create_running_brief
-from simone.db.connection import session_factory
-from simone.db.scripts_repo import (
+from core.costs import add_cost
+from core.db.briefs_repo import complete_brief, create_running_brief
+from core.db.connection import session_factory
+from core.db.scripts_repo import (
     SCRIPT_INTERRUPTED_REASON,
     ScriptRecord,
     fail_script,
     get_script_for_brief,
 )
-from simone.llm.errors import ErrorKind, LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt, PromptUnavailableError
-from simone.pipeline.schemas import GatedBrief
-from simone.tracing import JsonValue, NoopRunSpan, ScriptTrace
+from core.llm.errors import ErrorKind, LLMCallError, StepName
+from core.prompt_store import FetchedPrompt, PromptUnavailableError
+from core.tracing import JsonValue, NoopRunSpan, ScriptTrace
 from tests.db.test_briefs_repo import PINS
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 from tests.scriptwriter.test_write_script import make_script

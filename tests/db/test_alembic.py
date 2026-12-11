@@ -10,7 +10,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlmodel import SQLModel
 
-import simone.db.models  # noqa: F401  (registers the tables on SQLModel.metadata)
+import core.db.models  # noqa: F401  (registers the tables on SQLModel.metadata)
 
 TABLES = {
     "briefs",

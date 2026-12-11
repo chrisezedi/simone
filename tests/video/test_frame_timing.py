@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.tracing import NoopRunSpan
-from simone.video.frame_timing import (
+from agents.video.frame_timing import (
     END_PADDING_SECONDS,
     WORDLESS_FRAME_SECONDS,
     FrameTimings,
@@ -18,15 +17,16 @@ from simone.video.frame_timing import (
     time_the_frames,
     timing_note,
 )
-from simone.video.openrouter_media_client import MediaCallError
-from simone.video.video_working_folder import VideoWorkingFolder
-from simone.video.voice_transcript import SpokenWord, VoiceTranscript
-from simone.video.word_timing import (
+from agents.video.openrouter_media_client import MediaCallError
+from agents.video.video_working_folder import VideoWorkingFolder
+from agents.video.voice_transcript import SpokenWord, VoiceTranscript
+from agents.video.word_timing import (
     HeardAs,
     TimedScriptWord,
     WordAlignment,
     saved_word_alignment,
 )
+from core.tracing import NoopRunSpan
 
 NOOP = NoopRunSpan()
 

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from simone.video.music import (
+from agents.video.music import (
     MusicTrack,
     choose_and_save_music,
     choose_track,
@@ -11,7 +11,7 @@ from simone.video.music import (
     load_music_library,
     moods_for_topic,
 )
-from simone.video.video_working_folder import VideoWorkingFolder
+from agents.video.video_working_folder import VideoWorkingFolder
 
 
 def track(track_id: str, *moods: str) -> MusicTrack:

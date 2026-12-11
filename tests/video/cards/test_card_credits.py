@@ -1,12 +1,12 @@
 """An editorial-stack video's credits: the credits file names every shown photo in full with its
 links and the voice, never music; the board's data uses the 3D entry shapes."""
 
-from simone.api.video_credits import credit_lines
-from simone.video.cards.card_credits import card_credit_entries, card_credits_text
-from simone.video.cards.card_pictures import CardPicture, card_credit_line
-from simone.video.cards.card_plan import CardPlan
-from simone.video.named_thing_photos import CommonsCandidate, commons_photo_credit
-from simone.video.photo_credit import PhotoCredit
+from agents.video.cards.card_credits import card_credit_entries, card_credits_text
+from agents.video.cards.card_pictures import CardPicture, card_credit_line
+from agents.video.cards.card_plan import CardPlan
+from agents.video.named_thing_photos import CommonsCandidate, commons_photo_credit
+from agents.video.photo_credit import PhotoCredit
+from core.api.video_credits import credit_lines
 from tests.video.cards.test_card_plan import make_card
 from tests.video.cards.test_photo_picking import commons_photo
 

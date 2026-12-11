@@ -7,9 +7,9 @@ an ``-x url=...`` command-line argument, then the ``DATABASE_URL`` environment v
 from alembic import context
 from sqlmodel import SQLModel
 
-import simone.db.models  # noqa: F401  (registers the tables on SQLModel.metadata)
-from simone.config import read_env_value
-from simone.db.connection import make_engine
+import core.db.models  # noqa: F401  (registers the tables on SQLModel.metadata)
+from core.config import read_env_value
+from core.db.connection import make_engine
 
 config = context.config
 target_metadata = SQLModel.metadata

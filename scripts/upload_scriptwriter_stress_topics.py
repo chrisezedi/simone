@@ -31,15 +31,17 @@ from typing import Protocol
 from langfuse import Langfuse
 from langfuse.api import DatasetItem, NotFoundError
 
-from scriptwriter.stress_topics import (
+from agents.research.evals.datasets import (
+    STRESS_TEST_DATASET_NAME as SIMONE_STRESS_TEST_DATASET_NAME,
+)
+from agents.scriptwriter.stress_topics import (
     ALL_STRESS_TOPIC_KINDS,
     StressTopicsFile,
     StressTopicsFileError,
     load_stress_topics_file,
     make_stress_item_id,
 )
-from simone.config import ConfigError, load_settings_from_env
-from simone.evals.datasets import STRESS_TEST_DATASET_NAME as SIMONE_STRESS_TEST_DATASET_NAME
+from core.config import ConfigError, load_settings_from_env
 
 DEFAULT_STRESS_TOPICS_FILE = Path("docs/dataset/scriptwriter-stress-test-topics.json")
 STRESS_DATASET_DESCRIPTION = (

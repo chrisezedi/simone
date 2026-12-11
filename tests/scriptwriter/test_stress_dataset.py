@@ -11,16 +11,22 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import JsonValue
 
-from scriptwriter.brief_to_model_input import build_model_input_from_brief
-from scriptwriter.stress_dataset import (
+from agents.research.pipeline.gate import (
+    INVALID_BRIEF,
+    Ending,
+    FactResult,
+    GateResult,
+    remove_facts,
+)
+from agents.research.pipeline.schemas import Brief, GatedBrief
+from agents.scriptwriter.brief_to_model_input import build_model_input_from_brief
+from agents.scriptwriter.stress_dataset import (
     STRESS_SCRIPTWRITER_ITEM_ID_PREFIX,
     StressTopicInRun,
     gate_stress_topic,
     sort_brief_for_gate,
 )
-from simone.db.briefs_repo import BriefRecord, Status
-from simone.pipeline.gate import INVALID_BRIEF, Ending, FactResult, GateResult, remove_facts
-from simone.pipeline.schemas import Brief, GatedBrief
+from core.db.briefs_repo import BriefRecord, Status
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 
 AIRPLANE_MODE_BRIEF_ID = "b_airplane"

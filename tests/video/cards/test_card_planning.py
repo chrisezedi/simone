@@ -8,20 +8,20 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from simone.costs import add_cost
-from simone.llm.client import StructuredResult, Usage
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.video.cards.card_plan import CardPlan, find_card_plan_problems
-from simone.video.cards.card_planning import (
+from agents.video.cards.card_plan import CardPlan, find_card_plan_problems
+from agents.video.cards.card_planning import (
     PLAN_CARDS_PROMPT_NAME,
     CardPlanAndNotes,
     build_card_plan_request,
     plan_the_cards,
 )
-from simone.video.frame_timing import FrameTime, FrameTimings
-from simone.video.video_cost_ledger import CostLedger, CostLimitReachedError
-from simone.video.video_steps import VideoStepError
+from agents.video.frame_timing import FrameTime, FrameTimings
+from agents.video.video_cost_ledger import CostLedger, CostLimitReachedError
+from agents.video.video_steps import VideoStepError
+from core.costs import add_cost
+from core.llm.client import StructuredResult, Usage
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 from tests.video.cards.test_card_plan import (
     HYDRO_ALIGNMENT,
     HYDRO_SCRIPT,

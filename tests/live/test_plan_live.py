@@ -7,10 +7,10 @@ from datetime import date
 
 import pytest
 
-from simone.config import PINS, load_settings_from_env
-from simone.llm.client import LLMClient
-from simone.pipeline.plan import PlanOutput, plan
-from simone.pipeline.prompt_store import PLAN_PROMPT, LangfusePromptSource
+from agents.research.pipeline.plan import PlanOutput, plan
+from core.config import PINS, load_settings_from_env
+from core.llm.client import LLMClient
+from core.prompt_store import PLAN_PROMPT, LangfusePromptSource
 
 TOPICS = ["why we procrastinate", "what's new with the iPhone this month"]
 

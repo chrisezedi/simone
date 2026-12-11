@@ -6,9 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.llm.errors import LLMCallError
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.video.cards.ai_card_clips import (
+from agents.video.cards.ai_card_clips import (
     CHECK_AI_CLIP_PROMPT_NAME,
     CHECK_AI_CLIP_STEP,
     AiClipCheck,
@@ -21,9 +19,11 @@ from simone.video.cards.ai_card_clips import (
     make_checked_ai_clips,
     why_no_ai_clip,
 )
-from simone.video.openrouter_media_client import ClipJobState, MediaCallError
-from simone.video.video_cost_ledger import CostLedger
-from simone.video.video_steps import VideoStepError
+from agents.video.openrouter_media_client import ClipJobState, MediaCallError
+from agents.video.video_cost_ledger import CostLedger
+from agents.video.video_steps import VideoStepError
+from core.llm.errors import LLMCallError
+from core.prompt_store import FetchedPrompt
 from tests.video.cards.test_ai_card_images import FakeChecker
 from tests.video.cards.test_card_plan import make_card
 
@@ -296,7 +296,7 @@ def test_a_stop_while_waiting_keeps_the_job_so_retry_doesnt_pay_again(tmp_path: 
 def test_clips_stop_at_the_clip_budget_so_photos_keep_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("simone.video.cards.ai_card_clips.AI_CLIP_MOST_USD_PER_RUN", 0.30)
+    monkeypatch.setattr("agents.video.cards.ai_card_clips.AI_CLIP_MOST_USD_PER_RUN", 0.30)
     run = Run(tmp_path, limit=100.0)
     run.checker.answers = [yes(), yes()]
     made = run.go(request("sofa"), request("bowl"), request("yarn"))  # $0.12 each

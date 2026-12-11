@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
-from scriptwriter.stress_topics import (
+from agents.scriptwriter.stress_topics import (
     ALL_STRESS_TOPIC_KINDS,
     StressTopicsFileError,
     load_stress_topics_file,

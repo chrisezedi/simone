@@ -21,15 +21,15 @@ from pathlib import Path
 
 from langfuse.api.core.api_error import ApiError
 
-from scripts.load_topics import langfuse_from_env
-from simone.config import ConfigError
-from simone.prompt_sync import (
+from core.config import ConfigError
+from core.prompt_sync import (
     PromptSyncClient,
     PromptSyncError,
     PushResult,
     push,
     read_prompt_files_of_every_agent,
 )
+from scripts.load_topics import langfuse_from_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROMPTS_FOLDER = REPO_ROOT / "prompts"

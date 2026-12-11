@@ -9,26 +9,26 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from simone.llm.client import StructuredResult
-from simone.llm.errors import StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.video.cards.ai_card_clips import CHECK_AI_CLIP_STEP
-from simone.video.cards.ai_card_images import CHECK_AI_IMAGE_STEP, AiImageCheck
-from simone.video.cards.card_pictures import (
+from agents.video.cards.ai_card_clips import CHECK_AI_CLIP_STEP
+from agents.video.cards.ai_card_images import CHECK_AI_IMAGE_STEP, AiImageCheck
+from agents.video.cards.card_pictures import (
     CardPicture,
     CardPictureTools,
     SavedCardPicture,
     card_credit_line,
     find_card_pictures,
 )
-from simone.video.cards.card_plan import CardPlan
-from simone.video.cards.photo_picking import PhotoPick
-from simone.video.cards.real_card_clips import PICK_REAL_CLIP_STEP, RealClipPick
-from simone.video.named_thing_photos import CommonsCandidate, commons_photo_credit
-from simone.video.openrouter_media_client import MediaCallError
-from simone.video.video_cost_ledger import CostLedger, CostLimitReachedError
-from simone.video.video_steps import VideoStepError, VideoStoppedError
-from simone.video.wikimedia_client import CommonsFile
+from agents.video.cards.card_plan import CardPlan
+from agents.video.cards.photo_picking import PhotoPick
+from agents.video.cards.real_card_clips import PICK_REAL_CLIP_STEP, RealClipPick
+from agents.video.named_thing_photos import CommonsCandidate, commons_photo_credit
+from agents.video.openrouter_media_client import MediaCallError
+from agents.video.video_cost_ledger import CostLedger, CostLimitReachedError
+from agents.video.video_steps import VideoStepError, VideoStoppedError
+from agents.video.wikimedia_client import CommonsFile
+from core.llm.client import StructuredResult
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 from tests.video.cards.test_ai_card_clips import FakeClipMaker, fake_frames
 from tests.video.cards.test_ai_card_images import FakeChecker, FakeImageMaker
 from tests.video.cards.test_card_plan import HYDRO_LINES, make_card, make_script

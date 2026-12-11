@@ -11,8 +11,8 @@ from alembic import command
 from alembic.config import Config
 from sqlmodel import Session
 
-from simone.config import read_env_value
-from simone.db.connection import make_engine
+from core.config import read_env_value
+from core.db.connection import make_engine
 
 TEST_DATABASE_NAME = "simone_test"
 ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"

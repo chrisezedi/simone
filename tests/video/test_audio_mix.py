@@ -12,8 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.tracing import NoopRunSpan
-from simone.video.audio_mix import (
+from agents.video.audio_mix import (
     LOUDNESS_NOT_ADJUSTED_NOTE,
     LOUDNESS_TARGET_LUFS,
     MUSIC_BED_DB_UNDER_VOICE,
@@ -29,7 +28,8 @@ from simone.video.audio_mix import (
     read_loudnorm_report,
     saved_audio_mix,
 )
-from simone.video.video_working_folder import VideoWorkingFolder
+from agents.video.video_working_folder import VideoWorkingFolder
+from core.tracing import NoopRunSpan
 from tests.video.test_music import LIBRARY, write_library
 
 NEEDS_FFMPEG = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs FFmpeg")

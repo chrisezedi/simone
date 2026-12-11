@@ -5,10 +5,10 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from simone.pipeline.cross_check import MergedClaim
-from simone.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
-from simone.pipeline.search_stage import SourceDoc
-from simone.pipeline.validate import ValidationResult, cited_elements, validate_brief
+from agents.research.pipeline.cross_check import MergedClaim
+from agents.research.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
+from agents.research.pipeline.search_stage import SourceDoc
+from agents.research.pipeline.validate import ValidationResult, cited_elements, validate_brief
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
 

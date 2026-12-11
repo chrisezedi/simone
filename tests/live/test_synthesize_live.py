@@ -7,22 +7,22 @@ from datetime import UTC, datetime
 
 import pytest
 
-from simone.config import PINS, load_settings_from_env
-from simone.llm.client import LLMClient
-from simone.pipeline.angle import AngleQuestion
-from simone.pipeline.cross_check import cross_check
-from simone.pipeline.extract import extract_all
-from simone.pipeline.plan import plan
-from simone.pipeline.prompt_store import (
+from agents.research.pipeline.angle import AngleQuestion
+from agents.research.pipeline.cross_check import cross_check
+from agents.research.pipeline.extract import extract_all
+from agents.research.pipeline.plan import plan
+from agents.research.pipeline.quotes import widen_all
+from agents.research.pipeline.search_stage import run_search
+from agents.research.pipeline.synthesize import synthesize
+from agents.research.search.exa_search import ExaSearch
+from core.config import PINS, load_settings_from_env
+from core.llm.client import LLMClient
+from core.prompt_store import (
     CROSS_CHECK_PROMPT,
     EXTRACT_FOR_QUESTION_PROMPT,
     PLAN_PROMPT,
     LangfusePromptSource,
 )
-from simone.pipeline.quotes import widen_all
-from simone.pipeline.search_stage import run_search
-from simone.pipeline.synthesize import synthesize
-from simone.search.exa_search import ExaSearch
 
 TOPIC = "why we procrastinate"
 

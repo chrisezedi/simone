@@ -7,9 +7,9 @@ import openai
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from simone.llm.errors import StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.pipeline.target_queries import TargetQueriesOutput, write_target_queries
+from agents.research.pipeline.target_queries import TargetQueriesOutput, write_target_queries
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
 
 PROMPT = FetchedPrompt(name="simone/target_queries", version=1, text="TARGET QUERIES PROMPT")

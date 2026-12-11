@@ -12,8 +12,8 @@ import pytest
 from langfuse.api import Experiment, ExperimentItem, NotFoundError, Projects
 from langfuse.api.core.api_error import ApiError
 
+from core.config import ConfigError
 from scripts.build_scriptwriter_review_page import ReviewPageConnections, main, safe_file_name
-from simone.config import ConfigError
 from tests.scriptwriter.test_review_page_data import (
     MARATHON_DATASET_ITEM_ID,
     RUN_METADATA,

@@ -11,12 +11,7 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from simone.config import VIDEO_OPUS_PRICE
-from simone.costs import add_cost
-from simone.llm.client import MAX_TOKENS, StructuredResult
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt
-from simone.video.cards.arrow_placing import (
+from agents.video.cards.arrow_placing import (
     CHECK_ARROW_STEP,
     PLACE_ARROW_STEP,
     ArrowCheckAnswer,
@@ -31,15 +26,20 @@ from simone.video.cards.arrow_placing import (
     mark_the_tip,
     place_card_arrows,
 )
-from simone.video.cards.card_pictures import CardPicture
-from simone.video.cards.card_plan import CardPlan
-from simone.video.video_cost_ledger import (
+from agents.video.cards.card_pictures import CardPicture
+from agents.video.cards.card_plan import CardPlan
+from agents.video.video_cost_ledger import (
     IMAGE_AS_CHARACTERS,
     CostLedger,
     CostLimitReachedError,
     worst_case_call_cost_usd,
 )
-from simone.video.video_steps import VideoStepError, VideoStoppedError
+from agents.video.video_steps import VideoStepError, VideoStoppedError
+from core.config import VIDEO_OPUS_PRICE
+from core.costs import add_cost
+from core.llm.client import MAX_TOKENS, StructuredResult
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 from tests.video.cards.test_card_page import HYDRO_LINES, hydro_plan, make_script
 from tests.video.cards.test_card_planning import USAGE
 

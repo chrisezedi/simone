@@ -7,13 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from simone.video.cards.real_clip_sources import (
+from agents.video.cards.real_clip_sources import (
     CommonsClipSource,
     RealClipSourceUnavailableError,
     convert_to_card_mp4,
     join_stills_side_by_side,
 )
-from simone.video.wikimedia_client import (
+from agents.video.wikimedia_client import (
     CommonsFile,
     CommonsVideo,
     DownloadedFile,

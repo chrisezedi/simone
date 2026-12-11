@@ -7,7 +7,7 @@ import openai
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from scriptwriter.script_form import HardWord, ScriptForm, ScriptFrame
+from agents.scriptwriter.script_form import HardWord, ScriptForm, ScriptFrame
 
 AIRPLANE_MODE_HOOK_OPTIONS = [
     "Airplane mode doesn't always turn off Bluetooth.",

@@ -10,13 +10,13 @@ import pytest
 from langfuse.api import DatasetItem
 from pydantic import JsonValue
 
-from scriptwriter.brief_to_model_input import validate_brief
-from scriptwriter.dataset_v2 import (
+from agents.research.pipeline.schemas import Cited, GatedBrief
+from agents.scriptwriter.brief_to_model_input import validate_brief
+from agents.scriptwriter.dataset_v2 import (
     DatasetV2BuildError,
     build_dataset_v2_item,
     remove_facts_from_gated_brief,
 )
-from simone.pipeline.schemas import Cited, GatedBrief
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 
 V1_ITEM_ID = "scriptwriter-v1-b_01M89GWFSM1CHD0ZMXS6Y4FNPW"

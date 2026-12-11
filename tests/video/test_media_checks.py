@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.video.media_checks import (
+from agents.video.media_checks import (
     ProbedMedia,
     ProbedStream,
     parse_ffprobe_output,

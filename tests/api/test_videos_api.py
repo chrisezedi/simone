@@ -11,13 +11,13 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from simone.api.show_in_folder import (
+from core.api.show_in_folder import (
     FINDER_FAILED,
     MOVED_OR_DELETED,
     NOT_ON_A_MAC,
     RevealFailedError,
 )
-from simone.db.videos_repo import (
+from core.db.videos_repo import (
     VIDEO_INTERRUPTED_REASON,
     VIDEO_STOPPED_REASON,
     claim_waiting_video,

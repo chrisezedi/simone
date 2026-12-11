@@ -8,9 +8,9 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from simone.config import VIDEO_VOICE
-from simone.costs import metered
-from simone.video.openrouter_media_client import MediaCallError, OpenRouterMediaClient
+from agents.video.openrouter_media_client import MediaCallError, OpenRouterMediaClient
+from core.config import VIDEO_VOICE
+from core.costs import metered
 
 API_KEY = "sk-or-test-SECRET"
 JPEG = b"\xff\xd8\xff fake jpeg"

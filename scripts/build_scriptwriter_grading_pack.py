@@ -4,15 +4,16 @@
         [--rubric ending_pays_off_hook | easy_to_understand]
 
     --run NAME      the run's full name, or its label (the newest run with that label wins)
-    --rubric NAME   the rubric to grade on (default ending_pays_off_hook); each rubric's page,
-                    task and answer shape are in ``scriptwriter.grading_pack.GRADING_RUBRICS``
+    --rubric NAME   the rubric to grade on (default ending_pays_off_hook); each rubric's
+                    page, task and answer shape are in
+                    ``agents.scriptwriter.grading_pack.GRADING_RUBRICS``
 
 Where it sits in the flow: scriptwriter run → **grading page** → Gemini's JSON answer →
 ``scripts.save_scriptwriter_grades``. It only reads from Langfuse and calls no model, so it
 costs nothing to run.
 
 Steps: read the settings; find the run and number its scripts as the review page does
-(``scriptwriter.run_scripts``); write the page (``scriptwriter.grading_pack``) to
+(``agents.scriptwriter.run_scripts``); write the page (``agents.scriptwriter.grading_pack``) to
 ``reviews/<run start date>-<run label>-<rubric>-grading-pack.html``, where <rubric> is
 ``ending`` or ``easy-to-understand``.
 
@@ -31,15 +32,15 @@ from pathlib import Path
 
 from langfuse import Langfuse
 
-from scripts.build_scriptwriter_review_page import REVIEWS_FOLDER, safe_file_name
-from scriptwriter.grading_pack import GRADING_RUBRICS, GradingRubric, render_grading_pack
-from scriptwriter.review_page_data import (
+from agents.scriptwriter.grading_pack import GRADING_RUBRICS, GradingRubric, render_grading_pack
+from agents.scriptwriter.review_page_data import (
     ReviewPageLangfuseClient,
     ScriptwriterRun,
     ScriptwriterRunNotFoundError,
 )
-from scriptwriter.run_scripts import ScriptwriterRunScripts, read_run_scripts
-from simone.config import ConfigError, load_settings_from_env
+from agents.scriptwriter.run_scripts import ScriptwriterRunScripts, read_run_scripts
+from core.config import ConfigError, load_settings_from_env
+from scripts.build_scriptwriter_review_page import REVIEWS_FOLDER, safe_file_name
 
 GRADING_PACK_FILE_SUFFIX = "-grading-pack.html"
 DEFAULT_RUBRIC_NAME = "ending_pays_off_hook"

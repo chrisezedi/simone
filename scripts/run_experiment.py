@@ -27,12 +27,8 @@ from pathlib import Path
 import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
-from scripts.push_prompts import PROMPTS_FOLDER
-from simone.api.app import build_pipeline_runner
-from simone.config import ConfigError, load_settings_from_env
-from simone.db.connection import make_engine, session_factory
-from simone.evals.datasets import SPLIT_NAMES, STRESS_TEST_DATASET_NAME, dataset_name
-from simone.evals.experiment import (
+from agents.research.evals.datasets import SPLIT_NAMES, STRESS_TEST_DATASET_NAME, dataset_name
+from agents.research.evals.experiment import (
     DatasetUnavailableError,
     ExperimentClient,
     ExperimentDeps,
@@ -40,12 +36,16 @@ from simone.evals.experiment import (
     experiment_deps,
     run_experiment,
 )
-from simone.pipeline.prompt_store import PromptFetcher
-from simone.prompt_sync import (
+from core.api.app import build_pipeline_runner
+from core.config import ConfigError, load_settings_from_env
+from core.db.connection import make_engine, session_factory
+from core.prompt_store import PromptFetcher
+from core.prompt_sync import (
     PUSH_PROMPTS_COMMAND,
     SIMONE_AGENT_NAME,
     list_agent_prompts_differing_from_production,
 )
+from scripts.push_prompts import PROMPTS_FOLDER
 
 PUSH_FIRST = f"run `{PUSH_PROMPTS_COMMAND}` first"
 STRESS_TEST_CHOICE = "stress-test"

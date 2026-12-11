@@ -29,16 +29,16 @@ from langfuse.api import (
     NotFoundError,
 )
 
-from scriptwriter.brief_to_model_input import UNREADABLE_TOPIC
-from scriptwriter.review_page_data import (
+from agents.scriptwriter.brief_to_model_input import UNREADABLE_TOPIC
+from agents.scriptwriter.review_page_data import (
     ReviewedBrief,
     ScriptwriterRunNotFoundError,
     find_scriptwriter_run,
     read_reviewed_briefs,
 )
-from scriptwriter.script_form import ScriptFrame
-from scriptwriter.storyboard_markdown import build_storyboard_markdown
-from scriptwriter.write_script import ScriptOutput
+from agents.scriptwriter.script_form import ScriptFrame
+from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
+from agents.scriptwriter.write_script import ScriptOutput
 from tests.scriptwriter.test_script_form import (
     AIRPLANE_MODE_CLOSING_LINE,
     AIRPLANE_MODE_HARD_WORDS,

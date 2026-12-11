@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from scriptwriter.script_form import ScriptForm, ScriptFrame
-from simone.video.cards.card_page import (
+from agents.scriptwriter.script_form import ScriptForm, ScriptFrame
+from agents.video.cards.card_page import (
     CARD_HEIGHT_PX,
     CARD_WIDTH_PX,
     GSAP_URL,
@@ -20,8 +20,8 @@ from simone.video.cards.card_page import (
     is_plain_quantity,
     takeaway_layout,
 )
-from simone.video.cards.card_plan import CardPlan, PlannedCard, card_times
-from simone.video.word_timing import TimedScriptWord, WordAlignment, script_words_of
+from agents.video.cards.card_plan import CardPlan, PlannedCard, card_times
+from agents.video.word_timing import TimedScriptWord, WordAlignment, script_words_of
 
 HYDRO_LINES = [
     "A dam can make electricity without using up the water.",

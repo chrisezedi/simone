@@ -7,13 +7,17 @@ from collections.abc import Sequence
 
 import pytest
 
-from scriptwriter.judge_final_check import (
+from agents.scriptwriter.judge_final_check import (
     FinalCheckDescription,
     FinalCheckResult,
     build_final_check_report,
     check_final_runs,
 )
-from scriptwriter.judge_test_run import JudgedSetItem, JudgeTestRunDescription, NumberedSetItem
+from agents.scriptwriter.judge_test_run import (
+    JudgedSetItem,
+    JudgeTestRunDescription,
+    NumberedSetItem,
+)
 
 SET_NAME = "scriptwriter/judges/hook_grabs_attention/set-3"
 DESCRIPTION = FinalCheckDescription(

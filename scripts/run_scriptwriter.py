@@ -10,16 +10,16 @@
 
 Where it sits in the flow: brief → model input → script → storyboard markdown → **Langfuse**.
 Each brief in the chosen dataset gets a script, saved as its dataset item's output with the
-STORYBOARD.md text written from it (see ``scriptwriter.run_on_dataset``).
+STORYBOARD.md text written from it (see ``agents.scriptwriter.run_on_dataset``).
 
 Before anything runs it checks, in this order: the settings; that
 ``prompts/scriptwriter/write_script.md`` matches Langfuse ``production`` (if not, run
 ``uv run python -m scripts.push_prompts`` first); it fetches that prompt once; and that the
-dataset exists and isn't empty (see ``scriptwriter.startup_checks``).
+dataset exists and isn't empty (see ``agents.scriptwriter.startup_checks``).
 
 Prints one line per finished brief (ok or error, its topic, and the reason if it failed), then
 the Langfuse experiment link, the full run name, how many scripts were written or failed, and
-how each of the four code checks went (see ``scriptwriter.code_check_evaluators``).
+how each of the four code checks went (see ``agents.scriptwriter.code_check_evaluators``).
 Exit codes: 0 the run finished (failed briefs are results), 1 bad arguments, 2 couldn't start.
 """
 
@@ -30,9 +30,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from scripts.push_prompts import PROMPTS_FOLDER
-from scriptwriter.code_check_evaluators import describe_check_tallies
-from scriptwriter.run_on_dataset import (
+from agents.scriptwriter.code_check_evaluators import describe_check_tallies
+from agents.scriptwriter.run_on_dataset import (
     SCRIPTWRITER_RUN_DATASET_NAME,
     SCRIPTWRITER_STRESS_TEST_DATASET_NAME,
     BriefOutcome,
@@ -40,16 +39,17 @@ from scriptwriter.run_on_dataset import (
     ScriptwriterRunSummary,
     run_scriptwriter_on_dataset,
 )
-from scriptwriter.startup_checks import (
+from agents.scriptwriter.startup_checks import (
     ScriptwriterStartupError,
     check_scriptwriter_prompt_matches_production,
     fetch_dataset_items_to_run,
     fetch_write_script_prompt,
 )
-from scriptwriter.write_script import ScriptwriterLLMClient
-from simone.config import SCRIPTWRITER_PINS, ConfigError, Settings, load_settings_from_env
-from simone.llm.client import LLMClient
-from simone.pipeline.prompt_store import PromptFetcher
+from agents.scriptwriter.write_script import ScriptwriterLLMClient
+from core.config import SCRIPTWRITER_PINS, ConfigError, Settings, load_settings_from_env
+from core.llm.client import LLMClient
+from core.prompt_store import PromptFetcher
+from scripts.push_prompts import PROMPTS_FOLDER
 
 # What --dataset accepts, and the Langfuse dataset each choice runs on.
 DATASET_NAME_BY_DATASET_CHOICE = {

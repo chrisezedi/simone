@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from core.config import ConfigError
 from scripts.run_experiment import Setup, StartupError, default_name, main
-from simone.config import ConfigError
 from tests.evals.test_experiment import FakeBriefs, FakeLangfuse, dataset_item, langfuse_with
 from tests.test_prompt_sync import FakeLangfuse as FakePromptLangfuse
 from tests.test_prompt_sync import make_agent_folder, write

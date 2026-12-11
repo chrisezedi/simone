@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from simone.video.named_thing_photos import another_person_in
-from simone.video.wikimedia_client import CommonsFile
+from agents.video.named_thing_photos import another_person_in
+from agents.video.wikimedia_client import CommonsFile
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

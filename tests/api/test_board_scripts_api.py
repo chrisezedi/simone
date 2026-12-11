@@ -9,16 +9,16 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-import simone.api.app
-from simone.db.briefs_repo import (
+import core.api.app
+from core.db.briefs_repo import (
     Origin,
     complete_brief,
     create_running_brief,
     finish_brief,
     get_brief,
 )
-from simone.db.connection import session_factory
-from simone.db.scripts_repo import (
+from core.db.connection import session_factory
+from core.db.scripts_repo import (
     SCRIPT_INTERRUPTED_REASON,
     ScriptRecord,
     fail_script,
@@ -26,7 +26,7 @@ from simone.db.scripts_repo import (
     get_script_for_brief,
     record_script_prompt_and_model,
 )
-from simone.db.videos_repo import (
+from core.db.videos_repo import (
     VIDEO_INTERRUPTED_REASON,
     claim_waiting_video,
     get_script_to_film,
@@ -261,7 +261,7 @@ class TestAutomaticScript:
         def database_hiccup(session: object, brief_id: str) -> bool:
             raise sa.exc.OperationalError("SELECT", {}, Exception("connection dropped"))
 
-        monkeypatch.setattr(simone.api.app, "has_writing_script", database_hiccup)
+        monkeypatch.setattr(core.api.app, "has_writing_script", database_hiccup)
         with client_for(migrated_engine, runner, script_writer=written.append) as client:
             brief_id = client.post("/briefs", json={"topic": "why cats"}).json()["id"]
             assert wait_until(lambda: saved == [brief_id])

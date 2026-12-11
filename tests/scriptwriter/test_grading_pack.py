@@ -7,7 +7,7 @@ on-screen text. The script's planning fields, fact tags, frame titles and the br
 import html
 from datetime import UTC, datetime
 
-from scriptwriter.grading_pack import (
+from agents.scriptwriter.grading_pack import (
     EASY_TO_UNDERSTAND_ANSWER_SHAPE,
     EASY_TO_UNDERSTAND_FAIL_CONDITIONS,
     EASY_TO_UNDERSTAND_GRADING_RUBRIC,
@@ -20,9 +20,9 @@ from scriptwriter.grading_pack import (
     render_ending_grading_pack,
     render_grading_pack,
 )
-from scriptwriter.review_page_data import SavedScript, ScriptwriterRunDetails
-from scriptwriter.run_scripts import NumberedScript
-from scriptwriter.script_form import HardWord, ScriptForm, ScriptFrame
+from agents.scriptwriter.review_page_data import SavedScript, ScriptwriterRunDetails
+from agents.scriptwriter.run_scripts import NumberedScript
+from agents.scriptwriter.script_form import HardWord, ScriptForm, ScriptFrame
 
 RUN_NAME = "scriptwriter-v3-on-stress-test-round-1 - 2026-12-02T10:00:00.000000Z"
 

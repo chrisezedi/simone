@@ -9,7 +9,7 @@
     --apply        create the queue (or reuse it) and add the scripts' traces
 
 The owner grades the stress-test scripts in the queue, with the review page open beside it, so
-the scripts are listed with the review page's numbers (``scriptwriter.run_scripts``).
+the scripts are listed with the review page's numbers (``agents.scriptwriter.run_scripts``).
 
 Without --apply it only reads: the scripts to grade, in order, the failed ones it leaves out,
 and which of them the queue (if it exists) doesn't hold yet. The score configs are looked up
@@ -50,16 +50,16 @@ from langfuse.api import (
     ScoreConfigs,
 )
 
-from scriptwriter.existing_scores import LangfuseScoresApi, find_trace_ids_with_the_score
-from scriptwriter.review_page_data import (
+from agents.scriptwriter.existing_scores import LangfuseScoresApi, find_trace_ids_with_the_score
+from agents.scriptwriter.review_page_data import (
     LANGFUSE_PAGE_SIZE,
     LangfuseApiWithExperiments,
     ReviewPageLangfuseClient,
     ScriptwriterRunNotFoundError,
     remove_langfuse_timestamp,
 )
-from scriptwriter.run_scripts import NumberedScript, ScriptwriterRunScripts, read_run_scripts
-from simone.config import ConfigError, load_settings_from_env
+from agents.scriptwriter.run_scripts import NumberedScript, ScriptwriterRunScripts, read_run_scripts
+from core.config import ConfigError, load_settings_from_env
 
 DEFAULT_SCORE_CONFIG_NAMES = ("human-easy-to-understand", "human-script-grounding")
 QUEUE_NAME_SUFFIX = "-grading"

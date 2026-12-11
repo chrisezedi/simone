@@ -9,7 +9,7 @@ from typing import get_args
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from scriptwriter.script_judges import (
+from agents.scriptwriter.script_judges import (
     ALL_SCRIPT_JUDGE_NAMES,
     JUDGE_STEP_BY_JUDGE_NAME,
     JudgeVerdict,
@@ -17,7 +17,7 @@ from scriptwriter.script_judges import (
     find_locked_judge_problems,
     judge_script,
 )
-from simone.config import (
+from core.config import (
     JUDGE_TRUE_PIN,
     LOCKED_SCRIPT_JUDGES,
     PINS,
@@ -26,8 +26,8 @@ from simone.config import (
     SCRIPT_JUDGE_PINS,
     LockedScriptJudge,
 )
-from simone.llm.errors import StepName
-from simone.pipeline.prompt_store import FetchedPrompt
+from core.llm.errors import StepName
+from core.prompt_store import FetchedPrompt
 
 HOOK_JUDGE_PROMPT = FetchedPrompt(
     name="scriptwriter-judges/hook_grabs_attention", version=2, text="You grade the hook."

@@ -13,7 +13,7 @@
     --apply           write the scores
 
 Scripts are numbered the way the review page and the grading page number them
-(``scriptwriter.run_scripts``), so "script 3" is the same script everywhere.
+(``agents.scriptwriter.run_scripts``), so "script 3" is the same script everywhere.
 
 Before anything is written, every entry is checked: the script exists and can be graded, its
 topic matches that script's topic (ignoring case, spacing and HTML escapes, so a shifted list is
@@ -51,19 +51,19 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 from pydantic_core import ErrorDetails
 
-from scripts.load_topics import langfuse_from_env
-from scriptwriter.existing_scores import (
+from agents.scriptwriter.existing_scores import (
     LangfuseScoresApi,
     find_trace_ids_with_the_score,
     read_scores_on_traces,
 )
-from scriptwriter.review_page_data import (
+from agents.scriptwriter.review_page_data import (
     LangfuseApiWithExperiments,
     ReviewPageLangfuseClient,
     ScriptwriterRunNotFoundError,
 )
-from scriptwriter.run_scripts import NumberedScript, read_run_scripts
-from simone.config import ConfigError
+from agents.scriptwriter.run_scripts import NumberedScript, read_run_scripts
+from core.config import ConfigError
+from scripts.load_topics import langfuse_from_env
 
 ANSWER_KEY_SCORE_NAMES = (
     "human-easy-to-understand",
@@ -435,7 +435,8 @@ def make_comment(pasted_grade: PastedGrade, score_name: str) -> str | None:
 
 
 def make_score_id(trace_id: str, score_name: str) -> str:
-    """A fixed ID, as ``simone.evals.scores`` builds them: one score of this name per trace."""
+    """A fixed ID, as ``agents.research.evals.scores`` builds them: one score of this name per
+    trace."""
     return f"{trace_id}-{score_name}"
 
 

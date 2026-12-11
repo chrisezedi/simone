@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from simone.video.video_folder_naming import choose_video_folder, safe_topic
+from agents.video.video_folder_naming import choose_video_folder, safe_topic
 
 DAY = date(2026, 12, 3)
 

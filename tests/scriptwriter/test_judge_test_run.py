@@ -12,7 +12,7 @@ from langfuse.api import DatasetItem
 from langfuse.experiment import ExperimentItem, ExperimentItemResult
 from pydantic import BaseModel
 
-from scriptwriter.judge_test_run import (
+from agents.scriptwriter.judge_test_run import (
     JudgedSetItem,
     JudgeTestRunDescription,
     NumberedSetItem,
@@ -28,10 +28,10 @@ from scriptwriter.judge_test_run import (
     tally_by_grader,
     tally_fails_and_passes,
 )
-from scriptwriter.script_judges import JudgeVerdict
-from simone.costs import add_cost
-from simone.llm.errors import LLMCallError, StepName
-from simone.pipeline.prompt_store import FetchedPrompt
+from agents.scriptwriter.script_judges import JudgeVerdict
+from core.costs import add_cost
+from core.llm.errors import LLMCallError, StepName
+from core.prompt_store import FetchedPrompt
 
 SET_NAME = "scriptwriter/judges/hook_grabs_attention/set-1"
 HOOK_PROMPT = FetchedPrompt(
