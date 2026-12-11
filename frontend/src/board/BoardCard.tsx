@@ -11,12 +11,17 @@ import {
   hasPassedBrief,
   isActiveState,
   scriptActionFor,
+  showsSteps,
+  stopActionFor,
+  videoActionFor,
 } from "./cardDisplay"
 import { ScriptButton } from "./ScriptButton"
 import { StateBadge, TONE_CLASSES } from "./StateBadge"
 import { StateIcon } from "./StateIcon"
 import { StepTrack } from "./StepTrack"
+import { StopVideoButton } from "./StopVideoButton"
 import { startedAgo } from "./time"
+import { VideoButton } from "./VideoButton"
 
 type BoardCardProps = {
   item: BriefSummaryOut
@@ -26,18 +31,40 @@ type BoardCardProps = {
   onOpen?: (id: string) => void
 }
 
+/** "Video $1.87": what the brief's video cost so far (every try); `null` when nothing yet. */
+export function videoCostLine(costUsd: number | null): string | null {
+  if (costUsd === null || costUsd <= 0) return null
+  return `Video $${costUsd.toFixed(2)}`
+}
+
 function factLine(factCount: number | null): string | null {
   if (factCount === null) return null
   return factCount === 1 ? "1 fact" : `${factCount} facts`
 }
 
+/** The states whose script is written, so the line under the card says "Script ready". */
+const SCRIPT_WRITTEN_STATES: ReadonlySet<string> = new Set([
+  "script_ready",
+  "waiting_for_video",
+  "making_video",
+  "stopping_video",
+])
+
 /**
  * The line under a passed brief: "Verified" while it waits for or is getting its script, "Script
- * ready" once the script is written.
+ * ready" once the script is written, and "Video ready" once its video is made.
  */
 function passedLine(state: string): string {
-  return state === "script_ready" ? "Script ready" : "Verified"
+  if (state === "video_ready") return "Video ready"
+  return SCRIPT_WRITTEN_STATES.has(state) ? "Script ready" : "Verified"
 }
+
+/** The states whose card shows nothing but the line under it: the work went well. */
+const QUIET_STATES: ReadonlySet<string> = new Set([
+  "ready",
+  "script_ready",
+  "video_ready",
+])
 
 /** One topic. Renders from `card` alone; the state's look comes from `displayFor`. */
 export const BoardCard = memo(function BoardCard({
@@ -50,17 +77,19 @@ export const BoardCard = memo(function BoardCard({
   const label = cardLabel(item.topic, card)
   const tone = TONE_CLASSES[display.tone]
   const running = card.state === "running"
-  const writingScript = card.state === "writing_script"
+  const withSteps = showsSteps(card.state)
   const inProgress = isActiveState(card.state)
   const passed = hasPassedBrief(card.state)
   // Cards whose work is in progress or whose brief passed are the ones to look at; the rest
   // recede.
   const emphasised = running || passed
   // A card that ended badly (or in a state this board doesn't know) shows its badge and reason.
-  const showsBadge =
-    !inProgress && card.state !== "ready" && card.state !== "script_ready"
+  const showsBadge = !inProgress && !QUIET_STATES.has(card.state)
   const scriptAction = scriptActionFor(card.state)
+  const videoAction = videoActionFor(card.state)
+  const stopAction = stopActionFor(card.state)
   const facts = factLine(card.fact_count)
+  const videoCost = videoCostLine(card.video_cost_usd ?? null)
   const angle = angleShown(
     card.angle_question,
     card.angle_source,
@@ -92,7 +121,7 @@ export const BoardCard = memo(function BoardCard({
           <span className="text-ink">{angle.question}</span>
         </p>
       )}
-      {running ? (
+      {withSteps ? (
         // Track beside the label on a wide card, above it on a narrow one (same on every card).
         <div className="flex flex-col items-start gap-1.5 @md:flex-row @md:items-center @md:gap-2.5">
           <StepTrack step={card.step} />
@@ -100,7 +129,8 @@ export const BoardCard = memo(function BoardCard({
             {badgeText(card)}
           </span>
         </div>
-      ) : writingScript ? (
+      ) : inProgress ? (
+        // Writing the script, or a video waiting its turn: the words alone.
         <span className="text-xs font-medium text-ink">{badgeText(card)}</span>
       ) : showsBadge ? (
         // A card that ended badly: its badge with the fact count beside it, then the reason.
@@ -108,6 +138,9 @@ export const BoardCard = memo(function BoardCard({
           <StateBadge card={card} />
           {facts !== null && (
             <span className="text-xs text-ink-soft">{facts}</span>
+          )}
+          {videoCost !== null && (
+            <span className="text-xs text-ink-soft">{videoCost}</span>
           )}
         </div>
       ) : null}
@@ -124,6 +157,7 @@ export const BoardCard = memo(function BoardCard({
           )}
           {running && <span>{startedAgo(item.created_at, now)}</span>}
           {facts !== null && <span>{facts}</span>}
+          {videoCost !== null && <span>{videoCost}</span>}
         </p>
       )}
     </>
@@ -165,6 +199,16 @@ export const BoardCard = memo(function BoardCard({
       {scriptAction !== null && (
         <div className="-mt-1 px-4 pb-3.5">
           <ScriptButton briefId={item.id} action={scriptAction} />
+        </div>
+      )}
+      {videoAction !== null && (
+        <div className="-mt-1 px-4 pb-3.5">
+          <VideoButton briefId={item.id} action={videoAction} />
+        </div>
+      )}
+      {stopAction !== null && (
+        <div className="-mt-1 px-4 pb-3.5">
+          <StopVideoButton briefId={item.id} action={stopAction} />
         </div>
       )}
     </article>

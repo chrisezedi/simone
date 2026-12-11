@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses } from './types.gen';
+import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetErrors, GetVideoFileBriefsBriefIdVideoFileGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostErrors, PostStopVideoBriefsBriefIdVideoStopPostResponses, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostErrors, PostVideoBriefsBriefIdVideoPostResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -44,6 +44,36 @@ export const postBriefBriefsPost = <ThrowOnError extends boolean = false>(option
 export const postScriptBriefsBriefIdScriptPost = <ThrowOnError extends boolean = false>(options: Options<PostScriptBriefsBriefIdScriptPostData, ThrowOnError>): RequestResult<PostScriptBriefsBriefIdScriptPostResponses, PostScriptBriefsBriefIdScriptPostErrors, ThrowOnError> => (options.client ?? client).post<PostScriptBriefsBriefIdScriptPostResponses, PostScriptBriefsBriefIdScriptPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/script', ...options });
 
 /**
+ * Post Video
+ *
+ * Make a board brief's video, or continue a failed one (the board's Make video and
+ * Retry buttons, and ``make_video``). It waits its turn in the video lane.
+ */
+export const postVideoBriefsBriefIdVideoPost = <ThrowOnError extends boolean = false>(options: Options<PostVideoBriefsBriefIdVideoPostData, ThrowOnError>): RequestResult<PostVideoBriefsBriefIdVideoPostResponses, PostVideoBriefsBriefIdVideoPostErrors, ThrowOnError> => (options.client ?? client).post<PostVideoBriefsBriefIdVideoPostResponses, PostVideoBriefsBriefIdVideoPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/video', ...options });
+
+/**
  * Get One
  */
 export const getOneBriefsBriefIdGet = <ThrowOnError extends boolean = false>(options: Options<GetOneBriefsBriefIdGetData, ThrowOnError>): RequestResult<GetOneBriefsBriefIdGetResponses, GetOneBriefsBriefIdGetErrors, ThrowOnError> => (options.client ?? client).get<GetOneBriefsBriefIdGetResponses, GetOneBriefsBriefIdGetErrors, ThrowOnError>({ url: '/briefs/{brief_id}', ...options });
+
+/**
+ * Post Stop Video
+ *
+ * The board's Stop button: a waiting video stops at once, a video being made at its
+ * job's next check (between paid calls).
+ */
+export const postStopVideoBriefsBriefIdVideoStopPost = <ThrowOnError extends boolean = false>(options: Options<PostStopVideoBriefsBriefIdVideoStopPostData, ThrowOnError>): RequestResult<PostStopVideoBriefsBriefIdVideoStopPostResponses, PostStopVideoBriefsBriefIdVideoStopPostErrors, ThrowOnError> => (options.client ?? client).post<PostStopVideoBriefsBriefIdVideoStopPostResponses, PostStopVideoBriefsBriefIdVideoStopPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/video/stop', ...options });
+
+/**
+ * Get Video File
+ *
+ * The made video, for the panel's player (Range requests let it seek).
+ */
+export const getVideoFileBriefsBriefIdVideoFileGet = <ThrowOnError extends boolean = false>(options: Options<GetVideoFileBriefsBriefIdVideoFileGetData, ThrowOnError>): RequestResult<GetVideoFileBriefsBriefIdVideoFileGetResponses, GetVideoFileBriefsBriefIdVideoFileGetErrors, ThrowOnError> => (options.client ?? client).get<GetVideoFileBriefsBriefIdVideoFileGetResponses, GetVideoFileBriefsBriefIdVideoFileGetErrors, ThrowOnError>({ url: '/briefs/{brief_id}/video/file', ...options });
+
+/**
+ * Post Show In Folder
+ *
+ * Open Finder with the made video selected (the panel's Show in folder button).
+ */
+export const postShowInFolderBriefsBriefIdVideoShowInFolderPost = <ThrowOnError extends boolean = false>(options: Options<PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, ThrowOnError>): RequestResult<PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, ThrowOnError> => (options.client ?? client).post<PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/video/show-in-folder', ...options });

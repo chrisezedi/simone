@@ -77,10 +77,19 @@ MAX_TOKENS: dict[StepName, int] = {
     "judge_hook_grabs_attention": 8000,
     "judge_ending_pays_off_hook": 8000,
     "judge_script_grounding": 8000,
-    # The video agent's picking model: low reasoning plus a short structured answer.
-    "name_frame_subjects": 2000,
-    "write_photo_search": 2000,
-    "pick_video_picture": 8000,  # medium reasoning over up to 8 photos, then a short answer
+    # Editorial stack videos: the card plan (a few thousand tokens of JSON at medium
+    # reasoning) and one photo pick (a short answer at low reasoning).
+    "video_plan_cards": 24000,
+    "video_pick_photo": 6000,
+    # An arrow's tip and its check: one short answer each, at low reasoning.
+    "video_place_arrow": 4000,
+    "video_check_arrow": 4000,
+    # The check of a card's AI image: one yes or no with a sentence, at low reasoning.
+    "video_check_ai_image": 4000,
+    # The check of a card's AI clip from three frames: one yes or no with a sentence.
+    "video_check_ai_clip": 4000,
+    # The pick of a card's real Pexels clip: a number and a sentence.
+    "video_pick_real_clip": 4000,
 }
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 DETAIL_LIMIT = 500

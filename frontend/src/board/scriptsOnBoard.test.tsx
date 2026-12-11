@@ -233,7 +233,7 @@ describe("scripts on the board", () => {
 })
 
 describe("the panel of a card with a script", () => {
-  it("shows the brief and then the script frame by frame, with its prompt version", async () => {
+  it("shows the script to read first, and frame by frame on Frames", async () => {
     const summary = item(scriptReadyCard(14))
     serve(
       () => [summary],
@@ -251,6 +251,25 @@ describe("the panel of a card with a script", () => {
     expect(
       await within(panel).findByText(/^Octopuses have two hearts/)
     ).toBeTruthy()
+    const headings = within(panel)
+      .getAllByRole("heading", { level: 3 })
+      .map((heading) => heading.textContent)
+    expect(headings[0]).toBe("Script")
+    // Read: the words alone, the frames' lines joined into one paragraph.
+    expect(
+      within(panel).getByText(
+        "Your heart beats alone. An octopus has three doing the job. " +
+          "Two push blood through the gills, one sends it round the body. " +
+          "So when it swims, one heart stops, and it would rather crawl."
+      )
+    ).toBeTruthy()
+    expect(
+      within(panel).queryByText(/An octopus drifts over a reef/)
+    ).toBeNull()
+    expect(within(panel).queryByText("Written with prompt v5")).toBeNull()
+
+    await user.click(within(panel).getByRole("button", { name: "Frames" }))
+
     expect(within(panel).getByText("Written with prompt v5")).toBeTruthy()
     const frames = within(panel).getByRole("list", { name: "Script" })
     const shown = within(frames).getAllByRole("listitem")
@@ -261,6 +280,9 @@ describe("the panel of a card with a script", () => {
     expect(
       within(first).getByText(/An octopus drifts over a reef/)
     ).toBeTruthy()
+
+    await user.click(within(panel).getByRole("button", { name: "Read" }))
+    expect(within(panel).queryByRole("list", { name: "Script" })).toBeNull()
   })
 
   it("shows the brief, and no script yet, on a ready card", async () => {
@@ -280,7 +302,7 @@ describe("the panel of a card with a script", () => {
     expect(
       await within(panel).findByText(/^Octopuses have two hearts/)
     ).toBeTruthy()
-    expect(within(panel).queryByRole("list", { name: "Script" })).toBeNull()
+    expect(within(panel).queryByRole("heading", { name: "Script" })).toBeNull()
   })
 
   it("fetches the brief again when its card's state changes, so a newly written script shows", async () => {
@@ -303,13 +325,13 @@ describe("the panel of a card with a script", () => {
     expect(
       await within(panel).findByText(/^Octopuses have two hearts/)
     ).toBeTruthy()
-    expect(within(panel).queryByText("Written with prompt v6")).toBeNull()
+    expect(within(panel).queryByText(/^Your heart beats alone/)).toBeNull()
 
     written = true
     await refreshBoard(queryClient) // as the board does when it sees a card finish
 
     expect(
-      await within(panel).findByText("Written with prompt v6")
+      await within(panel).findByText(/^Your heart beats alone/)
     ).toBeTruthy()
     expect(requests.length).toBeGreaterThanOrEqual(2)
   })
@@ -348,7 +370,7 @@ describe("the panel of a card with a script", () => {
 
     const secondLook = await openPanel()
     expect(
-      await within(secondLook).findByText("Written with prompt v6")
+      await within(secondLook).findByText(/^Your heart beats alone/)
     ).toBeTruthy()
   })
 })

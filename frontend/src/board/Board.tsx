@@ -12,6 +12,7 @@ import {
   RESEARCHING_FILTERS,
   boardSummary,
   columnFor,
+  isActiveState,
   isCardState,
   passesFilter,
   type ResearchingFilter,
@@ -32,14 +33,22 @@ type Columns = {
   researching: BriefSummaryOut[]
   briefReady: BriefSummaryOut[]
   scriptReady: BriefSummaryOut[]
+  videoReady: BriefSummaryOut[]
 }
 
 /** Splits the list by `card.column` (checked at run time), keeping the API's newest-first order. */
 function splitColumns(items: BriefSummaryOut[]): Columns {
-  const columns: Columns = { researching: [], briefReady: [], scriptReady: [] }
+  const columns: Columns = {
+    researching: [],
+    briefReady: [],
+    scriptReady: [],
+    videoReady: [],
+  }
   for (const item of items) {
     const column = columnFor(item.card.column, item.card.state)
-    if (column === "script_ready") {
+    if (column === "video_ready") {
+      columns.videoReady.push(item)
+    } else if (column === "script_ready") {
       columns.scriptReady.push(item)
     } else if (column === "brief_ready") {
       columns.briefReady.push(item)
@@ -73,6 +82,9 @@ export function Board({
   const shownInResearching = columns.researching.filter((item) =>
     visibleInResearching(item, filter)
   )
+  const videosBeingMade = columns.scriptReady.filter((item) =>
+    isActiveState(item.card.state)
+  ).length
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-8 sm:py-8">
@@ -87,7 +99,9 @@ export function Board({
               {boardSummary(
                 columns.researching.length,
                 columns.briefReady.length,
-                columns.scriptReady.length
+                columns.scriptReady.length,
+                videosBeingMade,
+                columns.videoReady.length
               )}
             </p>
           )}
@@ -169,6 +183,22 @@ export function Board({
                 />
               ))}
             </BoardColumn>
+            <BoardColumn
+              id="video-ready"
+              title="Video ready"
+              count={columns.videoReady.length}
+              isEmpty={columns.videoReady.length === 0}
+              empty={<p>Finished videos appear here</p>}
+            >
+              {columns.videoReady.map((item) => (
+                <BoardCard
+                  key={item.id}
+                  item={item}
+                  now={now}
+                  onOpen={onOpenCard}
+                />
+              ))}
+            </BoardColumn>
           </div>
           {board.data.next_cursor !== null && (
             <p className="text-center text-xs text-ink-soft">
@@ -238,7 +268,7 @@ function BoardSkeleton() {
       aria-label="Loading the board"
       className="flex flex-col gap-4 md:flex-row md:gap-5"
     >
-      {[0, 1, 2].map((column) => (
+      {[0, 1, 2, 3].map((column) => (
         <div
           key={column}
           className="flex flex-1 flex-col gap-3 rounded-2xl border border-hairline p-4"

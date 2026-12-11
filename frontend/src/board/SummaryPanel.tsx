@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/sheet"
 
 import { useBoardSnapshot } from "./boardQuery"
-import { BriefDetail } from "./BriefDetail"
+import { BriefDetail, FailedFactsDetail } from "./BriefDetail"
 import {
   angleShown,
   displayFor,
@@ -56,6 +56,9 @@ export function SummaryPanel({ id, open, onOpenChange }: SummaryPanelProps) {
           <>
             <Summary item={item} />
             {passed && <BriefDetail id={item.id} cardState={item.card.state} />}
+            {item.card.state === "failed_checks" && (
+              <FailedFactsDetail id={item.id} />
+            )}
           </>
         )}
       </SheetContent>

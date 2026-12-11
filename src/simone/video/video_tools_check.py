@@ -24,6 +24,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
+from simone.config import HYPERFRAMES_VERSION, Settings
 from simone.video.music import TRACKS_FILE_NAME, load_music_library
 
 MIN_NODE_MAJOR_VERSION = 22
@@ -228,3 +229,26 @@ def _check_folder(tool: str, folder: Path, hint: str) -> VideoToolCheck:
     if problem is not None:
         return VideoToolCheck(tool, False, f"{folder} can't be written to ({problem})", hint)
     return VideoToolCheck(tool, True, str(folder), hint)
+
+
+def describe_tool_checks(checks: Sequence[VideoToolCheck]) -> list[str]:
+    """One line per tool: a tick, a circle (optional and missing) or a cross, with the fix."""
+    lines: list[str] = []
+    for check in checks:
+        if check.ok:
+            lines.append(f"  ✓ {check.tool}: {check.detail}")
+        elif not check.required:
+            lines.append(f"  ○ {check.tool}: {check.detail}. To add: {check.install_hint}")
+        else:
+            lines.append(f"  ✗ {check.tool}: {check.detail}. To fix: {check.install_hint}")
+    return lines
+
+
+def check_tools_for(settings: Settings) -> list[VideoToolCheck]:
+    """Node, npx, FFmpeg, FFprobe, HyperFrames' Chrome, music, and writable folders."""
+    return check_video_tools(
+        videos_dir=settings.videos_dir,
+        video_work_dir=settings.video_work_dir,
+        hyperframes_version=HYPERFRAMES_VERSION,
+        music_dir=settings.music_dir,
+    )

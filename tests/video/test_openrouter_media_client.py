@@ -94,43 +94,6 @@ class TestVoice:
         assert len(harness.requests) == 1
 
 
-class TestAiPicture:
-    def test_a_picture_is_asked_for_as_9_16_and_decoded(self) -> None:
-        client, harness = build(picture_reply())
-        with metered() as meter:
-            picture = client.make_picture("A cat", "google/gemini-nano-banana-2.1")
-        assert (picture.data, picture.mime_type, picture.cost_usd) == (JPEG, "image/jpeg", 0.04)
-        assert meter.summary()["total"] == 0.04
-        body = harness.body()
-        assert body["model"] == "google/gemini-nano-banana-2.1"
-        assert body["modalities"] == ["image", "text"]
-        assert body["image_config"] == {"aspect_ratio": "9:16"}
-        assert harness.requests[0].headers["authorization"] == f"Bearer {API_KEY}"
-
-    def test_an_answer_with_no_picture_is_one_failed_try(self) -> None:
-        client, harness = build(picture_reply(None))
-        with pytest.raises(MediaCallError) as caught:
-            client.make_picture("A cat", "m")
-        assert caught.value.kind == "empty"
-        assert len(harness.requests) == 1
-
-    def test_a_content_filter_is_a_refusal(self) -> None:
-        client, _ = build(picture_reply(None, finish_reason="content_filter"))
-        with pytest.raises(MediaCallError) as caught:
-            client.make_picture("A cat", "m")
-        assert caught.value.kind == "refusal"
-
-    def test_timeouts_are_retried_with_the_shared_rules(self) -> None:
-        client, harness = build(httpx2.ReadTimeout("slow"), httpx2.Response(502), picture_reply())
-        assert client.make_picture("A cat", "m").data == JPEG
-        assert harness.sleeps == [1.0, 4.0]
-
-    def test_a_broken_data_url_is_not_a_picture(self) -> None:
-        client, _ = build(picture_reply("data:image/jpeg;base64,@@@"))
-        with pytest.raises(MediaCallError):
-            client.make_picture("A cat", "m")
-
-
 TRANSCRIPTION_FIXTURE = Path(__file__).parent / "fixtures" / "openrouter_transcription_words.json"
 
 
@@ -183,3 +146,180 @@ class TestTranscription:
             client.transcribe_words(b"mp3", audio_format="mp3", model="m")
         assert caught.value.kind == "auth"
         assert API_KEY not in str(caught.value)
+
+
+def png_bytes(colour_type: int = 6) -> bytes:
+    """A PNG signature and IHDR chunk, enough for the alpha check (colour type 6 = RGBA)."""
+    ihdr = (1536).to_bytes(4, "big") + (2048).to_bytes(4, "big") + bytes([8, colour_type, 0, 0, 0])
+    return b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR" + ihdr + b"\0\0\0\0"
+
+
+def cutout_reply(data: bytes | None = None, *, cost: float = 0.02) -> httpx2.Response:
+    picture = png_bytes() if data is None else data
+    body = {
+        "created": 1,
+        "data": [{"b64_json": base64.b64encode(picture).decode(), "media_type": "image/png"}],
+        "usage": {"cost": cost, "is_byok": False},
+    }
+    return httpx2.Response(200, json=body)
+
+
+class TestCutout:
+    def test_a_cutout_is_a_transparent_png_from_the_images_api(self) -> None:
+        client, harness = build(cutout_reply())
+        with metered() as meter:
+            picture = client.make_cutout("a lion", model="bytedance-seed/seedream-5-5")
+        assert picture.mime_type == "image/png"
+        assert picture.cost_usd == 0.02
+        assert meter.summary()["llm"] == pytest.approx(0.02)
+        assert str(harness.requests[0].url).endswith("/images")
+        body = harness.body()
+        assert body["model"] == "bytedance-seed/seedream-5-5"
+        assert body["background"] == "transparent"
+        assert body["output_format"] == "png"
+        assert body["response_format"] == "b64_json"
+        assert body["aspect_ratio"] == "3:4"
+        assert "input_references" not in body
+
+    def test_a_version_sends_the_first_picture_as_its_reference(self) -> None:
+        client, harness = build(cutout_reply())
+        client.make_cutout(
+            "a lioness", model="bytedance-seed/seedream-5-0-flash", reference_png=png_bytes()
+        )
+        references = harness.body()["input_references"]
+        assert isinstance(references, list)
+        assert references[0]["type"] == "image_url"
+        assert references[0]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    def test_a_picture_with_no_see_through_pixels_is_a_failed_try(self) -> None:
+        client, harness = build(cutout_reply(png_bytes(colour_type=2)))
+        with pytest.raises(MediaCallError) as raised:
+            client.make_cutout("a lion", model="bytedance-seed/seedream-5-5")
+        assert raised.value.detail == "the picture has no see-through background"
+        assert len(harness.requests) == 1
+
+    def test_a_refused_request_is_not_retried(self) -> None:
+        client, harness = build(httpx2.Response(400, json={"error": {"message": "bad"}}))
+        with pytest.raises(MediaCallError):
+            client.make_cutout("a lion", model="bytedance-seed/seedream-5-5")
+        assert len(harness.requests) == 1
+
+    def test_a_server_error_is_retried(self) -> None:
+        client, harness = build(httpx2.Response(502), cutout_reply())
+        client.make_cutout("a lion", model="bytedance-seed/seedream-5-5")
+        assert len(harness.requests) == 2
+
+
+class TestCardImage:
+    def test_a_card_image_is_an_opaque_3_by_2_png_from_the_images_api(self) -> None:
+        opaque_png = png_bytes(colour_type=2)
+        client, harness = build(cutout_reply(opaque_png, cost=0.03))
+        with metered() as meter:
+            picture = client.make_card_image("a copper coil", model="bytedance-seed/seedream-5-5")
+        assert picture.data == opaque_png
+        assert picture.mime_type == "image/png"
+        assert meter.summary()["llm"] == pytest.approx(0.03)
+        assert str(harness.requests[0].url).endswith("/images")
+        body = harness.body()
+        assert body["model"] == "bytedance-seed/seedream-5-5"
+        assert body["prompt"] == "a copper coil"
+        assert body["aspect_ratio"] == "3:2"
+        assert body["background"] == "opaque"
+        assert body["output_format"] == "png"
+        assert body["response_format"] == "b64_json"
+
+    def test_an_answer_with_no_picture_is_a_failed_try(self) -> None:
+        client, harness = build(httpx2.Response(200, json={"data": [], "usage": {"cost": 0}}))
+        with pytest.raises(MediaCallError) as raised:
+            client.make_card_image("a copper coil", model="bytedance-seed/seedream-5-5")
+        assert raised.value.detail == "no picture in the answer"
+        assert len(harness.requests) == 1
+
+    def test_the_backdrop_request_is_unchanged(self) -> None:
+        client, harness = build(cutout_reply(png_bytes(colour_type=2)))
+        client.make_backdrop("a dam", model="bytedance-seed/seedream-5-5")
+        assert harness.body() == {
+            "model": "bytedance-seed/seedream-5-5",
+            "prompt": "a dam",
+            "aspect_ratio": "21:9",
+            "resolution": "1.5K",
+            "output_format": "png",
+            "response_format": "b64_json",
+        }
+
+
+# --- AI card clips (the video API: start, check, download) ---------------------------------
+
+
+class TestCardClips:
+    def test_a_clip_is_started_silent_720p_wide_for_its_seconds(self) -> None:
+        started = httpx2.Response(
+            202, json={"id": "gen-vid-1", "polling_url": "https://x", "status": "pending"}
+        )
+        client, harness = build(started)
+        job_id = client.start_card_clip("a cat on a sofa", model="google/veo-3.1-lite", seconds=6)
+        assert job_id == "gen-vid-1"
+        assert str(harness.requests[0].url).endswith("/videos")
+        assert harness.body() == {
+            "model": "google/veo-3.1-lite",
+            "prompt": "a cat on a sofa",
+            "duration": 6,
+            "resolution": "720p",
+            "aspect_ratio": "16:9",
+            "generate_audio": False,
+        }
+
+    def test_a_refused_start_raises_without_the_key(self) -> None:
+        client, _ = build(httpx2.Response(402, json={"error": {"message": "no credit"}}))
+        with pytest.raises(MediaCallError) as raised:
+            client.start_card_clip("a cat", model="google/veo-3.1-lite", seconds=4)
+        assert raised.value.kind == "credits"
+        assert API_KEY not in str(raised.value)
+
+    def test_a_clip_still_being_made_is_working(self) -> None:
+        client, harness = build(
+            httpx2.Response(200, json={"id": "gen-vid-1", "status": "in_progress"})
+        )
+        state = client.card_clip_state("gen-vid-1")
+        assert state.status == "working" and state.cost_usd is None
+        assert str(harness.requests[0].url).endswith("/videos/gen-vid-1")
+
+    def test_a_finished_clip_is_done_with_its_cost(self) -> None:
+        done = {"id": "gen-vid-1", "status": "completed", "usage": {"cost": 0.12}}
+        client, _ = build(httpx2.Response(200, json=done))
+        state = client.card_clip_state("gen-vid-1")
+        assert state.status == "done" and state.cost_usd == pytest.approx(0.12)
+
+    @pytest.mark.parametrize("status", ["failed", "cancelled", "expired"])
+    def test_a_clip_that_wasnt_made_has_failed_with_the_reason(self, status: str) -> None:
+        failed = {"id": "gen-vid-1", "status": status, "error": "content policy"}
+        client, _ = build(httpx2.Response(200, json=failed))
+        state = client.card_clip_state("gen-vid-1")
+        assert state.status == "failed" and state.detail == f"{status}: content policy"
+
+    def test_the_finished_clip_is_downloaded(self) -> None:
+        client, harness = build(
+            httpx2.Response(200, content=b"mp4 bytes", headers={"content-type": "video/mp4"})
+        )
+        assert client.download_card_clip("gen-vid-1") == b"mp4 bytes"
+        assert str(harness.requests[0].url).endswith("/videos/gen-vid-1/content?index=0")
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        ({"status": "failed", "error": {"message": "unsafe prompt"}}, "unsafe prompt"),
+        ({"status": "failed", "status_detail": "moderation"}, "moderation"),
+        ({"status": "expired"}, "no reason given"),
+    ],
+)
+def test_a_failed_clip_reason_is_read_in_any_shape(reply: dict[str, object], reason: str) -> None:
+    client, _ = build(httpx2.Response(200, json=reply))
+    state = client.card_clip_state("gen-vid-1")
+    assert state.status == "failed" and state.detail.endswith(reason)
+
+
+def test_a_start_reply_padded_with_spaces_is_read() -> None:
+    padded = b"\n" * 500 + b'{"id": "gen-vid-2", "status": "pending"}'
+    client, _ = build(httpx2.Response(202, content=padded))
+    assert client.start_card_clip("a cat", model="google/veo-3.1-lite", seconds=4) == "gen-vid-2"

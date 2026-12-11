@@ -1,4 +1,5 @@
-"""The video agent's five steps, their labels, and the one error each step raises."""
+"""The video steps the database knows (including the old 3D look's "Writing chapters"), their
+labels, and the errors a step raises. The card look shows its own seven (``cards/card_steps``)."""
 
 from pathlib import Path
 
@@ -14,16 +15,19 @@ __all__ = [
 ]
 
 STEP_LABELS: dict[VideoStep, str] = {
-    "finding_pictures": "Finding pictures",
     "voicing": "Voicing",
     "timing": "Timing",
+    "planning": "Planning shots",
+    "making_pictures": "Making pictures",
+    "writing_chapters": "Writing chapters",
+    "checking": "Checking",
     "rendering": "Rendering",
     "saving": "Saving",
 }
 
 
 def step_number(step: VideoStep) -> int:
-    """1 to 5, as in "Step 2 of 5: Voicing"."""
+    """1 to 8, as in "Step 3 of 8: Planning shots"."""
     return VIDEO_STEPS_IN_ORDER.index(step) + 1
 
 

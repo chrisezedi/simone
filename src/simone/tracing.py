@@ -508,8 +508,9 @@ class LangfuseVideoTracer:
     picking calls nest under the trace. A tracing failure is logged and never stops the video.
     """
 
-    def __init__(self, langfuse: Langfuse) -> None:
+    def __init__(self, langfuse: Langfuse, *, trace_name: str = VIDEO_TRACE_NAME) -> None:
         self._langfuse = langfuse
+        self._trace_name = trace_name
 
     def trace_video(self, *, brief_id: str, topic: str) -> AbstractContextManager[RunSpan]:
         return _guarded(
@@ -524,14 +525,14 @@ class LangfuseVideoTracer:
         with ExitStack() as stack:
             stack.enter_context(
                 propagate_attributes(
-                    trace_name=VIDEO_TRACE_NAME,
+                    trace_name=self._trace_name,
                     tags=["origin:api"],
                     metadata={"brief_id": brief_id},
                 )
             )
             root = stack.enter_context(
                 self._langfuse.start_as_current_observation(
-                    name=VIDEO_TRACE_NAME,
+                    name=self._trace_name,
                     as_type="chain",
                     input={"brief_id": brief_id, "topic": topic},
                 )

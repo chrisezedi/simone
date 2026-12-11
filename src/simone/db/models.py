@@ -15,8 +15,19 @@ brief_status = ENUM("running", "complete", "insufficient", "error", name="brief_
 topic_type = ENUM("evergreen", "current", name="topic_type")
 brief_origin = ENUM("api", "experiment", name="brief_origin")
 script_status = ENUM("writing", "ready", "failed", name="script_status")
-video_status = ENUM("making", "ready", "failed", name="video_status")
-video_step = ENUM("finding_pictures", "voicing", "timing", "rendering", "saving", name="video_step")
+video_status = ENUM("making", "ready", "failed", "waiting", name="video_status")
+video_step = ENUM(
+    "voicing",
+    "timing",
+    "planning",
+    "making_pictures",
+    "writing_chapters",
+    "checking",
+    "rendering",
+    "saving",
+    name="video_step",
+)
+video_style = ENUM("photo", "3d", "editorial", name="video_style")
 
 
 def _timestamp() -> sa.Column[datetime]:
@@ -237,8 +248,9 @@ class ScriptRow(SQLModel, table=True):
 
 
 class VideoRow(SQLModel, table=True):
-    """The video made from one board brief's script (ADRs 0034-0038): a job with its own status
-    and step. Only one video may be ``making`` at a time (``ux_videos_one_making``)."""
+    """The video made from one board brief's script (ADRs 0034-0038; 3D videos spec): a job with
+    its own status and step. Videos wait their turn (``waiting``); only one may be ``making`` at
+    a time (``ux_videos_one_making``)."""
 
     __tablename__ = "videos"
     __table_args__ = (
@@ -258,8 +270,17 @@ class VideoRow(SQLModel, table=True):
             name="ck_videos_outputs_iff_ready",
         ),
         sa.CheckConstraint(
-            "(status <> 'making') = (finished_at IS NOT NULL)",
-            name="ck_videos_finished_iff_not_making",
+            "(status IN ('ready', 'failed')) = (finished_at IS NOT NULL)",
+            name="ck_videos_finished_iff_done",
+        ),
+        sa.CheckConstraint(
+            "chapters_done IS NULL OR (chapters_done >= 0 AND chapter_count IS NOT NULL "
+            "AND chapters_done <= chapter_count)",
+            name="ck_videos_chapters",
+        ),
+        sa.CheckConstraint(
+            "cost_anthropic_usd >= 0 AND cost_openrouter_usd >= 0 AND cost_limit_usd > 0",
+            name="ck_videos_costs",
         ),
         sa.UniqueConstraint("brief_id", name="uq_videos_brief_id"),  # one video per brief
         # At most one row may be making: every making row would index the same constant.
@@ -284,6 +305,10 @@ class VideoRow(SQLModel, table=True):
         )
     )
     status: str = Field(sa_column=sa.Column(video_status, nullable=False))
+    style: str = Field(  # "photo" (the first videos), "3d", or "editorial" (ADR 0056)
+        default="editorial",
+        sa_column=sa.Column(video_style, server_default="editorial", nullable=False),
+    )
     current_step: str | None = Field(default=None, sa_column=sa.Column(video_step))  # iff making
     failed_step: str | None = Field(default=None, sa_column=sa.Column(video_step))  # iff failed
     failure_reason: str | None = Field(default=None, sa_type=sa.Text)  # plain words; iff failed
@@ -299,11 +324,34 @@ class VideoRow(SQLModel, table=True):
     notes: list[object] | None = Field(  # e.g. "Frame 7: closest photo used, not a perfect fit"
         default=None, sa_column=sa.Column(JSONB(none_as_null=True))
     )
+    part_names: list[object] | None = Field(  # 3D only: e.g. ["Piston", "Connecting rod"]
+        default=None, sa_column=sa.Column(JSONB(none_as_null=True))
+    )
     # [{word, start, end}] from speech-to-text, saved for captions later; NULL until then.
     word_timings: list[object] | None = Field(
         default=None, sa_column=sa.Column(JSONB(none_as_null=True))
     )
-    cost_usd: Decimal | None = Field(default=None, sa_column=sa.Column(sa.Numeric))
+    cost_usd: Decimal | None = Field(default=None, sa_column=sa.Column(sa.Numeric))  # the total
+    # "Writing chapter <done> of <count>"; NULL until the plan is made.
+    chapter_count: int | None = Field(default=None, sa_column=sa.Column(sa.Integer))
+    chapters_done: int | None = Field(default=None, sa_column=sa.Column(sa.Integer))
+    # Across every attempt, split by who pays; the limit is raised by each Retry.
+    cost_anthropic_usd: Decimal = Field(
+        default=Decimal(0),
+        sa_column=sa.Column(sa.Numeric(10, 4), server_default="0", nullable=False),
+    )
+    cost_openrouter_usd: Decimal = Field(
+        default=Decimal(0),
+        sa_column=sa.Column(sa.Numeric(10, 4), server_default="0", nullable=False),
+    )
+    cost_limit_usd: Decimal = Field(
+        default=Decimal(3),
+        sa_column=sa.Column(sa.Numeric(10, 4), server_default="3", nullable=False),
+    )
+    stop_requested: bool = Field(  # the board's Stop button; the running job reads it
+        default=False,
+        sa_column=sa.Column(sa.Boolean, server_default=sa.false(), nullable=False),
+    )
     render_seconds: float | None = Field(default=None, sa_column=sa.Column(sa.Float))
     file_bytes: int | None = Field(default=None, sa_column=sa.Column(sa.BigInteger))
     langfuse_trace_id: str | None = Field(default=None, sa_type=sa.Text)

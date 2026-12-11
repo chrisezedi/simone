@@ -105,6 +105,66 @@ describe("the summary panel", () => {
     expect(within(panel).getByText(REASONS.RETIRED)).toBeTruthy()
   })
 
+  it("lists the facts that didn't pass on a card that failed its checks, with the judges' reasons", async () => {
+    const item = briefItem({
+      id: "b_1",
+      topic: "Stamford Bridge",
+      card: failedChecksCard(REASONS.FACTS_FAILED, null),
+      createdAt: started,
+      finishedAt: finished,
+    })
+    server.use(
+      listHandler(briefList([item])),
+      briefHandler(() => ({
+        ...briefDetail(item, null, [
+          {
+            id: "c9",
+            fact: "The ground opened in 1905.",
+            quotes: [],
+            removed_by: "Accuracy check",
+            reason: "Sources say 1877.",
+            sources: [],
+          },
+        ]),
+        fact_check_counts: {
+          checked: 8,
+          passed: 6,
+          unsure: 1,
+          removed: 1,
+          needed: 8,
+        },
+        unsure_facts: [
+          {
+            id: "c3",
+            fact: "The bridge was named after a creek.",
+            reason: "Only one source mentions it.",
+          },
+        ],
+      })).handler
+    )
+    renderWithQuery(<BoardPage />)
+    await screen.findByText("Stamford Bridge")
+    const { panel } = await openPanel("Stamford Bridge")
+
+    expect(
+      await within(panel).findByText(
+        "8 facts checked: 6 passed, 1 unsure, 1 removed. 8 must pass."
+      )
+    ).toBeTruthy()
+    const unsure = await within(panel).findByRole("list", {
+      name: "Facts the checkers were unsure about",
+    })
+    expect(
+      within(unsure).getByText("The bridge was named after a creek.")
+    ).toBeTruthy()
+    expect(
+      within(unsure).getByText("Only one source mentions it.")
+    ).toBeTruthy()
+    const removed = within(panel).getByRole("list", { name: "Removed facts" })
+    expect(within(removed).getByText("The ground opened in 1905.")).toBeTruthy()
+    expect(within(removed).getByText("Sources say 1877.")).toBeTruthy()
+  })
+
   it("shows the current step and Started N min ago while running, with no finished time and no facts yet", async () => {
     serve(
       briefList([

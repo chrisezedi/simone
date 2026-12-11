@@ -1,13 +1,8 @@
-"""The video agent: turns a board brief's script into a short vertical video (ADRs 0034-0038).
+"""The video agent: turns a board brief's script into a short vertical card video (the editorial
+stack look, ``cards/``), made one at a time in the server's video lane (``board_video_job``).
 
-Five steps, one module each, run in order by ``make_video_job``:
-1. ``finding_pictures``: a real CC photo per frame from Openverse, picked by a vision model,
-   with a marked AI picture as the fallback;
-2. ``voicing``: the whole script voiced in one text-to-speech call;
-3. ``frame_timing``: each frame's share of the voice;
-4. ``rendering``: a HyperFrames page of full-screen pictures, rendered to MP4;
-5. ``saving``: the MP4 and its ``credits.txt`` copied to ``Downloads/Simone Videos``.
-
-Each step reads and writes only the video's working folder (``video_working_folder``), saving
-every output in one piece and checking it first, so a retry skips the steps already done.
+Here, beside the card code: the voice (``voicing``), word and frame timing, the HyperFrames render
+wrapper, the tools check, the cost ledger, Downloads folder naming, and Wikimedia Commons for real
+photos and videos. Every output is saved in the video's working folder in one piece
+(``video_working_folder``), so a retry skips what is already done.
 """

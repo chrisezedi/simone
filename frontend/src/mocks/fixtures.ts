@@ -4,8 +4,10 @@ import type {
   BriefOut,
   BriefSummaryOut,
   CardOut,
+  CardStep,
   RemovedFactOut,
   ScriptOut,
+  VideoOut,
 } from "@/api/generated"
 import { hasPassedBrief } from "@/board/cardDisplay"
 
@@ -21,7 +23,7 @@ export const REASONS = {
   NOT_ENOUGH_SOURCES_FOR: "Not enough usable sources for: ",
   /** Followed by the question. */
   NOT_ENOUGH_FACTS_TO_ANSWER: "Not enough facts to answer: ",
-  FACTS_FAILED: "Too many facts failed fact-checking",
+  FACTS_FAILED: "Too few facts passed fact-checking (8 needed)",
   FACT_CHECK_UNAVAILABLE: "Fact-checking was unavailable",
   SHOWN_INTERRUPTED: "Interrupted",
   FAILED_FORMAT: "Failed the format check",
@@ -227,6 +229,94 @@ export function couldntFinishCard(
   }
 }
 
+/** "Step 4 of 7: Finding pictures": an editorial video's step, as the API sends it. */
+export function videoStep(number: number, label: string): CardStep {
+  return { number, total: 7, label }
+}
+
+/** A script-ready card whose video waits, is being made or failed (still in Script ready). */
+export function videoInScriptReadyCard(
+  state:
+    "waiting_for_video" | "making_video" | "stopping_video" | "video_failed",
+  factCount: number,
+  {
+    step = null,
+    reason = null,
+  }: { step?: CardStep | null; reason?: string | null } = {},
+  angle: AngleOnCard = NO_ANGLE
+): CardOut {
+  return {
+    column: "script_ready",
+    state,
+    step,
+    reason,
+    fact_count: factCount,
+    ...angle,
+  }
+}
+
+/** A card whose video is made: ready, or `video_missing` when its file was moved or deleted. */
+export function videoReadyCard(
+  factCount: number,
+  state: "video_ready" | "video_missing" = "video_ready",
+  angle: AngleOnCard = NO_ANGLE
+): CardOut {
+  return {
+    column: "video_ready",
+    state,
+    step: null,
+    reason: null,
+    fact_count: factCount,
+    ...angle,
+  }
+}
+
+/** A made video (an old 3D row) as `GET /briefs/{id}` serves it; `filePresent: false` once moved or deleted. */
+export function madeVideo({
+  filePresent = true,
+  canShowInFolder = true,
+}: { filePresent?: boolean; canShowInFolder?: boolean } = {}): VideoOut {
+  return {
+    status: "ready",
+    style: "3d",
+    step: null,
+    chapters_done: 6,
+    chapter_count: 6,
+    failed_step: null,
+    reason: null,
+    video_path:
+      "/Users/owner/Downloads/Simone Videos/2026-12-06 How a piston engine works/How a piston engine works.mp4",
+    file_present: filePresent,
+    cost_usd: 1.3,
+    cost_anthropic_usd: 1.2,
+    cost_openrouter_usd: 0.1,
+    cost_limit_usd: 3,
+    notes: ["No free photo of Nikolaus Otto; shown as a stand-in"],
+    part_names: ["Piston", "Connecting rod", "Crankshaft"],
+    credits: [
+      {
+        text: "Nikolaus Otto: “Nikolaus August Otto” by Unknown author, Public domain",
+        source_url:
+          "https://commons.wikimedia.org/wiki/File:Nikolaus_August_Otto.jpg",
+        licence_url: null,
+      },
+      {
+        text: "AI narration (Qwen3 TTS)",
+        source_url: null,
+        licence_url: null,
+      },
+    ],
+    can_show_in_folder: canShowInFolder,
+  }
+}
+
+/** The failure reasons a video job writes, copied from `src/simone/video/board_video_job.py`. */
+export const VIDEO_REASONS = {
+  INTERRUPTED: "Interrupted",
+  STOPPED: "Video stopped",
+  COST_LIMIT: "Cost limit reached ($3.02 spent)",
+}
+
 const STATUS_FOR_STATE: Record<CardOut["state"], BriefSummaryOut["status"]> = {
   running: "running",
   ready: "complete",
@@ -235,6 +325,12 @@ const STATUS_FOR_STATE: Record<CardOut["state"], BriefSummaryOut["status"]> = {
   writing_script: "complete",
   script_failed: "complete",
   script_ready: "complete",
+  waiting_for_video: "complete",
+  making_video: "complete",
+  stopping_video: "complete",
+  video_failed: "complete",
+  video_ready: "complete",
+  video_missing: "complete",
 }
 
 type ItemInput = {
@@ -293,16 +389,26 @@ export function briefList(
 }
 
 /**
- * `GET /briefs/{id}` for a list item: the item plus its brief document, removed facts and script.
- * The verdict rows are left empty; the board doesn't show them.
+ * `GET /briefs/{id}` for a list item: the item plus its brief document, removed facts, script
+ * and video (no unsure facts: a passed brief marks them in its facts instead). The verdict rows are left empty; the board doesn't show them.
  */
 export function briefDetail(
   item: BriefSummaryOut,
   brief: BriefDocOut | null,
   removedFacts: RemovedFactOut[] = [],
-  script: ScriptOut | null = null
+  script: ScriptOut | null = null,
+  video: VideoOut | null = null
 ): BriefOut {
-  return { ...item, brief, verdicts: [], removed_facts: removedFacts, script }
+  return {
+    ...item,
+    brief,
+    verdicts: [],
+    removed_facts: removedFacts,
+    unsure_facts: [],
+    fact_check_counts: null,
+    script,
+    video,
+  }
 }
 
 /** The failure reasons a script job writes, copied from `src/simone/board_script_job.py`. */

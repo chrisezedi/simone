@@ -1,12 +1,13 @@
 import { http, HttpResponse, type JsonBodyType } from "msw"
 
 import type { BriefListOut, BriefOut } from "@/api/generated"
+import { isActiveState } from "@/board/cardDisplay"
 
 // Handlers match `*/briefs`, so they answer whatever API address the client is pointed at.
 
 /**
  * The list as the API would answer it: only the items in `?status=…`, and with `?active=true`
- * only those with research running or a script being written.
+ * only those with research running, a script being written, or a video waiting or being made.
  */
 export function filterByStatus(list: BriefListOut, url: string): BriefListOut {
   const params = new URL(url).searchParams
@@ -17,9 +18,7 @@ export function filterByStatus(list: BriefListOut, url: string): BriefListOut {
     items: list.items.filter(
       (item) =>
         (status === null || item.status === status) &&
-        (!activeOnly ||
-          item.status === "running" ||
-          item.card.state === "writing_script")
+        (!activeOnly || isActiveState(item.card.state))
     ),
     next_cursor: null,
   }

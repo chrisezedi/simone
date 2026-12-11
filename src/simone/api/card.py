@@ -8,17 +8,19 @@ translated into plain words and never shown raw. A brief that came up short name
 """
 
 import re
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
 from simone.db.briefs_repo import INTERRUPTED, BriefSummary
-from simone.pipeline.gate import NOT_ENOUGH
+from simone.pipeline.gate import MIN_VERIFIED, NOT_ENOUGH
 from simone.pipeline.run import GATE_ERROR, NO_USABLE_SOURCES, SCAN_NO_USABLE_SOURCES
 from simone.pipeline.schemas import AngleSource
 from simone.pipeline.steps import TOTAL_STEPS, step_for_key
+from simone.video.cards.card_steps import CARD_STEP_LABELS, CARD_STEPS_IN_ORDER, card_step_number
 
-CardColumn = Literal["researching", "brief_ready", "script_ready"]
+CardColumn = Literal["researching", "brief_ready", "script_ready", "video_ready"]
 CardState = Literal[
     "running",
     "failed_checks",
@@ -26,16 +28,38 @@ CardState = Literal[
     "ready",  # a passed brief with no script yet
     "writing_script",
     "script_failed",
-    "script_ready",
+    "script_ready",  # a ready script with no video yet: Make video
+    "waiting_for_video",  # waiting for another video to finish
+    "making_video",
+    "stopping_video",  # the owner pressed Stop; the job stops at its next check
+    "video_failed",
+    "video_ready",
+    "video_missing",  # ready, but the file was moved or deleted
 ]
 # The states of a card whose brief passed: the brief stays readable in all of them.
 PASSED_BRIEF_STATES: frozenset[CardState] = frozenset(
-    {"ready", "writing_script", "script_failed", "script_ready"}
+    {
+        "ready",
+        "writing_script",
+        "script_failed",
+        "script_ready",
+        "waiting_for_video",
+        "making_video",
+        "stopping_video",
+        "video_failed",
+        "video_ready",
+        "video_missing",
+    }
+)
+# A script-ready card whose video is in progress or failed stays in Script ready.
+SCRIPT_READY_COLUMN_STATES: frozenset[CardState] = frozenset(
+    {"script_ready", "waiting_for_video", "making_video", "stopping_video", "video_failed"}
 )
 
 NOT_ENOUGH_SOURCES = "Not enough usable sources found"
 NOT_ENOUGH_FACTS = "Not enough facts found"
-FACTS_FAILED = "Too many facts failed fact-checking"
+# True whether facts failed or the judges were unsure: unsure facts don't count towards the minimum.
+FACTS_FAILED = f"Too few facts passed fact-checking ({MIN_VERIFIED} needed)"
 FACT_CHECK_UNAVAILABLE = "Fact-checking was unavailable"
 SHOWN_INTERRUPTED = "Interrupted"
 FAILED_FORMAT = "Failed the format check"
@@ -72,6 +96,9 @@ class CardOut(BaseModel):
     # by the run, never worked out here). None otherwise.
     first_angle_question: str | None
     first_angle_failure: str | None
+    # What the brief's video cost so far (every try), in dollars; None when it has no video or
+    # nothing was spent yet.
+    video_cost_usd: float | None = None
 
 
 def card_state(summary: BriefSummary) -> CardState:
@@ -92,12 +119,28 @@ def _passed_brief_state(summary: BriefSummary) -> CardState:
     if summary.script_status == "failed":
         return "script_failed"
     if summary.script_status == "ready":
-        return "script_ready"
+        return _video_state(summary)
     return "ready"
 
 
+def _video_state(summary: BriefSummary) -> CardState:
+    """A ready script's card follows its video (3D videos spec, "API and board")."""
+    if summary.video_status == "waiting":
+        return "waiting_for_video"
+    if summary.video_status == "making":
+        return "stopping_video" if summary.video_stop_requested else "making_video"
+    if summary.video_status == "failed":
+        return "video_failed"
+    if summary.video_status == "ready":
+        file_present = summary.video_path is not None and Path(summary.video_path).is_file()
+        return "video_ready" if file_present else "video_missing"
+    return "script_ready"
+
+
 def _column(state: CardState) -> CardColumn:
-    if state == "script_ready":
+    if state in ("video_ready", "video_missing"):
+        return "video_ready"
+    if state in SCRIPT_READY_COLUMN_STATES:
         return "script_ready"
     if state in PASSED_BRIEF_STATES:
         return "brief_ready"
@@ -147,10 +190,12 @@ def _is_no_usable_sources(error_detail: str) -> bool:
 
 
 def _reason(summary: BriefSummary, state: CardState) -> str | None:
-    if state in ("running", "ready", "writing_script", "script_ready"):
-        return None
     if state == "script_failed":
         return summary.script_failure_reason or WENT_WRONG  # already plain words
+    if state == "video_failed":
+        return summary.video_failure_reason or WENT_WRONG  # already plain words
+    if state in PASSED_BRIEF_STATES or state == "running":
+        return None
     if summary.status == "complete" and summary.error_detail is None:
         return FAILED_FORMAT  # complete and not passed, with no other reason written
     return card_reason(
@@ -159,6 +204,8 @@ def _reason(summary: BriefSummary, state: CardState) -> str | None:
 
 
 def _step(summary: BriefSummary, state: CardState) -> CardStep | None:
+    if state == "making_video":
+        return _video_step(summary)
     step = step_for_key(summary.current_step) if state == "running" else None
     if step is None:
         return None
@@ -178,4 +225,17 @@ def card_for(summary: BriefSummary) -> CardOut:
         angle_attempt=summary.angle_attempt,
         first_angle_question=summary.first_angle_question,
         first_angle_failure=summary.first_angle_failure,
+        video_cost_usd=float(summary.video_cost_usd) if summary.video_cost_usd else None,
     )
+
+
+def _video_step(summary: BriefSummary) -> CardStep | None:
+    """ "Step 3 of 7: Planning cards" while a video is being made (the card look's steps)."""
+    step = summary.video_step
+    if step is None:
+        return None
+    label = CARD_STEP_LABELS[step]
+    done, count = summary.video_chapters_done, summary.video_chapter_count
+    if step == "writing_chapters" and done is not None and count:
+        label = f"Writing chapter {min(done + 1, count)} of {count}"
+    return CardStep(number=card_step_number(step), total=len(CARD_STEPS_IN_ORDER), label=label)

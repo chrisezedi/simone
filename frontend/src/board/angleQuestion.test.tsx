@@ -15,8 +15,6 @@ import {
   questionBrief,
   readyCard,
   runningCard,
-  sampleScript,
-  scriptReadyCard,
   simonesAngle,
   simonesSecondAngle,
 } from "@/mocks/fixtures"
@@ -267,57 +265,5 @@ describe("Simone's second angle", () => {
     const panel = await openPanel(item.topic)
     await within(panel).findByText(/^Two hearts push blood/)
     expect(within(panel).queryByText(/^First angle:/)).toBeNull()
-  })
-})
-
-/**
- * Feature 3: the script answers the brief's question. The panel says which question, just above
- * the script's frames; an old brief's script shows nothing extra.
- */
-
-describe("the question above the script", () => {
-  it("shows Answers: <question> above the frames of a question brief's script", async () => {
-    const item = briefItem({
-      id: "b_1",
-      topic: "Octopus hearts",
-      card: scriptReadyCard(3, simonesAngle(SIMONES)),
-    })
-    const { brief, removedFacts } = questionBrief(
-      item.topic,
-      simonesAngle(SIMONES)
-    )
-    serve([item], {
-      b_1: briefDetail(item, brief, removedFacts, sampleScript(4)),
-    })
-    renderWithQuery(<BoardPage />)
-    const panel = await openPanel(item.topic)
-
-    const frames = await within(panel).findByRole("list", { name: "Script" })
-    const answersLine = within(panel).getByText(`Answers: ${SIMONES}`)
-    const scriptSection = frames.closest("section")
-    expect(scriptSection).not.toBeNull()
-    expect(scriptSection?.contains(answersLine)).toBe(true)
-    // Above the frames: the line comes before the list in the page's order.
-    expect(
-      answersLine.compareDocumentPosition(frames) &
-        Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy()
-  })
-
-  it("shows nothing extra above an old brief's script", async () => {
-    const item = briefItem({
-      id: "b_1",
-      topic: "Why octopuses have three hearts",
-      card: scriptReadyCard(3),
-    })
-    const { brief, removedFacts } = octopusBrief(item.topic)
-    serve([item], {
-      b_1: briefDetail(item, brief, removedFacts, sampleScript(3)),
-    })
-    renderWithQuery(<BoardPage />)
-    const panel = await openPanel(item.topic)
-
-    await within(panel).findByRole("list", { name: "Script" })
-    expect(within(panel).queryByText(/^Answers:/)).toBeNull()
   })
 })

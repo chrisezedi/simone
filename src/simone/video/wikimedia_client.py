@@ -13,10 +13,14 @@ Every request sends a generic User-Agent (Wikimedia asks automated clients for o
 personal details. Requests are polite (Wikimedia's API etiquette): one at a time, at least a
 second apart, through one limiter shared by every call, downloads included; API calls send
 ``maxlag=5``, so a lagging server answers "maxlag" instead of working harder. A 429 or a maxlag
-answer waits as long as its Retry-After says (or backs off) and is tried again, under the retry
-rules of Simone's other clients; after 3 tries the frame gives up on Wikimedia.
+answer waits as long as its Retry-After says (or backs off) and is tried again; a "search is too
+busy" answer (Commons overloaded by everyone at once) waits 20 seconds unless Commons says
+otherwise, then is tried again. These follow the retry rules of Simone's other clients; after 3
+tries the frame gives up on Wikimedia. A download answered 429 or 503 is retried the same way
+(``download_photo`` then says Commons is unavailable; ``download`` returns ``None``); any other
+failed download isn't retried.
 
-``commons_file_problem`` holds the rules a file must pass before the picking model sees it:
+``commons_file_problem`` holds the rules a file must pass before it is used:
 only CC0, public domain and CC BY (owner decision: no BY-SA, NC, ND, GFDL or fair use); no
 restriction except the "personality" warning (owner, 2026-12-04: it is on almost every photo of
 a living person); no satire, caricature, montage or retouched categories; and no photo taken
@@ -29,6 +33,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 import httpx2
@@ -41,24 +46,49 @@ from simone.llm.client import (
     retry_after_seconds,
 )
 from simone.video.frame_subjects import Era, SubjectKind
-from simone.video.openverse_client import MAX_DOWNLOAD_BYTES, DownloadedFile
 
 logger = logging.getLogger(__name__)
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 USER_AGENT = "Simone-video/0.1 (personal research project)"
+MAX_DOWNLOAD_BYTES = 25_000_000  # a photo bigger than this is skipped
+MAX_VIDEO_DOWNLOAD_BYTES = 80_000_000  # a card's video, in its 720p or 1080p version
+# A card's video must be at least 720p: the card is 920 px wide, a 480p video looks soft.
+SMALLEST_CARD_VIDEO_WIDTH_PX = 1280
+LARGEST_CARD_VIDEO_WIDTH_PX = 1920
+# Commons makes a still of a video at any second, but only at its standard thumbnail widths.
+VIDEO_STILL_WIDTH_PX = 500
+
+
+@dataclass(frozen=True)
+class DownloadedFile:
+    data: bytes
+    content_type: str | None
+
+
 TIMEOUT_SECONDS = 30.0
 MIN_SECONDS_BETWEEN_REQUESTS = 1.0
 MAXLAG_SECONDS = "5"  # Wikimedia's recommended value for automated clients
+# Commons' search answers "too busy" when it has too much work from everyone at once; it is
+# usually free again within a minute, so wait this long before each of the next tries.
+SEARCH_TOO_BUSY_WAIT_SECONDS = 20.0
 ENTITY_SEARCH_RESULTS = 7
-DEPICTS_SEARCH_RESULTS = 5  # a few: the picking model sees at most 8 candidates in all
+DEPICTS_SEARCH_RESULTS = 5  # a few: the first that passes the rules and downloads is used
+GENERIC_PHOTO_RESULTS = 20  # more: a search for something generic finds more that don't fit
+# Commons' licence categories for CC BY, CC0 and public domain, "|" meaning any of them.
+ALLOWED_LICENCE_CATEGORIES = (
+    "CC-BY-4.0|CC-BY-3.0|CC-BY-2.5|CC-BY-2.0|CC-Zero|PD-self|PD-user|PD-author|PD-USGov"
+)
 SCALED_WIDTH_PX = 1080
 MIN_SHORT_SIDE_PX = 600
 EARLIEST_MODERN_YEAR = 2000
 EXTMETADATA_FIELDS = (
     "LicenseShortName|LicenseUrl|Restrictions|Categories|DateTimeOriginal|Artist|ObjectName"
+    "|ImageDescription"
 )
+# A download answered with one of these is waited for and tried again (Commons is busy).
+DOWNLOAD_BUSY_STATUSES = frozenset({429, 503})
 BITMAP_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 LOGO_TYPES = BITMAP_TYPES | {"image/svg+xml"}  # Commons scales an SVG logo to a PNG
 
@@ -262,11 +292,23 @@ class _ImageInfo(_Lenient):
     extmetadata: dict[str, _MetadataValue] = {}
 
 
+class _Derivative(_Lenient):
+    src: str = ""
+    type: str = ""
+    width: int | None = None
+
+
+class _VideoInfo(_ImageInfo):
+    duration: float | None = None
+    derivatives: list[_Derivative] = []
+
+
 class _Page(_Lenient):
     title: str
     index: int = 0
     missing: bool = False
     imageinfo: list[_ImageInfo] = []
+    videoinfo: list[_VideoInfo] = []
 
 
 class _Query(_Lenient):
@@ -289,7 +331,7 @@ class _ApiErrorAnswer(_Lenient):
 
 
 class CommonsFile(BaseModel):
-    """One Commons file, with what the rules, the picking model and the credits need."""
+    """One Commons file, with what the rules and the credits need."""
 
     title: str  # "File:..."
     page_url: str  # the file's page on Commons, for the credits
@@ -304,6 +346,23 @@ class CommonsFile(BaseModel):
     categories: list[str]
     date_taken: str | None  # DateTimeOriginal, as written on the file page
     is_logo: bool  # a P154 logo, allowed only for organisations as a last resort
+    description: str = ""  # ImageDescription, HTML stripped; "" when the page has none
+
+
+@dataclass(frozen=True)
+class CommonsVideo:
+    """A Commons video a card may play: its file page (licence, creator, description), its
+    length, the version to download (720p to 1080p wide) and where its stills are made."""
+
+    file: CommonsFile  # picture_url is a still from its start
+    seconds: float
+    download_url: str
+    still_url_pattern: str  # "{second}" in it is replaced by the second of the still
+
+    def still_at(self, second: float) -> str:
+        """The still's address; Commons only takes whole seconds (a fraction gives its
+        default still)."""
+        return self.still_url_pattern.replace("{second}", str(max(int(second), 0)))
 
 
 class WikimediaUnavailableError(Exception):
@@ -318,6 +377,20 @@ def commons_file_problem(file: CommonsFile, era: Era) -> str | None:
     allowed_types = LOGO_TYPES if file.is_logo else BITMAP_TYPES
     if file.mime not in allowed_types:
         return f"not a photo ({file.mime or 'unknown type'})"
+    return _rights_problem(file, era)
+
+
+def commons_video_problem(file: CommonsFile, era: Era) -> str | None:
+    """Why a video can't be used (the photo rules, without the photo file types), or
+    ``None``."""
+    if not file.mime.startswith(("video/", "application/ogg")):
+        return f"not a video ({file.mime or 'unknown type'})"
+    return _rights_problem(file, era)
+
+
+def _rights_problem(file: CommonsFile, era: Era) -> str | None:
+    """The rules every Commons file must pass: an allowed licence, no restriction, not satire
+    or edited, not old for a modern line, and not too small."""
     if not _is_allowed_licence(file.licence_name):
         return f"licence not allowed: {file.licence_name or 'none given'}"
     restrictions = [r.strip() for r in file.restrictions.split("|") if r.strip()]
@@ -366,6 +439,14 @@ def description_fits_kind(description: str, kind: SubjectKind) -> bool:
     )
 
 
+def description_says(description: str, what_it_is: str) -> bool:
+    """Whether every word of ``what_it_is`` (or its plural) is a whole word of the description:
+    "football stadium" fits "football stadium in Fulham, London"; "dam" doesn't fit "Damascus"."""
+    text = description.casefold()
+    words = re.findall(r"\w+", what_it_is.casefold())
+    return bool(words) and all(re.search(rf"\b{re.escape(word)}(s|es)?\b", text) for word in words)
+
+
 # --- the client ---------------------------------------------------------------------------------
 
 
@@ -389,6 +470,44 @@ class WikimediaClient:
     def find_entity(self, name: str, kind: SubjectKind) -> WikidataEntity | None:
         """The top match whose description fits ``kind``; failing that, a match whose label is
         exactly ``name``; otherwise ``None`` (a wrong entity would show the wrong picture)."""
+        entities = self._entities_named(name)
+        for entity in entities:
+            if description_fits_kind(entity.description, kind):
+                return entity
+        for entity in entities:
+            if entity.label.casefold() == name.strip().casefold():
+                return entity
+        return None
+
+    def find_entity_described_as(self, name: str, what_it_is: str) -> WikidataEntity | None:
+        """The top match whose description says what it is ("Stamford Bridge" described as a
+        "football stadium", not the village); failing that, the one entry named exactly
+        ``name``; otherwise ``None`` (a wrong entity would show the wrong place).
+
+        A name that carries what it is ("Pantanal wetlands") may find nothing, as Wikidata's
+        label is just "Pantanal": it is searched again without those words, and only an entry
+        described as what it is counts then (the bare "Pantanal" is also a town)."""
+        alternatives = [word.strip() for word in what_it_is.split(",") if word.strip()]
+        entities = self._entities_named(name)
+        # "museum, research station, harbour": any of the plan's words may fit, the first entry
+        # (Wikidata's best match) that fits one wins.
+        for entity in entities:
+            if any(description_says(entity.description, word) for word in alternatives):
+                return entity
+        # The plan's word may not be Wikidata's ("post office" for a harbour): an exact name
+        # still counts, but only when one entry has it ("Stamford Bridge" has two).
+        exact = [e for e in entities if e.label.casefold() == name.strip().casefold()]
+        if len(exact) == 1:
+            return exact[0]
+        shorter_name = _without_words_of(name, alternatives)
+        if entities or not shorter_name or shorter_name == name.strip():
+            return None
+        for entity in self._entities_named(shorter_name):
+            if any(description_says(entity.description, word) for word in alternatives):
+                return entity
+        return None
+
+    def _entities_named(self, name: str) -> list[WikidataEntity]:
         params = {
             "action": "wbsearchentities",
             "search": name,
@@ -399,14 +518,7 @@ class WikimediaClient:
             "format": "json",
         }
         found = self._get(WIKIDATA_API, params, _EntitySearch).search
-        entities = [e for e in found if not _is_not_an_entity(e.description)]
-        for entity in entities:
-            if description_fits_kind(entity.description, kind):
-                return entity
-        for entity in entities:
-            if entity.label.casefold() == name.strip().casefold():
-                return entity
-        return None
+        return [e for e in found if not _is_not_an_entity(e.description)]
 
     def image_files(self, qid: str, image_property: ImageProperty) -> list[str]:
         """The file names in the entity's P18 (image) or P154 (logo), preferred ones first."""
@@ -450,17 +562,89 @@ class WikimediaClient:
         pages = sorted(self._get(COMMONS_API, params, _QueryAnswer).query.pages, key=_index)
         return _commons_files(pages, is_logo=False)
 
+    def photos_of(self, search_words: str, limit: int = GENERIC_PHOTO_RESULTS) -> list[CommonsFile]:
+        """Bitmap files on Commons that a search for something generic finds ("hydroelectric
+        dam"), in search order, only among files under a licence the rules allow (most good
+        Commons photos are CC BY-SA, which the owner ruled out): the rules still check each."""
+        params = {
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": f"{search_words} incategory:{ALLOWED_LICENCE_CATEGORIES} filetype:bitmap",
+            "gsrnamespace": "6",
+            "gsrlimit": str(limit),
+            **_imageinfo_params(),
+        }
+        pages = sorted(self._get(COMMONS_API, params, _QueryAnswer).query.pages, key=_index)
+        return _commons_files(pages, is_logo=False)
+
+    def videos_of(
+        self, search_words: str, limit: int = GENERIC_PHOTO_RESULTS
+    ) -> list[CommonsVideo]:
+        """Video files on Commons that a search finds, in search order, only among files under a
+        licence the rules allow, and only those with a version 720p to 1080p wide (the rules
+        still check each)."""
+        params = {
+            "action": "query",
+            "generator": "search",
+            "gsrsearch": f"{search_words} incategory:{ALLOWED_LICENCE_CATEGORIES} filetype:video",
+            "gsrnamespace": "6",
+            "gsrlimit": str(limit),
+            "prop": "videoinfo",
+            "viprop": "url|size|mime|extmetadata|derivatives",
+            "viurlwidth": str(VIDEO_STILL_WIDTH_PX),
+            "viextmetadatafilter": EXTMETADATA_FIELDS,
+            "format": "json",
+            "formatversion": "2",
+        }
+        pages = sorted(self._get(COMMONS_API, params, _QueryAnswer).query.pages, key=_index)
+        found = [_commons_video(page) for page in pages]
+        return [video for video in found if video is not None]
+
+    def download_video(self, url: str) -> bytes | None:
+        """Download a video version; ``None`` when it can't be fetched or is too big. Raises
+        ``WikimediaUnavailableError`` when Commons stays busy."""
+        outcome = call_with_retry_rules(
+            lambda: self._download_once(url, most_bytes=MAX_VIDEO_DOWNLOAD_BYTES),
+            sleep=self._sleep,
+        )
+        if isinstance(outcome, CallFailure):
+            raise WikimediaUnavailableError(outcome.detail)
+        return outcome.data if outcome is not None else None
+
     def download(self, url: str) -> DownloadedFile | None:
-        """Download a picture; ``None`` when it can't be fetched (the caller falls back)."""
+        """Download a picture; ``None`` when it can't be fetched (the caller falls back), Commons
+        staying busy included."""
+        try:
+            return self.download_photo(url)
+        except WikimediaUnavailableError:
+            return None
+
+    def download_photo(self, url: str) -> DownloadedFile | None:
+        """Download a picture, waiting and trying again (3 tries in all) while Commons answers
+        429 or 503. Raises ``WikimediaUnavailableError`` when it is still busy after that;
+        returns ``None`` when the picture can't be fetched for any other reason."""
+        outcome = call_with_retry_rules(lambda: self._download_once(url), sleep=self._sleep)
+        if isinstance(outcome, CallFailure):
+            logger.warning("couldn't download %s: %s", url, outcome.detail)
+            raise WikimediaUnavailableError(outcome.detail)
+        return outcome
+
+    def _download_once(
+        self, url: str, most_bytes: int = MAX_DOWNLOAD_BYTES
+    ) -> DownloadedFile | CallFailure | None:
         try:
             response = self._paced_get(url, params=None, follow_redirects=True)
         except httpx2.TransportError as error:
             logger.warning("couldn't download %s: %s", url, type(error).__name__)
             return None
+        if response.status_code in DOWNLOAD_BUSY_STATUSES:
+            detail = f"download status {response.status_code}"
+            wait = retry_after_seconds(response.headers)
+            return CallFailure("http", detail, response.status_code, "transient", wait)
         if response.status_code != 200:
             logger.warning("couldn't download %s: status %s", url, response.status_code)
             return None
-        if len(response.content) > MAX_DOWNLOAD_BYTES:
+        if len(response.content) > most_bytes:
             logger.warning("didn't use %s: %d bytes is too big", url, len(response.content))
             return None
         return DownloadedFile(
@@ -518,11 +702,19 @@ class WikimediaClient:
 
 
 def _api_error_failure(api_error: _ApiErrorBody, wait: float | None) -> CallFailure:
-    """A lagging server ("maxlag") is waited for and tried again; any other error isn't."""
+    """A lagging server ("maxlag") or a too-busy search is waited for and tried again; any
+    other error isn't."""
     detail = f"API error {api_error.code}: {api_error.info}"[:200]
     if api_error.code == "maxlag":
         return CallFailure("http", detail, 200, "transient", wait)
+    if _is_search_too_busy(api_error.code):
+        return CallFailure("http", detail, 200, "transient", wait or SEARCH_TOO_BUSY_WAIT_SECONDS)
     return CallFailure("bad_request", detail, 200, "never")
+
+
+def _is_search_too_busy(error_code: str) -> bool:
+    """Commons' search is overloaded: "cirrussearch-too-busy-error" and its relatives."""
+    return error_code.startswith("cirrussearch-") and "too-busy" in error_code
 
 
 def _imageinfo_params() -> dict[str, str]:
@@ -538,6 +730,18 @@ def _imageinfo_params() -> dict[str, str]:
 
 def _index(page: _Page) -> int:
     return page.index
+
+
+def _without_words_of(name: str, what_it_is: Sequence[str]) -> str:
+    """The name without the words that say what it is (or their plurals): "Pantanal wetlands"
+    described as a "wetland" -> "Pantanal"."""
+    said = {word for phrase in what_it_is for word in re.findall(r"\w+", phrase.casefold())}
+    kept = [
+        word
+        for word in name.split()
+        if not any(re.fullmatch(rf"{re.escape(s)}(s|es)?", word.casefold()) for s in said)
+    ]
+    return " ".join(kept)
 
 
 def _is_not_an_entity(description: str) -> bool:
@@ -571,9 +775,54 @@ def _commons_files(pages: Sequence[_Page], *, is_logo: bool) -> list[CommonsFile
                 categories=[c for c in _metadata_text(info, "Categories").split("|") if c],
                 date_taken=_metadata_text(info, "DateTimeOriginal") or None,
                 is_logo=is_logo,
+                description=_metadata_text(info, "ImageDescription"),
             )
         )
     return files
+
+
+def _commons_video(page: _Page) -> CommonsVideo | None:
+    """A searched video page as a ``CommonsVideo``; ``None`` when it has no version 720p to
+    1080p wide, no length or no still."""
+    if page.missing or not page.videoinfo:
+        return None
+    info = page.videoinfo[0]
+    if not info.duration or not info.thumburl or not info.width or not info.height:
+        return None
+    download_url = _card_video_version(info)
+    if download_url is None:
+        return None
+    still = info.thumburl.split("?", 1)[0]
+    prefix = f"/{VIDEO_STILL_WIDTH_PX}px-"
+    if prefix not in still:
+        return None
+    file = _commons_files([page.model_copy(update={"imageinfo": [info]})], is_logo=False)
+    if not file:
+        return None
+    return CommonsVideo(
+        file=file[0].model_copy(update={"width": info.width, "height": info.height}),
+        seconds=info.duration,
+        download_url=download_url,
+        still_url_pattern=still.replace(prefix, f"/{VIDEO_STILL_WIDTH_PX}px-seek%3D{{second}}-"),
+    )
+
+
+def _card_video_version(info: _VideoInfo) -> str | None:
+    """The original when it is 720p to 1080p wide, else Commons' own version that is; the
+    smallest such one, to keep the download small."""
+    choices: list[tuple[int, str]] = [
+        (derivative.width, derivative.src)
+        for derivative in info.derivatives
+        if derivative.width and derivative.src and derivative.type.startswith("video/webm")
+    ]
+    if info.width and info.url:
+        choices.append((info.width, info.url))
+    fitting = [
+        (width, url)
+        for width, url in choices
+        if SMALLEST_CARD_VIDEO_WIDTH_PX <= width <= LARGEST_CARD_VIDEO_WIDTH_PX
+    ]
+    return min(fitting)[1] if fitting else None
 
 
 def _metadata_text(info: _ImageInfo, field_name: str) -> str:

@@ -3,8 +3,8 @@
 import { type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { getOneBriefsBriefIdGet, listAllBriefsGet, type Options, postBriefBriefsPost, postScriptBriefsBriefIdScriptPost } from '../sdk.gen';
-import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse } from '../types.gen';
+import { getOneBriefsBriefIdGet, getVideoFileBriefsBriefIdVideoFileGet, listAllBriefsGet, type Options, postBriefBriefsPost, postScriptBriefsBriefIdScriptPost, postShowInFolderBriefsBriefIdVideoShowInFolderPost, postStopVideoBriefsBriefIdVideoStopPost, postVideoBriefsBriefIdVideoPost } from '../sdk.gen';
+import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostError, PostStopVideoBriefsBriefIdVideoStopPostResponse, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostError, PostVideoBriefsBriefIdVideoPostResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -153,6 +153,26 @@ export const postScriptBriefsBriefIdScriptPostMutation = (options?: Partial<Opti
     return mutationOptions;
 };
 
+/**
+ * Post Video
+ *
+ * Make a board brief's video, or continue a failed one (the board's Make video and
+ * Retry buttons, and ``make_video``). It waits its turn in the video lane.
+ */
+export const postVideoBriefsBriefIdVideoPostMutation = (options?: Partial<Options<PostVideoBriefsBriefIdVideoPostData>>): UseMutationOptions<PostVideoBriefsBriefIdVideoPostResponse, PostVideoBriefsBriefIdVideoPostError, Options<PostVideoBriefsBriefIdVideoPostData>> => {
+    const mutationOptions: UseMutationOptions<PostVideoBriefsBriefIdVideoPostResponse, PostVideoBriefsBriefIdVideoPostError, Options<PostVideoBriefsBriefIdVideoPostData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await postVideoBriefsBriefIdVideoPost({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
 export const getOneBriefsBriefIdGetQueryKey = (options: Options<GetOneBriefsBriefIdGetData>) => createQueryKey('getOneBriefsBriefIdGet', options);
 
 /**
@@ -170,3 +190,62 @@ export const getOneBriefsBriefIdGetOptions = (options: Options<GetOneBriefsBrief
     },
     queryKey: getOneBriefsBriefIdGetQueryKey(options)
 });
+
+/**
+ * Post Stop Video
+ *
+ * The board's Stop button: a waiting video stops at once, a video being made at its
+ * job's next check (between paid calls).
+ */
+export const postStopVideoBriefsBriefIdVideoStopPostMutation = (options?: Partial<Options<PostStopVideoBriefsBriefIdVideoStopPostData>>): UseMutationOptions<PostStopVideoBriefsBriefIdVideoStopPostResponse, PostStopVideoBriefsBriefIdVideoStopPostError, Options<PostStopVideoBriefsBriefIdVideoStopPostData>> => {
+    const mutationOptions: UseMutationOptions<PostStopVideoBriefsBriefIdVideoStopPostResponse, PostStopVideoBriefsBriefIdVideoStopPostError, Options<PostStopVideoBriefsBriefIdVideoStopPostData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await postStopVideoBriefsBriefIdVideoStopPost({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+export const getVideoFileBriefsBriefIdVideoFileGetQueryKey = (options: Options<GetVideoFileBriefsBriefIdVideoFileGetData>) => createQueryKey('getVideoFileBriefsBriefIdVideoFileGet', options);
+
+/**
+ * Get Video File
+ *
+ * The made video, for the panel's player (Range requests let it seek).
+ */
+export const getVideoFileBriefsBriefIdVideoFileGetOptions = (options: Options<GetVideoFileBriefsBriefIdVideoFileGetData>) => queryOptions<GetVideoFileBriefsBriefIdVideoFileGetResponse, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ReturnType<typeof getVideoFileBriefsBriefIdVideoFileGetQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await getVideoFileBriefsBriefIdVideoFileGet({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: getVideoFileBriefsBriefIdVideoFileGetQueryKey(options)
+});
+
+/**
+ * Post Show In Folder
+ *
+ * Open Finder with the made video selected (the panel's Show in folder button).
+ */
+export const postShowInFolderBriefsBriefIdVideoShowInFolderPostMutation = (options?: Partial<Options<PostShowInFolderBriefsBriefIdVideoShowInFolderPostData>>): UseMutationOptions<PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, Options<PostShowInFolderBriefsBriefIdVideoShowInFolderPostData>> => {
+    const mutationOptions: UseMutationOptions<PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, Options<PostShowInFolderBriefsBriefIdVideoShowInFolderPostData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await postShowInFolderBriefsBriefIdVideoShowInFolderPost({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};

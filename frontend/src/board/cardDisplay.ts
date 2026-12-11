@@ -60,6 +60,42 @@ const STATE_DISPLAY: Record<CardState, StateDisplay> = {
     word: "Script ready",
     spoken: "script ready",
   },
+  waiting_for_video: {
+    tone: "orange",
+    icon: "spinner",
+    word: "Waiting for another video…",
+    spoken: "waiting for another video",
+  },
+  making_video: {
+    tone: "orange",
+    icon: "spinner",
+    word: "Making video",
+    spoken: "making the video",
+  },
+  stopping_video: {
+    tone: "orange",
+    icon: "spinner",
+    word: "Stopping…",
+    spoken: "stopping the video",
+  },
+  video_failed: {
+    tone: "grey",
+    icon: "warning",
+    word: "Video failed",
+    spoken: "video failed",
+  },
+  video_ready: {
+    tone: "green",
+    icon: "check",
+    word: "Video ready",
+    spoken: "video ready",
+  },
+  video_missing: {
+    tone: "grey",
+    icon: "warning",
+    word: "Video file missing",
+    spoken: "video file missing",
+  },
 }
 
 export const UNKNOWN_DISPLAY: StateDisplay = {
@@ -73,6 +109,7 @@ const COLUMNS: Record<CardColumn, true> = {
   researching: true,
   brief_ready: true,
   script_ready: true,
+  video_ready: true,
 }
 
 /** The states whose brief passed: the brief stays readable in every one of them. */
@@ -81,12 +118,33 @@ const PASSED_BRIEF_STATES: ReadonlySet<string> = new Set<CardState>([
   "writing_script",
   "script_failed",
   "script_ready",
+  "waiting_for_video",
+  "making_video",
+  "stopping_video",
+  "video_failed",
+  "video_ready",
+  "video_missing",
 ])
 
 /** The states with work in progress, which the board polls (`GET /briefs?active=true`). */
 const ACTIVE_STATES: ReadonlySet<string> = new Set<CardState>([
   "running",
   "writing_script",
+  "waiting_for_video",
+  "making_video",
+  "stopping_video",
+])
+
+/** Research and script writing share the server's run slots; videos have a lane of their own. */
+const RESEARCH_SLOT_STATES: ReadonlySet<string> = new Set<CardState>([
+  "running",
+  "writing_script",
+])
+
+/** The states whose card shows a step: research running, or a video being made. */
+const STEP_STATES: ReadonlySet<string> = new Set<CardState>([
+  "running",
+  "making_video",
 ])
 
 // The API's JSON isn't validated when it arrives, so a value outside the generated unions (an old
@@ -104,9 +162,19 @@ export function hasPassedBrief(state: string): boolean {
   return PASSED_BRIEF_STATES.has(state)
 }
 
-/** Something is in progress on the card: research running, or a script being written. */
+/** Something is in progress on the card: research, a script, or a video waiting or being made. */
 export function isActiveState(state: string): boolean {
   return ACTIVE_STATES.has(state)
+}
+
+/** The card is using one of the server's research and script slots (Add topic's "N running"). */
+export function takesAResearchSlot(state: string): boolean {
+  return RESEARCH_SLOT_STATES.has(state)
+}
+
+/** The card shows its progress as a step: "Step 4 of 7: Finding pictures". */
+export function showsSteps(state: string): boolean {
+  return STEP_STATES.has(state)
 }
 
 export type ScriptAction = "Write script" | "Retry"
@@ -116,6 +184,27 @@ export function scriptActionFor(state: string): ScriptAction | null {
   if (state === "ready") return "Write script"
   if (state === "script_failed") return "Retry"
   return null
+}
+
+export type VideoAction = "Make video" | "Retry (allows $4 more)"
+
+/**
+ * The card's video button: Make video on a script-ready card with no video yet, and Retry on a
+ * failed or stopped video (it continues where it stopped, allowing $4 more).
+ */
+export function videoActionFor(state: string): VideoAction | null {
+  if (state === "script_ready") return "Make video"
+  if (state === "video_failed") return "Retry (allows $4 more)"
+  return null
+}
+
+export type StopAction = "Stop"
+
+/** The card's Stop button, while its video waits or is being made (not once Stop was pressed). */
+export function stopActionFor(state: string): StopAction | null {
+  return state === "waiting_for_video" || state === "making_video"
+    ? "Stop"
+    : null
 }
 
 export function displayFor(state: string): StateDisplay {
@@ -130,24 +219,22 @@ export function columnFor(column: string, state: string): CardColumn {
 type BadgeInput = { state: string; step: CardStep | null }
 
 export function badgeText({ state, step }: BadgeInput): string {
-  if (state === "running") {
-    return step === null
-      ? "Waiting to start"
-      : `Step ${step.number} of ${step.total}: ${step.label}`
-  }
+  if (showsSteps(state) && step !== null)
+    return `Step ${step.number} of ${step.total}: ${step.label}`
+  if (state === "running") return "Waiting to start"
   return displayFor(state).word
 }
 
 /**
- * A card's name for screen readers: its topic and state, and the step while it runs, e.g.
- * "Octopus brains: running, step 3 of 8, Extracting claims".
+ * A card's name for screen readers: its topic and state, and the step while it runs or its video
+ * is made, e.g. "Octopus brains: running, step 3 of 8, Extracting claims".
  */
 export function cardLabel(topic: string, { state, step }: BadgeInput): string {
   const spoken = displayFor(state).spoken
-  if (state !== "running") return `${topic}: ${spoken}`
-  return step === null
-    ? `${topic}: ${spoken}, waiting to start`
-    : `${topic}: ${spoken}, step ${step.number} of ${step.total}, ${step.label}`
+  if (showsSteps(state) && step !== null)
+    return `${topic}: ${spoken}, step ${step.number} of ${step.total}, ${step.label}`
+  if (state === "running") return `${topic}: ${spoken}, waiting to start`
+  return `${topic}: ${spoken}`
 }
 
 /** The Researching filter. Unknown cards only show under All. */
@@ -175,19 +262,38 @@ export function passesFilter(
   return filter === "all" || state === filter
 }
 
-/** The header's plain-words summary, e.g. "2 researching, 1 brief ready, 1 script ready". */
+function counted(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`
+}
+
+/**
+ * The header's plain-words summary, e.g. "2 researching, 1 brief ready, 1 script ready, 1 video
+ * being made". The video counts only show when there are some.
+ */
 export function boardSummary(
   researching: number,
   briefsReady: number,
-  scriptsReady: number
+  scriptsReady: number,
+  videosBeingMade: number = 0,
+  videosReady: number = 0
 ): string {
-  if (researching === 0 && briefsReady === 0 && scriptsReady === 0)
+  if (
+    researching + briefsReady + scriptsReady + videosBeingMade + videosReady ===
+    0
+  )
     return "Nothing on the board yet"
-  const briefs =
-    briefsReady === 1 ? "1 brief ready" : `${briefsReady} briefs ready`
-  const scripts =
-    scriptsReady === 1 ? "1 script ready" : `${scriptsReady} scripts ready`
-  return `${researching} researching, ${briefs}, ${scripts}`
+  const parts = [
+    `${researching} researching`,
+    counted(briefsReady, "brief ready", "briefs ready"),
+    counted(scriptsReady, "script ready", "scripts ready"),
+  ]
+  if (videosBeingMade > 0)
+    parts.push(
+      counted(videosBeingMade, "video being made", "videos being made")
+    )
+  if (videosReady > 0)
+    parts.push(counted(videosReady, "video ready", "videos ready"))
+  return parts.join(", ")
 }
 
 /** Who asked the question a brief answers, as the API names them. */

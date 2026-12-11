@@ -1,5 +1,7 @@
 """Tests for the Alembic migrations, run against the real test database."""
 
+from decimal import Decimal
+
 import pytest
 import sqlalchemy as sa
 from alembic import command
@@ -26,6 +28,7 @@ ENUMS = {
     "script_status",
     "video_status",
     "video_step",
+    "video_style",
 }
 CHECKS = {
     "briefs": {
@@ -56,7 +59,9 @@ CHECKS = {
         "ck_videos_step_iff_making",
         "ck_videos_failed_fields_iff_failed",
         "ck_videos_outputs_iff_ready",
-        "ck_videos_finished_iff_not_making",
+        "ck_videos_finished_iff_done",
+        "ck_videos_chapters",
+        "ck_videos_costs",
     },
 }
 INDEXES = {
@@ -426,3 +431,121 @@ def test_0009_adds_the_angle_columns_keeping_old_rows_and_downgrade_removes_them
     with blank_engine.connect() as connection:
         ids = connection.execute(sa.text("SELECT id FROM briefs")).scalars().all()
     assert ids == ["b1"]
+
+
+VIDEO_3D_COLUMNS = {
+    "style",
+    "chapter_count",
+    "chapters_done",
+    "cost_anthropic_usd",
+    "cost_openrouter_usd",
+    "cost_limit_usd",
+    "stop_requested",
+}
+
+
+def _videos_columns(engine: sa.Engine) -> set[str]:
+    return {str(column["name"]) for column in sa.inspect(engine).get_columns("videos")}
+
+
+def _photo_video_rows(engine: sa.Engine) -> None:
+    """A ready and a failed photo video, as 0008 stored them."""
+    with engine.begin() as connection:
+        for brief_id in ("b1", "b2"):
+            connection.execute(
+                sa.text(
+                    "INSERT INTO briefs (id, topic, origin, status, passed, brief, schema_version)"
+                    " VALUES (:id, 'Why is the sky blue?', 'api', 'complete', true, '{}', 2)"
+                ),
+                {"id": brief_id},
+            )
+            connection.execute(
+                sa.text(
+                    "INSERT INTO scripts (brief_id, status, prompt_name) "
+                    "VALUES (:id, 'writing', 'scriptwriter/write_script')"
+                ),
+                {"id": brief_id},
+            )
+        connection.execute(
+            sa.text(
+                "INSERT INTO videos (brief_id, script_id, status, working_dir, folder_path, "
+                "video_path, credits, cost_usd, finished_at) SELECT 'b1', id, 'ready', '/w/b1', "
+                "'/v', '/v/video.mp4', '[]', 0.40, now() FROM scripts WHERE brief_id = 'b1'"
+            )
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO videos (brief_id, script_id, status, failed_step, failure_reason, "
+                "working_dir, finished_at) SELECT 'b2', id, 'failed', 'finding_pictures', "
+                "'Interrupted', '/w/b2', now() FROM scripts WHERE brief_id = 'b2'"
+            )
+        )
+
+
+def test_0010_makes_videos_3d_keeping_photo_rows_and_downgrade_restores_them(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0009")
+    _photo_video_rows(blank_engine)
+
+    command.upgrade(alembic_config, "0010")
+    assert _videos_columns(blank_engine) >= VIDEO_3D_COLUMNS
+    with blank_engine.begin() as connection:
+        rows = connection.execute(
+            sa.text(
+                "SELECT brief_id, style, status, failed_step, cost_anthropic_usd, "
+                "cost_openrouter_usd, cost_limit_usd, stop_requested FROM videos ORDER BY brief_id"
+            )
+        ).all()
+        assert [tuple(row) for row in rows] == [
+            ("b1", "photo", "ready", None, 0, Decimal("0.4000"), Decimal("3.0000"), False),
+            ("b2", "photo", "failed", "voicing", 0, 0, Decimal("3.0000"), False),
+        ]
+        # A 3D video can wait its turn, and is on one of the 3D steps while making.
+        connection.execute(
+            sa.text(
+                "UPDATE videos SET status = 'waiting', failed_step = NULL, "
+                "failure_reason = NULL, finished_at = NULL WHERE brief_id = 'b2'"
+            )
+        )
+        connection.execute(
+            sa.text(
+                "UPDATE videos SET status = 'making', "
+                "current_step = 'writing_chapters', chapter_count = 6, "
+                "chapters_done = 2, folder_path = NULL, video_path = NULL, "
+                "credits = NULL, finished_at = NULL WHERE brief_id = 'b1'"
+            )
+        )
+
+    with pytest.raises(Exception, match="waiting or on a 3D step"):
+        command.downgrade(alembic_config, "0009")
+    with blank_engine.begin() as connection:
+        connection.execute(sa.text("DELETE FROM videos WHERE brief_id = 'b1'"))
+        connection.execute(
+            sa.text(
+                "UPDATE videos SET status = 'failed', failed_step = 'voicing', "
+                "failure_reason = 'Interrupted', finished_at = now()"
+            )
+        )
+
+    command.downgrade(alembic_config, "0009")
+    assert not VIDEO_3D_COLUMNS & _videos_columns(blank_engine)
+    with blank_engine.connect() as connection:
+        kept = connection.execute(sa.text("SELECT brief_id, failed_step FROM videos")).all()
+    assert [tuple(row) for row in kept] == [("b2", "voicing")]
+
+
+def test_0011_adds_part_names_and_downgrade_removes_them(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0009")
+    _photo_video_rows(blank_engine)
+    command.upgrade(alembic_config, "0011")
+    assert "part_names" in _videos_columns(blank_engine)
+    with blank_engine.begin() as connection:
+        assert connection.execute(sa.text("SELECT part_names FROM videos")).scalars().all() == [
+            None,
+            None,
+        ]
+    command.downgrade(alembic_config, "0010")
+    assert "part_names" not in _videos_columns(blank_engine)

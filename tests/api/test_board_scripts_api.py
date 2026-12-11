@@ -28,10 +28,11 @@ from simone.db.scripts_repo import (
 )
 from simone.db.videos_repo import (
     VIDEO_INTERRUPTED_REASON,
+    claim_waiting_video,
     get_script_to_film,
     get_video_for_brief,
     record_video_step,
-    start_new_video,
+    start_video_on_request,
 )
 from tests.api.test_briefs_api import PINS, client_for, wait_until
 from tests.db.test_briefs_repo import make_brief
@@ -458,7 +459,7 @@ class TestBoardReads:
 
 
 class TestVideosAtStartup:
-    def test_startup_marks_a_video_left_making_as_interrupted_at_its_step(
+    def test_startup_marks_videos_left_waiting_or_making_as_interrupted(
         self, db: Engine, migrated_engine: sa.Engine
     ) -> None:
         brief_id = db.finished_brief()
@@ -466,7 +467,8 @@ class TestVideosAtStartup:
         with db.sessions() as session:
             script = get_script_to_film(session, brief_id)
             assert script is not None
-            start_new_video(session, brief_id, script_id=script.script_id, working_dir="/w")
+            start_video_on_request(session, brief_id, working_dir="/w", cost_limit_usd=3.0)
+            claim_waiting_video(session, brief_id)
             record_video_step(session, brief_id, "rendering")  # from an earlier server
 
         with client_for(migrated_engine):

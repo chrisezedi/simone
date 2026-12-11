@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 
 from simone.video.video_working_folder import (
-    VideoJobRecord,
     VideoWorkingFolder,
     copy_file_in_one_piece,
     partial_path_for,
@@ -47,26 +46,10 @@ def test_copying_in_one_piece(tmp_path: Path) -> None:
 
 def test_the_folder_lays_out_each_steps_files(tmp_path: Path) -> None:
     folder = VideoWorkingFolder(tmp_path / "b_1")
-    assert folder.picture_choice_path(7) == tmp_path / "b_1" / "pictures" / "frame-07.json"
+    assert folder.pictures_dir == tmp_path / "b_1" / "pictures"
     assert folder.voice_path == tmp_path / "b_1" / "voice.mp3"
     assert folder.timing_path == tmp_path / "b_1" / "timing.json"
     assert folder.rendered_video_path == tmp_path / "b_1" / "render" / "video.mp4"
-
-
-def test_the_job_record_adds_up_each_steps_spending(tmp_path: Path) -> None:
-    folder = VideoWorkingFolder(tmp_path / "b_1")
-    assert folder.read_job_record() == VideoJobRecord()
-
-    folder.add_spending("finding_pictures", 0.10)
-    folder.add_spending("finding_pictures", 0.05)  # a retry of the same step adds to it
-    folder.add_spending("voicing", 0.03)
-    folder.add_spending("timing", None)  # nothing paid
-    folder.record_render_seconds(41.5)
-
-    record = folder.read_job_record()
-    assert record.cost_usd_by_step == pytest.approx({"finding_pictures": 0.15, "voicing": 0.03})
-    assert record.total_cost_usd() == pytest.approx(0.18)
-    assert record.render_seconds == 41.5
 
 
 def test_emptying_and_deleting_the_folder(tmp_path: Path) -> None:

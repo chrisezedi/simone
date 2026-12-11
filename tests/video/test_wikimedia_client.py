@@ -11,12 +11,14 @@ import pytest
 
 from simone.video.frame_subjects import SubjectKind
 from simone.video.wikimedia_client import (
+    SEARCH_TOO_BUSY_WAIT_SECONDS,
     USER_AGENT,
     CommonsFile,
     WikimediaClient,
     WikimediaUnavailableError,
     commons_file_problem,
     description_fits_kind,
+    description_says,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -122,6 +124,60 @@ class TestFindingTheEntity:
         assert found is not None and found.qid == "Q8"
         assert client.find_entity("Jensen Huang", "person") is None
 
+    def test_a_named_place_takes_the_match_described_as_what_it_is(self) -> None:
+        answer = {
+            "search": [
+                {"id": "Q1", "label": "Stamford Bridge", "description": "village in Yorkshire"},
+                {
+                    "id": "Q2",
+                    "label": "Stamford Bridge",
+                    "description": "football stadium in London",
+                },
+            ]
+        }
+        client, _ = build(httpx2.Response(200, json=answer), httpx2.Response(200, json=answer))
+        found = client.find_entity_described_as("Stamford Bridge", "football stadium")
+        assert found is not None and found.qid == "Q2"
+        assert client.find_entity_described_as("Stamford Bridge", "dam") is None
+
+    def test_a_wrong_word_still_finds_the_only_entry_with_that_exact_name(self) -> None:
+        answer = {
+            "search": [
+                {
+                    "id": "Q7",
+                    "label": "Port Lockroy",
+                    "description": "natural harbour in Antarctica",
+                },
+                {"id": "Q8", "label": "Port Lockroy museum", "description": "museum"},
+            ]
+        }
+        client, _ = build(httpx2.Response(200, json=answer))
+        found = client.find_entity_described_as("Port Lockroy", "post office")
+        assert found is not None and found.qid == "Q7"
+
+    def test_a_name_with_what_it_is_in_it_is_searched_again_without_those_words(self) -> None:
+        # Wikidata finds nothing for "Pantanal wetlands"; "Pantanal" is the wetland's label.
+        nothing: dict[str, list[object]] = {"search": []}
+        shorter = {
+            "search": [
+                {"id": "Q157603", "label": "Pantanal", "description": "tropical wetland in Brazil"},
+                {"id": "Q61251303", "label": "Pantanal", "description": "town in Mexico"},
+            ]
+        }
+        client, harness = build(
+            httpx2.Response(200, json=nothing), httpx2.Response(200, json=shorter)
+        )
+        found = client.find_entity_described_as("Pantanal wetlands", "wetland")
+        assert found is not None and found.qid == "Q157603"
+        assert harness.requests[1].url.params["search"] == "Pantanal"
+
+    def test_the_shorter_name_must_be_described_as_what_it_is(self) -> None:
+        # Only the full name may count on its label alone: "Pantanal" alone is also a town.
+        nothing: dict[str, list[object]] = {"search": []}
+        shorter = {"search": [{"id": "Q1", "label": "Pantanal", "description": "town in Mexico"}]}
+        client, _ = build(httpx2.Response(200, json=nothing), httpx2.Response(200, json=shorter))
+        assert client.find_entity_described_as("Pantanal wetlands", "wetland") is None
+
     def test_disambiguation_pages_are_skipped(self) -> None:
         answer = {
             "search": [
@@ -170,7 +226,9 @@ class TestCommonsFiles:
         assert (details.width, details.height) == (1080, 1438)
         assert details.page_url.startswith("https://commons.wikimedia.org/wiki/File:")
         assert "Personality rights warning" in details.categories
+        assert details.description.startswith("Jensen Huang, founder and CEO of Nvidia")
         params = harness.requests[0].url.params
+        assert "ImageDescription" in params["iiextmetadatafilter"]
         assert params["titles"] == "File:Jensen Huang Stanford 2026-04-30 010 (cropped).jpg"
         assert params["iiurlwidth"] == "1080"
         assert harness.requests[0].headers["user-agent"] == USER_AGENT
@@ -209,6 +267,20 @@ class TestCommonsFiles:
         client, _ = build(httpx2.Response(200, json=answer))
         assert [f.title for f in client.files_depicting("Q1")] == ["File:A.jpg", "File:B.jpg"]
 
+    def test_photos_of_something_generic_are_searched_among_allowed_licences(self) -> None:
+        answer = {"query": {"pages": [_page("File:B.jpg", index=2), _page("File:A.jpg", index=1)]}}
+        client, harness = build(httpx2.Response(200, json=answer))
+        assert [f.title for f in client.photos_of("hydroelectric dam")] == [
+            "File:A.jpg",
+            "File:B.jpg",
+        ]
+        params = harness.requests[0].url.params
+        assert params["gsrsearch"] == (
+            "hydroelectric dam incategory:CC-BY-4.0|CC-BY-3.0|CC-BY-2.5|CC-BY-2.0|CC-Zero|"
+            "PD-self|PD-user|PD-author|PD-USGov filetype:bitmap"
+        )
+        assert params["gsrnamespace"] == "6"
+
     def test_a_logo_is_marked_as_one(self) -> None:
         answer = {"query": {"pages": [_page("File:NVIDIA logo.svg", mime="image/svg+xml")]}}
         client, _ = build(httpx2.Response(200, json=answer))
@@ -239,6 +311,45 @@ class TestFailures:
         assert downloaded is not None and downloaded.data == b"jpeg"
         assert harness.requests[0].headers["user-agent"] == USER_AGENT
         assert client.download("https://upload.wikimedia.org/y.jpg") is None
+        assert len(harness.requests) == 2  # a 404 isn't tried again
+
+
+class TestDownloadRetry:
+    def test_a_429_download_waits_as_long_as_retry_after_says_then_retries(self) -> None:
+        client, harness = build(
+            httpx2.Response(429, headers={"retry-after": "6"}),
+            httpx2.Response(200, content=b"jpeg", headers={"content-type": "image/jpeg"}),
+        )
+        downloaded = client.download_photo("https://upload.wikimedia.org/x.jpg")
+        assert downloaded is not None and downloaded.data == b"jpeg"
+        assert harness.sleeps == [6.0]
+
+    def test_a_503_download_backs_off_then_retries(self) -> None:
+        client, harness = build(
+            httpx2.Response(503),
+            httpx2.Response(200, content=b"jpeg", headers={"content-type": "image/jpeg"}),
+        )
+        downloaded = client.download("https://upload.wikimedia.org/x.jpg")
+        assert downloaded is not None and downloaded.data == b"jpeg"
+        assert harness.sleeps == [1.0]
+
+    def test_a_download_still_rate_limited_after_3_tries_says_commons_is_unavailable(
+        self,
+    ) -> None:
+        client, harness = build(*[httpx2.Response(429)] * 3)
+        with pytest.raises(WikimediaUnavailableError):
+            client.download_photo("https://upload.wikimedia.org/x.jpg")
+        assert len(harness.requests) == 3
+
+    def test_the_plain_download_still_returns_none_when_commons_stays_busy(self) -> None:
+        client, harness = build(*[httpx2.Response(503)] * 3)
+        assert client.download("https://upload.wikimedia.org/x.jpg") is None
+        assert len(harness.requests) == 3
+
+    def test_other_failing_statuses_are_not_retried(self) -> None:
+        client, harness = build(httpx2.Response(500))
+        assert client.download_photo("https://upload.wikimedia.org/x.jpg") is None
+        assert len(harness.requests) == 1
 
 
 class TestPacing:
@@ -283,6 +394,31 @@ class TestPacing:
         assert client.image_files("Q305177", "P18")
         assert harness.requests[0].url.params["maxlag"] == "5"
         assert harness.sent_at[1] - harness.sent_at[0] >= 5.0
+
+    def test_a_too_busy_search_waits_a_while_then_tries_again(self) -> None:
+        too_busy = httpx2.Response(
+            200,
+            json={
+                "error": {
+                    "code": "cirrussearch-too-busy-error",
+                    "info": "Search is currently too busy. Please try again later.",
+                }
+            },
+        )
+        client, harness = build(
+            too_busy, httpx2.Response(200, json=fixture("wikidata_claims_p18_jensen_huang.json"))
+        )
+        assert client.image_files("Q305177", "P18")
+        assert harness.sent_at[1] - harness.sent_at[0] >= SEARCH_TOO_BUSY_WAIT_SECONDS
+
+    def test_a_search_that_stays_too_busy_gives_up_after_a_few_tries(self) -> None:
+        too_busy = httpx2.Response(
+            200, json={"error": {"code": "cirrussearch-too-busy-error", "info": "busy"}}
+        )
+        client, harness = build(*[too_busy] * 3)
+        with pytest.raises(WikimediaUnavailableError):
+            client.image_files("Q1", "P18")
+        assert len(harness.requests) == 3
 
     def test_another_api_error_is_reported(self) -> None:
         refused = httpx2.Response(200, json={"error": {"code": "badvalue", "info": "no"}})
@@ -407,3 +543,37 @@ def test_a_description_fits_a_kind_only_on_whole_words(
     description: str, kind: SubjectKind, fits: bool
 ) -> None:
     assert description_fits_kind(description, kind) is fits
+
+
+@pytest.mark.parametrize(
+    ("description", "what_it_is", "says"),
+    [
+        ("dam in Kainji, Niger State, Nigeria", "dam", True),
+        ("capital of Syria, Damascus", "dam", False),
+        ("football stadium in Fulham, London", "football stadium", True),
+        ("multi-use stadiums in London", "football stadium", False),
+        ("largest city and former capital of Nigeria", "city", True),
+        ("anything at all", "", False),
+    ],
+)
+def test_a_description_says_what_a_place_is_only_on_whole_words(
+    description: str, what_it_is: str, says: bool
+) -> None:
+    assert description_says(description, what_it_is) is says
+
+
+def test_any_of_several_words_may_say_what_a_place_is() -> None:
+    answer = {
+        "search": [
+            {"id": "Q1", "label": "Port Lockroy", "description": "natural harbour in Antarctica"},
+            {
+                "id": "Q2",
+                "label": "Port Lockroy",
+                "description": "former research station, now a museum",
+            },
+        ]
+    }
+    client, _ = build(httpx2.Response(200, json=answer), httpx2.Response(200, json=answer))
+    found = client.find_entity_described_as("Port Lockroy", "post office, museum")
+    assert found is not None and found.qid == "Q2"
+    assert client.find_entity_described_as("Port Lockroy", "post office") is None  # two entries

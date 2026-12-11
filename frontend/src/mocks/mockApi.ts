@@ -6,6 +6,8 @@ import type {
   CardOut,
   CreateBriefResponse,
   ErrorOut,
+  MakeVideoResponse,
+  StopVideoResponse,
 } from "@/api/generated"
 
 import {
@@ -26,8 +28,14 @@ import {
   simonesAngle,
   simonesSecondAngle,
   TOTAL_STEPS,
+  VIDEO_REASONS,
+  madeVideo,
+  scriptReadyCard,
+  videoInScriptReadyCard,
+  videoReadyCard,
+  videoStep,
 } from "./fixtures"
-import { hasPassedBrief } from "@/board/cardDisplay"
+import { hasPassedBrief, isActiveState } from "@/board/cardDisplay"
 
 /**
  * Mock mode's fake API (ADR 0017): scripted flows that move through the steps on a timer, so
@@ -43,10 +51,37 @@ import { hasPassedBrief } from "@/board/cardDisplay"
  * - Simone's second angle: one topic is researched on its second try (and then fails, naming the
  *   second question), and one ready brief passed on its second try; both panels name the first
  *   angle and why it didn't work.
+ * - Videos: one card of each video state, and Make video on a script-ready card waits a moment,
+ *   steps through the 7 editorial video steps, then moves to Video ready. Stop fails a
+ *   waiting or making video with "Video stopped"; Retry on a failed one starts it again.
  */
 
 const WAIT_MS = 3000 // "Waiting to start" before step 1
 const STEP_MS = 4000
+
+/** The editorial video's step labels, as `src/simone/video/cards/card_steps.py` names them. */
+const VIDEO_STEP_LABELS = [
+  "Voicing",
+  "Timing",
+  "Planning cards",
+  "Finding pictures",
+  "Checking",
+  "Rendering",
+  "Saving",
+]
+const FINDING_PICTURES_STEP = 4
+
+/** A video asked for at `startedAt`: waiting, then one step every `STEP_MS`, then made. */
+function mockVideoCard(card: CardOut, startedAt: number, now: number): CardOut {
+  const elapsed = now - startedAt
+  if (elapsed < WAIT_MS)
+    return { ...card, state: "waiting_for_video", step: null }
+  const index = Math.floor((elapsed - WAIT_MS) / STEP_MS)
+  const label = VIDEO_STEP_LABELS[index]
+  if (label === undefined)
+    return { ...card, column: "video_ready", state: "video_ready", step: null }
+  return { ...card, state: "making_video", step: videoStep(index + 1, label) }
+}
 
 type Ending =
   | { kind: "card"; card: CardOut }
@@ -146,6 +181,39 @@ function flowItem(flow: Flow, now: number): BriefSummaryOut | RawItem {
 }
 
 /**
+ * A card that failed its checks: no brief was saved, but the facts that didn't pass are, with the
+ * judges' reasons (samples that say they are ones).
+ */
+function failedChecksBrief(item: BriefSummaryOut): BriefOut {
+  return {
+    ...briefDetail(item, null, [
+      {
+        id: "c9",
+        fact: "A sample removed fact: in mock mode every failed card gets this one.",
+        quotes: [],
+        removed_by: "Accuracy check",
+        reason: "A sample reason: the sources say something different.",
+        sources: [],
+      },
+    ]),
+    fact_check_counts: {
+      checked: 8,
+      passed: 6,
+      unsure: 1,
+      removed: 1,
+      needed: 8,
+    },
+    unsure_facts: [
+      {
+        id: "c3",
+        fact: "A sample unsure fact: in mock mode every failed card gets this one.",
+        reason: "A sample reason: only one source mentions it.",
+      },
+    ],
+  }
+}
+
+/**
  * The brief behind a ready card. The seeded octopus brief is written out in full; every other
  * ready topic gets a short sample that says it is one, with the same parts (an unsure fact and a
  * removed one), so mock mode never passes off made-up research as real.
@@ -238,6 +306,10 @@ export type MockApi = {
   /** `GET /briefs`, with its `?status=` and `?active=true` filters applied as the API does. */
   listBody: (now: number, url: string) => JsonBodyType
   addTopic: (topic: string, now: number) => string
+  /** `POST /briefs/{id}/video`: `true` when the card could make one (script ready or failed). */
+  makeVideo: (id: string, now: number) => boolean
+  /** `POST /briefs/{id}/video/stop`: `true` when its video was waiting or being made. */
+  stopVideo: (id: string, now: number) => boolean
   /** `GET /briefs/{id}`: the brief of a passed card, or `undefined` (the API's 404) otherwise. */
   briefBody: (id: string, now: number) => BriefOut | undefined
 }
@@ -296,7 +368,78 @@ export function createMockApi(loadedAt: number): MockApi {
       createdAt: new Date(old + 3 * 60 * 60_000),
       finishedAt: new Date(old + 3 * 60 * 60_000 + 7 * 60_000),
     }),
+    briefItem({
+      id: "b_mock_0005",
+      topic: "How a piston engine works",
+      card: scriptReadyCard(
+        12,
+        simonesAngle("Why does a piston engine need four strokes?")
+      ),
+      createdAt: new Date(old + 4 * 60 * 60_000),
+      finishedAt: new Date(old + 4 * 60 * 60_000 + 6 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0006",
+      topic: "How tides work",
+      card: videoInScriptReadyCard("waiting_for_video", 10),
+      createdAt: new Date(old + 5 * 60 * 60_000),
+      finishedAt: new Date(old + 5 * 60 * 60_000 + 5 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0007",
+      topic: "Why cats purr",
+      card: videoInScriptReadyCard("making_video", 13, {
+        step: videoStep(FINDING_PICTURES_STEP, "Finding pictures"),
+      }),
+      createdAt: new Date(old + 6 * 60 * 60_000),
+      finishedAt: new Date(old + 6 * 60 * 60_000 + 5 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0008",
+      topic: "The first photograph",
+      card: videoInScriptReadyCard("video_failed", 8, {
+        reason: VIDEO_REASONS.COST_LIMIT,
+      }),
+      createdAt: new Date(old + 7 * 60 * 60_000),
+      finishedAt: new Date(old + 7 * 60 * 60_000 + 5 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0009",
+      topic: "How bridges stay up",
+      card: videoReadyCard(15),
+      createdAt: new Date(old + 8 * 60 * 60_000),
+      finishedAt: new Date(old + 8 * 60 * 60_000 + 5 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0010",
+      topic: "Why the sky is blue",
+      card: videoReadyCard(11, "video_missing"),
+      createdAt: new Date(old + 9 * 60 * 60_000),
+      finishedAt: new Date(old + 9 * 60 * 60_000 + 5 * 60_000),
+    }),
   ]
+  // When each seeded card's video was asked for in mock mode (Make video or Retry), by id, and
+  // the cards whose video was stopped.
+  const videosAskedAt = new Map<string, number>()
+  const videosStopped = new Set<string>()
+  const seededNow = (now: number): BriefSummaryOut[] =>
+    seeded.map((item) => {
+      if (videosStopped.has(item.id))
+        return {
+          ...item,
+          card: {
+            ...item.card,
+            column: "script_ready",
+            state: "video_failed",
+            step: null,
+            reason: VIDEO_REASONS.STOPPED,
+          },
+        }
+      const askedAt = videosAskedAt.get(item.id)
+      return askedAt === undefined
+        ? item
+        : { ...item, card: mockVideoCard(item.card, askedAt, now) }
+    })
 
   // Staggered so they don't all move at once. All are already under way when the page loads: the
   // board only learns of a new topic from the full list (on open, focus, or after Add topic), as
@@ -362,11 +505,28 @@ export function createMockApi(loadedAt: number): MockApi {
         .filter((flow) => flow.startedAt <= now)
         .map((flow) => flowItem(flow, now))
       // Newest first, like the API (ids sort by creation).
-      const items = [...live, ...seeded]
+      const items = [...live, ...seededNow(now)]
         .filter((item) => status === null || item.status === status)
-        .filter((item) => !activeOnly || item.status === "running")
+        .filter((item) => !activeOnly || isActiveState(item.card.state))
         .sort((a, b) => b.id.localeCompare(a.id))
       return { items, next_cursor: null }
+    },
+    makeVideo: (id, now) => {
+      const item = seededNow(now).find((candidate) => candidate.id === id)
+      const state = item?.card.state
+      if (state !== "script_ready" && state !== "video_failed") return false
+      videosStopped.delete(id)
+      videosAskedAt.set(id, now)
+      return true
+    },
+    stopVideo: (id, now) => {
+      const item = seededNow(now).find((candidate) => candidate.id === id)
+      const state = item?.card.state
+      if (state !== "waiting_for_video" && state !== "making_video")
+        return false
+      videosAskedAt.delete(id)
+      videosStopped.add(id)
+      return true
     },
     addTopic: (topic, now) =>
       startFlow(
@@ -377,12 +537,22 @@ export function createMockApi(loadedAt: number): MockApi {
         mockAngleFor(topic)
       ),
     briefBody: (id, now) => {
-      const item = [...flows.map((flow) => typedFlowItem(flow, now)), ...seeded]
+      const item = [
+        ...flows.map((flow) => typedFlowItem(flow, now)),
+        ...seededNow(now),
+      ]
         .filter((candidate) => candidate !== null)
         .find((candidate) => candidate.id === id)
-      return item !== undefined && hasPassedBrief(item.card.state)
-        ? mockBrief(item)
-        : undefined
+      if (item === undefined) return undefined
+      if (item.card.state === "failed_checks") return failedChecksBrief(item)
+      if (!hasPassedBrief(item.card.state)) return undefined
+      const brief = mockBrief(item)
+      // A made video's panel; mock mode has no file, so its player stays empty.
+      if (item.card.state === "video_ready")
+        return { ...brief, video: madeVideo() }
+      if (item.card.state === "video_missing")
+        return { ...brief, video: madeVideo({ filePresent: false }) }
+      return brief
     },
   }
 }
@@ -450,6 +620,28 @@ export function mockHandlers({
       return brief === undefined
         ? HttpResponse.json({ error: "not found" }, { status: 404 })
         : HttpResponse.json(brief)
+    }),
+    http.post("*/briefs/:id/video", ({ params }) => {
+      if (isDown()) return HttpResponse.error()
+      const id = typeof params.id === "string" ? params.id : ""
+      if (!api.makeVideo(id, now()))
+        return HttpResponse.json(
+          { error: "This brief has no ready script yet" },
+          { status: 409 }
+        )
+      const accepted: MakeVideoResponse = { id, video_status: "waiting" }
+      return HttpResponse.json(accepted, { status: 202 })
+    }),
+    http.post("*/briefs/:id/video/stop", ({ params }) => {
+      if (isDown()) return HttpResponse.error()
+      const id = typeof params.id === "string" ? params.id : ""
+      if (!api.stopVideo(id, now()))
+        return HttpResponse.json(
+          { error: "This brief's video isn't waiting or being made" },
+          { status: 409 }
+        )
+      const accepted: StopVideoResponse = { id, video_status: "failed" }
+      return HttpResponse.json(accepted, { status: 202 })
     }),
     http.post("*/briefs", async ({ request }) => {
       if (postDelayMs > 0) await delay(postDelayMs)

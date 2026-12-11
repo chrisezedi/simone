@@ -56,3 +56,13 @@ docs/research/live/
 # Scriptwriter review pages (built from Langfuse on demand; rebuild with
 # scripts.build_scriptwriter_review_page)
 reviews/
+
+# Owner's rule: commit only what the code needs to run. Notes, plans, specs, ADRs, research,
+# reviews and diagrams stay local; the glossary and the datasets the tests read are the exceptions.
+/docs/*
+!/docs/glossary.md
+!/docs/dataset/
+/gemini-*.json
+/simone-video-style-guide.md
+/docs/dataset/*
+!/docs/dataset/*.json

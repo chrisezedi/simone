@@ -20,6 +20,7 @@ import subprocess
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Protocol
 
 from pydantic import BaseModel, ValidationError
 
@@ -32,6 +33,14 @@ SECONDS_TO_STOP_POLITELY = 5.0
 MESSAGE_LIMIT = 200
 OUTPUT_FILE_NAME = "render-output.json"  # what HyperFrames printed (its JSON error, if any)
 LOG_FILE_NAME = "render.log"  # what it wrote to stderr
+
+
+class VideoRenderer(Protocol):
+    """Renders a HyperFrames project (``HyperFramesRenderer``); tests pass a fake."""
+
+    def render(
+        self, project_dir: Path, output_path: Path, should_stop: Callable[[], bool]
+    ) -> None: ...
 
 
 class _Lenient(BaseModel):

@@ -15,7 +15,7 @@ import {
 import { Input } from "@/components/ui/input"
 
 import { canAddTopic, refreshBoard, useBoardSnapshot } from "./boardQuery"
-import { isActiveState } from "./cardDisplay"
+import { takesAResearchSlot } from "./cardDisplay"
 
 type AddTopicButtonProps = {
   onClick: () => void
@@ -66,10 +66,11 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
   const failureId = useId()
 
   const reachable = canAddTopic(board)
-  // Research runs and script writing share the same slots, so both count as running.
+  // Research runs and script writing share the same slots, so both count as running; videos are
+  // made in a lane of their own, so they don't.
   const running =
-    board.data?.items.filter((item) => isActiveState(item.card.state)).length ??
-    0
+    board.data?.items.filter((item) => takesAResearchSlot(item.card.state))
+      .length ?? 0
   const canSend = topic.trim() !== "" && reachable && !sending
 
   async function send(event: FormEvent<HTMLFormElement>) {

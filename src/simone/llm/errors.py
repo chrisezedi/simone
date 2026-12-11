@@ -19,12 +19,19 @@ StepName = Literal[
     "judge_hook_grabs_attention",
     "judge_ending_pays_off_hook",
     "judge_script_grounding",
-    # The video agent's picking model, pinned by VIDEO_PICKING_PINS (not PINS): a photo search
-    # for each frame, then which photo best shows it. name_frame_subjects lists what a frame's
-    # line names, so a named person's real photo can be looked up on Wikidata and Commons.
-    "name_frame_subjects",
-    "write_photo_search",
-    "pick_video_picture",
+    # Editorial stack videos (ADR 0056): Opus plans the cards, then picks each card's photo
+    # from Commons candidates (vision).
+    "video_plan_cards",
+    "video_pick_photo",
+    # Editorial stack arrows: Opus places the tip on the card view, then checks a marked crop.
+    "video_place_arrow",
+    "video_check_arrow",
+    # Editorial stack AI images: Opus checks an AI image before a card shows it (vision).
+    "video_check_ai_image",
+    # Editorial stack AI clips: Opus checks three frames of a clip before a card plays it.
+    "video_check_ai_clip",
+    # Editorial stack real clips: Opus picks a card's Pexels video from a still of each.
+    "video_pick_real_clip",
 ]
 
 ErrorKind = Literal[

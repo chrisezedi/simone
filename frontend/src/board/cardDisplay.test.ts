@@ -13,6 +13,9 @@ import {
   isCardColumn,
   isCardState,
   scriptActionFor,
+  stopActionFor,
+  takesAResearchSlot,
+  videoActionFor,
 } from "./cardDisplay"
 
 describe("isCardState", () => {
@@ -194,5 +197,106 @@ describe("scriptActionFor", () => {
     for (const state of ["running", "writing_script", "script_ready", "x"]) {
       expect(scriptActionFor(state)).toBeNull()
     }
+  })
+})
+
+describe("videos on the card", () => {
+  const making = {
+    state: "making_video",
+    step: { number: 4, total: 7, label: "Finding pictures" },
+  }
+
+  it("knows the five video states and the Video ready column", () => {
+    for (const state of [
+      "waiting_for_video",
+      "making_video",
+      "video_failed",
+      "video_ready",
+      "video_missing",
+    ]) {
+      expect(isCardState(state)).toBe(true)
+      expect(hasPassedBrief(state)).toBe(true)
+    }
+    expect(isCardColumn("video_ready")).toBe(true)
+    expect(columnFor("video_ready", "video_ready")).toBe("video_ready")
+  })
+
+  it("polls while a video waits or is being made, but they don't take a research slot", () => {
+    for (const state of ["waiting_for_video", "making_video"]) {
+      expect(isActiveState(state)).toBe(true)
+      expect(takesAResearchSlot(state)).toBe(false)
+    }
+    expect(isActiveState("video_failed")).toBe(false)
+    expect(isActiveState("video_ready")).toBe(false)
+    expect(takesAResearchSlot("running")).toBe(true)
+    expect(takesAResearchSlot("writing_script")).toBe(true)
+  })
+
+  it("shows the video's step while it is being made", () => {
+    expect(badgeText(making)).toBe("Step 4 of 7: Finding pictures")
+    expect(badgeText({ state: "making_video", step: null })).toBe(
+      "Making video"
+    )
+    expect(badgeText({ state: "waiting_for_video", step: null })).toBe(
+      "Waiting for another video…"
+    )
+    expect(cardLabel("Pistons", making)).toBe(
+      "Pistons: making the video, step 4 of 7, Finding pictures"
+    )
+  })
+
+  it("names a failed or missing video", () => {
+    expect(displayFor("video_failed").word).toBe("Video failed")
+    expect(displayFor("video_missing").word).toBe("Video file missing")
+    expect(displayFor("video_ready").word).toBe("Video ready")
+  })
+
+  it("offers Make video on a script-ready card with no video, and nothing while one is made", () => {
+    expect(videoActionFor("script_ready")).toBe("Make video")
+    for (const state of [
+      "ready",
+      "waiting_for_video",
+      "making_video",
+      "stopping_video",
+      "video_ready",
+      "video_missing",
+    ]) {
+      expect(videoActionFor(state)).toBeNull()
+    }
+  })
+
+  it("counts videos being made and ready in the summary, only when there are some", () => {
+    expect(boardSummary(1, 0, 2, 1, 3)).toBe(
+      "1 researching, 0 briefs ready, 2 scripts ready, 1 video being made, 3 videos ready"
+    )
+    expect(boardSummary(0, 0, 0, 0, 1)).toBe(
+      "0 researching, 0 briefs ready, 0 scripts ready, 1 video ready"
+    )
+    expect(boardSummary(0, 1, 0, 0, 0)).toBe(
+      "0 researching, 1 brief ready, 0 scripts ready"
+    )
+  })
+})
+
+describe("stopping and retrying a video", () => {
+  it("offers Stop while a video waits or is made, and nothing once Stop was pressed", () => {
+    expect(stopActionFor("waiting_for_video")).toBe("Stop")
+    expect(stopActionFor("making_video")).toBe("Stop")
+    for (const state of ["stopping_video", "video_failed", "script_ready"]) {
+      expect(stopActionFor(state)).toBeNull()
+    }
+  })
+
+  it("shows Stopping… and keeps polling until the job notices", () => {
+    expect(displayFor("stopping_video").word).toBe("Stopping…")
+    expect(isActiveState("stopping_video")).toBe(true)
+    expect(hasPassedBrief("stopping_video")).toBe(true)
+    expect(cardLabel("Pistons", { state: "stopping_video", step: null })).toBe(
+      "Pistons: stopping the video"
+    )
+  })
+
+  it("offers Retry with the $4 it allows on a failed video", () => {
+    expect(videoActionFor("video_failed")).toBe("Retry (allows $4 more)")
   })
 })

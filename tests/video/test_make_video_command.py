@@ -1,196 +1,157 @@
-"""The make_video command: its refusals and exit codes, a full run and a resume, on the real
-test database with every outside service faked."""
+"""``make_video``: asks the running server for a brief's video and prints its progress. No
+network: an httpx2 MockTransport plays the server."""
 
-from dataclasses import replace
-from pathlib import Path
+from collections.abc import Callable
 
-import pytest
-import sqlalchemy as sa
-from sqlmodel import Session
+import httpx2
 
-from simone.config import Settings
-from simone.db.connection import session_factory
-from simone.db.videos_repo import fail_video, get_video_for_brief
-from simone.video.frame_pictures import FramePicture
 from simone.video.make_video_command import (
-    MakeVideoConnections,
-    describe_frame_picture,
-    describe_picture_kinds,
-    describe_tool_checks,
+    EXIT_FAILED,
+    EXIT_MADE,
+    EXIT_REFUSED,
     main,
 )
-from simone.video.video_steps import VideoStepError
-from simone.video.video_tools_check import VideoToolCheck
-from tests.db.test_scripts_repo import make_finished_brief
-from tests.llm.test_client import settings as base_settings
-from tests.video.test_credits_text import COMMONS_CREDIT, FLICKR_CREDIT
-from tests.video.test_make_video_job import Setup, brief_ready_to_film, finish_the_script
-from tests.video.test_make_video_job import setup as setup  # the fixture, shared
 
-TOOLS_OK = [VideoToolCheck("Node", True, "v24.14.0", "brew install node")]
+BRIEF_ID = "b_01PISTONS"
 
 
-@pytest.fixture
-def settings(tmp_path: Path) -> Settings:
-    return replace(
-        base_settings(), videos_dir=tmp_path / "Simone Videos", video_work_dir=tmp_path / "work"
-    )
+def video(status: str, **fields: object) -> dict[str, object]:
+    return {
+        "status": status,
+        "style": "3d",
+        "step": None,
+        "chapters_done": None,
+        "chapter_count": None,
+        "failed_step": None,
+        "reason": None,
+        "video_path": None,
+        "file_present": False,
+        **fields,
+    }
 
 
-def run(
-    argv: list[str],
-    settings: Settings,
-    setup: Setup,
-    migrated_engine: sa.Engine,
-    tools: list[VideoToolCheck] = TOOLS_OK,
-) -> tuple[int, list[str]]:
+def step(number: int, label: str) -> dict[str, object]:
+    return {"number": number, "total": 8, "label": label}
+
+
+class Server:
+    """Answers the POST with ``post_answer`` and each GET with the next of ``videos``."""
+
+    def __init__(
+        self, videos: list[dict[str, object]], post_answer: httpx2.Response | None = None
+    ) -> None:
+        self.videos = videos
+        self.post_answer = post_answer or httpx2.Response(
+            202, json={"id": BRIEF_ID, "video_status": "waiting"}
+        )
+        self.posts = 0
+
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST":
+            assert request.url.path == f"/briefs/{BRIEF_ID}/video"
+            self.posts += 1
+            return self.post_answer
+        assert request.url.path == f"/briefs/{BRIEF_ID}"
+        current = self.videos.pop(0) if len(self.videos) > 1 else self.videos[0]
+        return httpx2.Response(200, json={"id": BRIEF_ID, "topic": "Pistons", "video": current})
+
+
+def run(server: Server | Callable[[httpx2.Request], httpx2.Response]) -> tuple[int, list[str]]:
     printed: list[str] = []
-    connections = MakeVideoConnections(
-        sessions=session_factory(migrated_engine),
-        job_deps=setup.deps,
-        send_pending_traces_to_langfuse=lambda: None,
-    )
-    exit_code = main(
-        argv,
-        load_settings=lambda: settings,
-        check_tools=lambda _: tools,
-        connect=lambda _: connections,
+    handler = server.handler if isinstance(server, Server) else server
+    code = main(
+        [BRIEF_ID],
+        http=httpx2.Client(transport=httpx2.MockTransport(handler)),
         print_line=printed.append,
+        sleep=lambda seconds: None,
+        environ={},
     )
-    return exit_code, printed
+    return code, printed
 
 
-def test_no_brief_id_is_bad_input(
-    settings: Settings, setup: Setup, migrated_engine: sa.Engine
-) -> None:
-    exit_code, _ = run([], settings, setup, migrated_engine)
-    assert exit_code == 2
-
-
-def test_help_exits_0(settings: Settings, setup: Setup, migrated_engine: sa.Engine) -> None:
-    exit_code, _ = run(["--help"], settings, setup, migrated_engine)
-    assert exit_code == 0
-
-
-def test_missing_tools_are_listed_with_how_to_install_them(
-    settings: Settings, setup: Setup, migrated_engine: sa.Engine
-) -> None:
-    missing = [
-        VideoToolCheck("Node", True, "v24.14.0", "brew install node"),
-        VideoToolCheck("FFmpeg", False, "not installed", "brew install ffmpeg"),
-    ]
-    exit_code, printed = run(["b_x"], settings, setup, migrated_engine, tools=missing)
-    assert exit_code == 2
-    assert "  ✓ Node: v24.14.0" in printed
-    assert "  ✗ FFmpeg: not installed. To fix: brew install ffmpeg" in printed
-
-
-def test_a_brief_with_no_ready_script_is_refused(
-    session: Session, settings: Settings, setup: Setup, migrated_engine: sa.Engine
-) -> None:
-    brief_id = make_finished_brief(session)
-    exit_code, printed = run([brief_id], settings, setup, migrated_engine)
-    assert exit_code == 2
-    assert printed[-1].startswith("This brief has no ready script yet")
-
-
-def test_an_unknown_brief_is_refused(
-    settings: Settings, setup: Setup, migrated_engine: sa.Engine
-) -> None:
-    exit_code, printed = run(["b_missing"], settings, setup, migrated_engine)
-    assert (exit_code, printed[-1]) == (2, "There is no brief with the id b_missing.")
-
-
-def test_a_video_is_made_then_a_second_one_is_refused(
-    session: Session, settings: Settings, setup: Setup, migrated_engine: sa.Engine
-) -> None:
-    brief_id = make_finished_brief(session, topic="Airplane mode")
-    finish_the_script(session, brief_id)
-    settings = replace(settings, video_work_dir=setup.work_dir, videos_dir=setup.videos_dir)
-
-    exit_code, printed = run([brief_id], settings, setup, migrated_engine)
-
-    assert exit_code == 0
-    assert printed[2] == f'Making a video of "Airplane mode" (brief {brief_id})'
-    assert "Step 1 of 5: Finding pictures" in printed
-    assert "  Frame 1 of 2: real photo (Openverse)" in printed
-    assert any(line.startswith("Done: ") for line in printed)
-    assert "  Pictures: 0 Wikimedia photos, 2 Openverse photos, 0 AI pictures, 0 reused" in printed
-
-    again, printed_again = run([brief_id], settings, setup, migrated_engine)
-    assert again == 2
-    assert printed_again[-1].startswith("This brief already has a video: ")
-
-
-def test_a_failed_video_exits_1_and_running_again_resumes(
-    session: Session, settings: Settings, setup: Setup, migrated_engine: sa.Engine
-) -> None:
-    brief_id = brief_ready_to_film(session, setup)
-    with session_factory(migrated_engine)() as db:
-        fail_video(db, brief_id, reason="Interrupted")  # as if the first run was stopped
-    setup.renderer.failures.append(VideoStepError("rendering", "Couldn't render: boom"))
-    settings = replace(settings, video_work_dir=setup.work_dir, videos_dir=setup.videos_dir)
-
-    exit_code, printed = run([brief_id], settings, setup, migrated_engine)
-    assert exit_code == 1
-    assert "Couldn't make the video at step 4 of 5 (Rendering): Couldn't render: boom" in printed
-    assert printed[-1] == "Run the same command again to pick up where it stopped."
-
-    exit_code, printed = run([brief_id], settings, setup, migrated_engine)
-    assert exit_code == 0
-    assert printed[2].startswith('Picking up the video of "Airplane mode" at Rendering')
-    assert "Step 1 of 5: Finding pictures (already done)" in printed
-    video = get_video_for_brief(session, brief_id)
-    assert video is not None
-    assert video.status == "ready"
-
-
-def test_the_picture_counts_name_each_source() -> None:
-    commons = FramePicture(
-        frame_number=1,
-        file_name="frame-01.jpg",
-        kind="photo",
-        focal_x=0.5,
-        focal_y=0.5,
-        credit=COMMONS_CREDIT,
-        ai_model=None,
-        search_phrases=["Jensen Huang"],
-    )
-    reused = commons.model_copy(
-        update={"frame_number": 2, "kind": "reused", "reused_from_frame": 1}
-    )
-    closest = commons.model_copy(
-        update={"frame_number": 3, "kind": "closest_photo", "credit": FLICKR_CREDIT}
-    )
-    ai = commons.model_copy(update={"frame_number": 4, "kind": "ai", "credit": None})
-    assert describe_picture_kinds([commons, reused, closest, ai]) == (
-        "1 Wikimedia photos, 1 Openverse photos, 1 AI pictures, 1 reused"
-    )
-    assert describe_frame_picture(commons) == "real photo (Wikimedia Commons)"
-    assert describe_frame_picture(reused) == "frame 1's picture again (nothing fitted)"
-
-
-def test_a_missing_optional_tool_is_shown_but_doesnt_stop_the_video() -> None:
-    lines = describe_tool_checks(
+def test_it_prints_each_step_once_and_where_the_video_was_saved() -> None:
+    server = Server(
         [
-            VideoToolCheck("Node", True, "v24.14.0", "brew install node"),
-            VideoToolCheck(
-                "Music library", False, "not found (videos are made without music)", "add it", False
+            video("waiting"),
+            video("making", step=step(1, "Voicing")),
+            video("making", step=step(1, "Voicing")),
+            video("making", step=step(5, "Writing chapter 1 of 6")),
+            video("making", step=step(5, "Writing chapter 2 of 6")),
+            video("ready", video_path="/Downloads/Simone Videos/pistons.mp4", file_present=True),
+        ]
+    )
+    code, printed = run(server)
+    assert code == EXIT_MADE
+    assert printed == [
+        f"Asked Simone's server to make the video of brief {BRIEF_ID}.",
+        "Waiting for another video to finish…",
+        "Step 1 of 8: Voicing",
+        "Step 5 of 8: Writing chapter 1 of 6",
+        "Step 5 of 8: Writing chapter 2 of 6",
+        "Done: /Downloads/Simone Videos/pistons.mp4",
+    ]
+
+
+def test_a_failed_video_says_where_and_why() -> None:
+    server = Server(
+        [
+            video("making", step=step(6, "Checking")),
+            video(
+                "failed",
+                failed_step="checking",
+                reason="Chapter 2 still looks broken after 2 fixes: it crashed",
             ),
         ]
     )
-    assert (
-        lines[1] == "  ○ Music library: not found (videos are made without music). To add: add it"
-    )
-
-
-def test_a_missing_music_library_doesnt_refuse_the_video(
-    settings: Settings, setup: Setup, migrated_engine: sa.Engine
-) -> None:
-    tools = [
-        *TOOLS_OK,
-        VideoToolCheck("Music library", False, "not found", "add it", required=False),
+    code, printed = run(server)
+    assert code == EXIT_FAILED
+    assert printed[-2:] == [
+        "Couldn't make the video at step 5 of 7 (Checking): "
+        "Chapter 2 still looks broken after 2 fixes: it crashed",
+        "Run the same command again (or Retry on the board) to continue; it allows $4 more.",
     ]
-    exit_code, printed = run(["b_missing"], settings, setup, migrated_engine, tools=tools)
-    assert printed[-1].startswith("There is no brief")  # it got past the tools check
-    assert exit_code == 2
+
+
+def test_a_refusal_is_printed_as_the_server_says_it() -> None:
+    server = Server(
+        [video("ready")],
+        post_answer=httpx2.Response(409, json={"error": "This brief already has a video"}),
+    )
+    code, printed = run(server)
+    assert code == EXIT_REFUSED
+    assert printed == ["Couldn't start: This brief already has a video"]
+
+
+def test_a_server_that_isnt_running_is_named() -> None:
+    def down(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("refused")
+
+    code, printed = run(down)
+    assert code == EXIT_REFUSED
+    assert printed == [
+        "Couldn't reach Simone's server at http://127.0.0.1:8000. Start it first: uv run simone"
+    ]
+
+
+def test_the_port_comes_from_simone_port() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(str(request.url))
+        return httpx2.Response(404, json={"error": "not found"})
+
+    main(
+        [BRIEF_ID],
+        http=httpx2.Client(transport=httpx2.MockTransport(handler)),
+        print_line=lambda line: None,
+        sleep=lambda seconds: None,
+        environ={"SIMONE_PORT": "8123"},
+    )
+    assert seen == [f"http://127.0.0.1:8123/briefs/{BRIEF_ID}/video"]
+
+
+def test_no_brief_id_is_refused() -> None:
+    printed: list[str] = []
+    code = main([], print_line=printed.append, environ={})
+    assert code == EXIT_REFUSED
+    assert printed == ["Usage: uv run make_video <brief id>"]

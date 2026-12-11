@@ -14,6 +14,7 @@ import pytest
 
 from simone.tracing import NoopRunSpan
 from simone.video.audio_mix import (
+    LOUDNESS_NOT_ADJUSTED_NOTE,
     LOUDNESS_TARGET_LUFS,
     MUSIC_BED_DB_UNDER_VOICE,
     AudioMixError,
@@ -23,6 +24,7 @@ from simone.video.audio_mix import (
     loudnorm_apply_filter,
     mix_filter_graph,
     mix_the_audio,
+    mix_the_voice_alone,
     music_gain_db,
     read_loudnorm_report,
     saved_audio_mix,
@@ -269,3 +271,24 @@ def test_while_she_speaks_the_music_sits_18_to_25_db_under_the_voice(tmp_path: P
         tmp_path / "d.wav", 2.5, 4.5
     )  # after the music's fade-in
     assert 18.0 <= gap <= 25.0
+
+
+class TestTheVoiceMixedAlone:
+    """The editorial-stack look has no music: the voice is cleaned up and set to platform
+    loudness on its own, with no music note."""
+
+    def test_the_voice_is_mixed_with_no_music_and_saved(self, tmp_path: Path) -> None:
+        folder = working_folder(tmp_path)
+        mixer = FakeMixer()
+        record = mix_the_voice_alone(folder, 12.5, mixer=mixer, trace=NOOP)
+        assert mixer.calls == [None]
+        assert record.mixed and record.music is None and record.no_music_reason is None
+        assert folder.mixed_audio_path.is_file()
+        assert audio_mix_notes(record) == ["Loudness: -14.0 LUFS, true peak -1.0 dBTP"]
+        assert saved_audio_mix(folder, 12.5) == record
+
+    def test_a_mix_that_fails_leaves_the_plain_voice_with_a_note(self, tmp_path: Path) -> None:
+        folder = working_folder(tmp_path)
+        record = mix_the_voice_alone(folder, 12.5, mixer=FakeMixer(always_fails=True), trace=NOOP)
+        assert not record.mixed and record.music is None
+        assert audio_mix_notes(record) == [LOUDNESS_NOT_ADJUSTED_NOTE]

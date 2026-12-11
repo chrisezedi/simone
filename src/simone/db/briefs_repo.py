@@ -13,14 +13,23 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 
 import sqlalchemy as sa
 from pydantic import BaseModel, Field, JsonValue
 from sqlmodel import Session, col, insert, select, update
 
-from simone.db.models import BriefEventRow, BriefRow, ScriptRow, SourcePageRow, VerdictRecordRow
+from simone.db.models import (
+    BriefEventRow,
+    BriefRow,
+    ScriptRow,
+    SourcePageRow,
+    VerdictRecordRow,
+    VideoRow,
+)
 from simone.db.scripts_repo import ScriptStatus, insert_writing_script_without_commit
+from simone.db.videos_repo import VideoStatus, VideoStep
 from simone.pipeline.schemas import (
     GATED_QUESTION_SCHEMA_VERSION,
     GATED_SCHEMA_VERSION,
@@ -127,6 +136,15 @@ class BriefSummary(BaseModel):
     fact_count: int | None = None  # facts in the stored brief; None when there is none
     script_status: ScriptStatus | None = None  # None: the brief has no script
     script_failure_reason: str | None = None  # plain words, when the script failed
+    # The brief's video, when it has one (``videos_repo``); all None otherwise.
+    video_status: VideoStatus | None = None
+    video_step: VideoStep | None = None  # the step it is on, while making
+    video_chapters_done: int | None = None
+    video_chapter_count: int | None = None
+    video_failure_reason: str | None = None  # plain words, when it failed
+    video_path: str | None = None  # the saved file, once ready
+    video_stop_requested: bool | None = None  # the owner pressed Stop while it was being made
+    video_cost_usd: Decimal | None = None  # what every try of it cost so far, in dollars
     # The question the brief answers, once known (``set_angle``); None on old briefs.
     angle_question: str | None = None
     angle_source: AngleSource | None = None
@@ -507,7 +525,26 @@ def get_brief(session: Session, brief_id: str) -> BriefRecord | None:
     if script is not None:
         record.script_status = script[0]
         record.script_failure_reason = script[1]
+    video = session.execute(
+        sa.select(*_video_columns()).where(col(VideoRow.brief_id) == brief_id)
+    ).first()
+    if video is not None:
+        record = record.model_copy(update=dict(video._mapping))
     return record
+
+
+def _video_columns() -> list[sa.Label[object]]:
+    """The video's columns a brief's card needs, named as ``BriefSummary``'s fields."""
+    return [
+        col(VideoRow.status).label("video_status"),
+        col(VideoRow.current_step).label("video_step"),
+        col(VideoRow.chapters_done).label("video_chapters_done"),
+        col(VideoRow.chapter_count).label("video_chapter_count"),
+        col(VideoRow.failure_reason).label("video_failure_reason"),
+        col(VideoRow.video_path).label("video_path"),
+        col(VideoRow.stop_requested).label("video_stop_requested"),
+        col(VideoRow.cost_usd).label("video_cost_usd"),
+    ]
 
 
 @dataclass(frozen=True)
@@ -604,9 +641,10 @@ def list_briefs(
     cursor: str | None = None,
     active: bool = False,
 ) -> Page[BriefSummary]:
-    """List briefs newest first, each with its script's status. ``cursor`` is the
+    """List briefs newest first, each with its script's and video's status. ``cursor`` is the
     ``next_cursor`` of the previous page. ``active`` keeps only the briefs with something in
-    progress: research running, or a script being written (what the board polls)."""
+    progress: research running, a script being written, or a video waiting or being made (what
+    the board polls)."""
     # Summary columns only: the brief document and pins stay in the database (its facts are
     # counted there).
     claims = col(BriefRow.brief).op("->")("claims")
@@ -637,13 +675,20 @@ def list_briefs(
         fact_count,
         col(ScriptRow.status).label("script_status"),
         col(ScriptRow.failure_reason).label("script_failure_reason"),
+        *_video_columns(),
     )
     stmt = stmt.select_from(
-        sa.outerjoin(BriefRow, ScriptRow, col(ScriptRow.brief_id) == col(BriefRow.id))
+        sa.outerjoin(BriefRow, ScriptRow, col(ScriptRow.brief_id) == col(BriefRow.id)).outerjoin(
+            VideoRow, col(VideoRow.brief_id) == col(BriefRow.id)
+        )
     ).where(col(BriefRow.origin) == origin)
     if active:
         stmt = stmt.where(
-            sa.or_(col(BriefRow.status) == "running", col(ScriptRow.status) == "writing")
+            sa.or_(
+                col(BriefRow.status) == "running",
+                col(ScriptRow.status) == "writing",
+                col(VideoRow.status).in_(("waiting", "making")),
+            )
         )
     if status is not None:
         stmt = stmt.where(col(BriefRow.status) == status)

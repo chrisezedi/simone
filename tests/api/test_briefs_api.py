@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
 import pytest
@@ -17,6 +18,7 @@ from sqlmodel import Session
 
 from simone.api.app import BoardScriptWriter, create_app
 from simone.api.models import brief_doc
+from simone.api.video_lane import VideoJob
 from simone.config import Settings, load_settings
 from simone.db.briefs_repo import (
     Judged,
@@ -63,9 +65,14 @@ DETAIL_FIELDS = {
     "brief",
     "verdicts",
     "removed_facts",
+    "unsure_facts",
+    "fact_check_counts",
     "script",
+    "video",
 }
-SUMMARY_FIELDS = DETAIL_FIELDS - {"brief", "verdicts", "removed_facts", "script"}
+SUMMARY_FIELDS = DETAIL_FIELDS - {
+    "brief", "verdicts", "removed_facts", "unsure_facts", "fact_check_counts", "script", "video"
+}  # fmt: skip
 PINS = Pins(steps={}, embedding_model=None)
 
 
@@ -107,6 +114,10 @@ def client_for(
     max_runs: int = 2,
     script_writer: BoardScriptWriter = noop_script_writer,
     on_startup: Callable[[], None] | None = None,
+    video_job: VideoJob | None = None,
+    video_tools_problem: Callable[[], str | None] = lambda: None,
+    reveal_in_folder: Callable[[Path], None] = lambda path: None,
+    can_show_in_folder: bool = True,
 ) -> Iterator[TestClient]:
     app = create_app(
         settings=make_settings(max_runs),
@@ -114,6 +125,10 @@ def client_for(
         runner=runner,
         script_writer=script_writer,
         on_startup=on_startup,
+        video_job=video_job,
+        video_tools_problem=video_tools_problem,
+        reveal_in_folder=reveal_in_folder,
+        can_show_in_folder=can_show_in_folder,
     )
     with TestClient(app) as client:
         yield client
@@ -359,7 +374,7 @@ class TestStartupCleanup:
             "column": "researching", "state": "couldnt_finish", "step": None,
             "reason": "Interrupted", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
-            "first_angle_question": None, "first_angle_failure": None,
+            "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
         }  # fmt: skip
         assert exp["status"] == "running"
         with session_factory(migrated_engine)() as db:
@@ -738,6 +753,22 @@ class TestJudgedBriefs:
         assert (body["facts_judged"], body["judged_with"]) == (True, JUDGED_WITH_OUT)
         assert body["removed_facts"] == REMOVED_FACTS
 
+    def test_an_insufficient_brief_lists_the_facts_the_judges_were_unsure_about(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        body = client.get(f"/briefs/{seed_gated(migrated_engine, insufficient=True)}").json()
+        assert body["unsure_facts"] == [
+            {"id": "C8", "fact": "judged C8", "reason": "Only one source mentions it."}
+        ]
+
+    def test_a_judged_brief_counts_its_checked_facts(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        body = client.get(f"/briefs/{seed_gated(migrated_engine, insufficient=True)}").json()
+        assert body["fact_check_counts"] == {
+            "checked": 10, "passed": 7, "unsure": 1, "removed": 2, "needed": 8,
+        }  # fmt: skip
+
     def test_a_fact_failed_by_both_judges_names_both_checks(
         self, client: TestClient, migrated_engine: sa.Engine
     ) -> None:
@@ -775,6 +806,7 @@ class TestJudgedBriefs:
         assert (body["facts_judged"], body["judged_with"], body["removed_facts"]) == (
             False, None, [],
         )  # fmt: skip
+        assert body["fact_check_counts"] is None
         assert {(c["checked"], c["unsure_reason"]) for c in body["brief"]["claims"]} == {
             ("not judged", None)
         }
@@ -876,7 +908,7 @@ class TestCards:
             "step": {"number": 3, "total": 8, "label": "Extracting claims"},
             "reason": None, "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
-            "first_angle_question": None, "first_angle_failure": None,
+            "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -888,7 +920,7 @@ class TestCards:
         expected = {
             "column": "brief_ready", "state": "writing_script", "step": None, "reason": None,
             "fact_count": 8, "angle_question": None, "angle_source": None, "angle_attempt": None,
-            "first_angle_question": None, "first_angle_failure": None,
+            "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -899,9 +931,9 @@ class TestCards:
         brief_id = seed_gated(migrated_engine, insufficient=True)
         expected = {
             "column": "researching", "state": "failed_checks", "step": None,
-            "reason": "Too many facts failed fact-checking", "fact_count": None,
+            "reason": "Too few facts passed fact-checking (8 needed)", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
-            "first_angle_question": None, "first_angle_failure": None,
+            "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -930,7 +962,7 @@ class TestCards:
             "column": "researching", "state": "couldnt_finish", "step": None,
             "reason": "Something went wrong", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
-            "first_angle_question": None, "first_angle_failure": None,
+            "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
         }  # fmt: skip
 
     def test_a_running_brief_shows_its_question_on_the_card_and_summary(

@@ -1,6 +1,8 @@
 """The board card: state rules, plain-words reasons and the current step (no database)."""
 
 from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from pydantic import JsonValue
@@ -8,6 +10,7 @@ from pydantic import JsonValue
 from simone.api.card import CardOut, CardStep, card_for, card_reason
 from simone.db.briefs_repo import INTERRUPTED, BriefSummary, Status
 from simone.db.scripts_repo import ScriptStatus
+from simone.db.videos_repo import VideoStatus, VideoStep
 from simone.pipeline.gate import INVALID_BRIEF, NOT_ENOUGH
 from simone.pipeline.run import GATE_ERROR, ORIGIN_UNREADABLE, SCAN_NO_USABLE_SOURCES
 from simone.pipeline.schemas import AngleSource
@@ -34,6 +37,12 @@ def summary(
     angle_attempt: int | None = None,
     first_angle_question: str | None = None,
     first_angle_failure: str | None = None,
+    video_status: VideoStatus | None = None,
+    video_step: VideoStep | None = None,
+    video_chapters_done: int | None = None,
+    video_chapter_count: int | None = None,
+    video_failure_reason: str | None = None,
+    video_path: str | None = None,
 ) -> BriefSummary:
     return BriefSummary(
         id="b_1",
@@ -57,6 +66,12 @@ def summary(
         angle_attempt=angle_attempt,
         first_angle_question=first_angle_question,
         first_angle_failure=first_angle_failure,
+        video_status=video_status,
+        video_step=video_step,
+        video_chapters_done=video_chapters_done,
+        video_chapter_count=video_chapter_count,
+        video_failure_reason=video_failure_reason,
+        video_path=video_path,
     )
 
 
@@ -93,7 +108,7 @@ def test_state_and_column_follow_the_rules(brief: BriefSummary, state: str, colu
         ("7 claims after cross-check (needs 8)", "Not enough facts found"),
         ("0 claims after cross-check (needs 8); 1 sources failed: exa: timeout",
          "Not enough facts found"),
-        (NOT_ENOUGH, "Too many facts failed fact-checking"),
+        (NOT_ENOUGH, "Too few facts passed fact-checking (8 needed)"),
         (GATE_ERROR, "Fact-checking was unavailable"),
         (f"{GATE_ERROR}: jev: http 503", "Fact-checking was unavailable"),
         (ORIGIN_UNREADABLE, "Something went wrong"),
@@ -145,7 +160,7 @@ def test_a_retired_brief_shows_its_reason_as_it_is() -> None:
 def test_judged_insufficient_and_judged_error_have_their_own_reasons() -> None:
     insufficient = card_for(summary("insufficient", error_detail=NOT_ENOUGH, judged=True))
     error = card_for(summary("error", error_detail=f"{GATE_ERROR}: x", judged=True))
-    assert insufficient.reason == "Too many facts failed fact-checking"
+    assert insufficient.reason == "Too few facts passed fact-checking (8 needed)"
     assert error.reason == "Fact-checking was unavailable"
 
 
@@ -251,7 +266,7 @@ QUESTION = "Why was the election called early?"
         ("3 claims extracted (needs 8); 2 sources failed: openrouter: http 503",
          f"Not enough facts to answer: {QUESTION}"),
         ("7 claims after cross-check (needs 8)", f"Not enough facts to answer: {QUESTION}"),
-        (NOT_ENOUGH, "Too many facts failed fact-checking"),
+        (NOT_ENOUGH, "Too few facts passed fact-checking (8 needed)"),
         ("exa: http 500", "Something went wrong"),
         (INTERRUPTED, "Interrupted"),
     ],
@@ -303,3 +318,105 @@ def test_the_card_carries_a_second_angles_attempt_and_the_first_angle() -> None:
     assert (old.angle_attempt, old.first_angle_question, old.first_angle_failure) == (
         None, None, None,
     )  # fmt: skip
+
+
+# --- videos (3D videos spec, "API and board") -------------------------------------------------
+
+
+def with_video(**video: object) -> BriefSummary:
+    return summary("complete", passed=True, script_status="ready").model_copy(update=video)
+
+
+def test_a_script_ready_card_with_no_video_can_make_one() -> None:
+    card = card_for(with_video())
+    assert (card.state, card.column) == ("script_ready", "script_ready")
+
+
+def test_a_waiting_video_stays_in_script_ready() -> None:
+    card = card_for(with_video(video_status="waiting"))
+    assert (card.state, card.column, card.step, card.reason) == (
+        "waiting_for_video",
+        "script_ready",
+        None,
+        None,
+    )
+
+
+def test_a_video_being_made_shows_its_step() -> None:
+    card = card_for(with_video(video_status="making", video_step="planning"))
+    assert (card.state, card.column) == ("making_video", "script_ready")
+    assert card.step == CardStep(number=3, total=7, label="Planning cards")
+
+
+def test_an_old_3d_row_writing_chapters_still_names_the_chapter() -> None:
+    """The card look has no "Writing chapters" step; a 3D row still on it counts as step 4."""
+    card = card_for(
+        with_video(
+            video_status="making",
+            video_step="writing_chapters",
+            video_chapters_done=2,
+            video_chapter_count=6,
+        )
+    )
+    assert card.step == CardStep(number=4, total=7, label="Writing chapter 3 of 6")
+    before_the_first = card_for(with_video(video_status="making", video_step="writing_chapters"))
+    assert before_the_first.step is not None
+    assert before_the_first.step.label == "Writing chapters"
+    all_written = card_for(
+        with_video(
+            video_status="making",
+            video_step="writing_chapters",
+            video_chapters_done=6,
+            video_chapter_count=6,
+        )
+    )
+    assert all_written.step is not None
+    assert all_written.step.label == "Writing chapter 6 of 6"
+
+
+def test_a_video_asked_to_stop_shows_stopping_until_the_job_notices() -> None:
+    card = card_for(
+        with_video(video_status="making", video_step="rendering", video_stop_requested=True)
+    )
+    assert (card.state, card.column, card.step, card.reason) == (
+        "stopping_video",
+        "script_ready",
+        None,
+        None,
+    )
+
+
+def test_a_failed_video_shows_its_reason_in_script_ready() -> None:
+    card = card_for(
+        with_video(video_status="failed", video_failure_reason="Cost limit reached ($3.01 spent)")
+    )
+    assert (card.state, card.column, card.reason) == (
+        "video_failed",
+        "script_ready",
+        "Cost limit reached ($3.01 spent)",
+    )
+
+
+def test_a_ready_video_moves_to_video_ready(tmp_path: Path) -> None:
+    video = tmp_path / "pistons.mp4"
+    video.write_bytes(b"mp4")
+    card = card_for(with_video(video_status="ready", video_path=str(video)))
+    assert (card.state, card.column, card.reason) == ("video_ready", "video_ready", None)
+
+
+def test_a_ready_video_whose_file_is_gone_is_missing(tmp_path: Path) -> None:
+    card = card_for(with_video(video_status="ready", video_path=str(tmp_path / "gone.mp4")))
+    assert (card.state, card.column) == ("video_missing", "video_ready")
+
+
+def test_the_card_carries_what_its_video_cost_so_far() -> None:
+    making = card_for(with_video(video_status="making", video_cost_usd=Decimal("0.6058")))
+    assert making.video_cost_usd == pytest.approx(0.6058)
+
+
+def test_a_card_with_no_video_or_no_spend_shows_no_cost() -> None:
+    assert card_for(with_video(video_status="waiting")).video_cost_usd is None
+    assert (
+        card_for(with_video(video_status="making", video_cost_usd=Decimal(0))).video_cost_usd
+        is None
+    )

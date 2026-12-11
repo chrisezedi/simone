@@ -11,8 +11,6 @@ from simone.config import (
     JUDGE_TRUE_PROMPT_VERSION,
     PINS,
     SCRIPTWRITER_PINS,
-    VIDEO_AI_PICTURE_MODEL,
-    VIDEO_PICKING_PINS,
     VIDEO_VOICE,
     ConfigError,
     load_settings,
@@ -305,17 +303,41 @@ def test_invalid_render_time_limit(value: str) -> None:
 
 
 def test_the_video_agent_uses_the_owners_models_and_voice() -> None:
-    picture_check = VIDEO_PICKING_PINS.steps["pick_video_picture"]
-    assert (picture_check.model, picture_check.provider, picture_check.reasoning_effort) == (
-        "google/gemini-4-argon",
-        "google-ai-studio",
-        "medium",
-    )  # the stronger check, after the first Jensen Huang videos (owner, 2026-12-04)
-    assert VIDEO_PICKING_PINS.steps["write_photo_search"].model == "google/gemini-2.5-flash-lite"
-    assert VIDEO_PICKING_PINS.steps["name_frame_subjects"].model == "google/gemini-2.5-flash-lite"
     assert VIDEO_VOICE.model == "qwen/qwen-audio-3.1-tts-plus"
     assert VIDEO_VOICE.voice == "xunanchuan_v3.1"
     assert VIDEO_VOICE.instructions.startswith("A warm, calm female narrator")
     assert VIDEO_VOICE.price_per_character_usd == 0.00003
-    assert VIDEO_AI_PICTURE_MODEL == "google/gemini-nano-banana-2.1"
     assert HYPERFRAMES_VERSION == "0.9.58"
+
+
+def test_a_video_may_spend_4_dollars_unless_set_otherwise() -> None:
+    assert load_settings(REQUIRED).video_cost_limit_usd == 4.0
+    changed = load_settings({**REQUIRED, "SIMONE_VIDEO_COST_LIMIT_USD": "0.10"})
+    assert changed.video_cost_limit_usd == 0.10
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "x", "nan", "inf", "1000"])
+def test_invalid_video_cost_limit(value: str) -> None:
+    with pytest.raises(ConfigError, match="SIMONE_VIDEO_COST_LIMIT_USD"):
+        load_settings({**REQUIRED, "SIMONE_VIDEO_COST_LIMIT_USD": value})
+
+
+def test_card_videos_use_opus_with_the_owners_key_and_its_list_price() -> None:
+    from simone.config import VIDEO_OPUS_PRICE, VIDEO_SCENE_PINS
+
+    plan = VIDEO_SCENE_PINS.steps["video_plan_cards"]
+    pick = VIDEO_SCENE_PINS.steps["video_pick_photo"]
+    assert (plan.model, plan.provider, plan.reasoning_effort) == (
+        "anthropic/claude-opus-5.5",
+        "anthropic",
+        "medium",
+    )
+    assert (pick.model, pick.provider, pick.reasoning_effort) == (
+        "anthropic/claude-opus-5.5",
+        "anthropic",
+        "low",
+    )
+    assert (VIDEO_OPUS_PRICE.input_usd_per_million, VIDEO_OPUS_PRICE.output_usd_per_million) == (
+        4,
+        20,
+    )

@@ -4,6 +4,7 @@ Values come from the process environment first, then a ``.env`` file in the work
 (read by pydantic-settings), so ``uv run simone`` / ``uv run pytest`` need no ``--env-file``.
 """
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,12 @@ DEFAULT_VIDEO_WORK_DIR = Path.home() / "Library" / "Application Support" / "Simo
 DEFAULT_MUSIC_DIR = Path.home() / "Library" / "Application Support" / "Simone" / "music"
 # How long one HyperFrames render may take before it is stopped.
 DEFAULT_RENDER_TIME_LIMIT_SECONDS = 15 * 60
+# The most one video may spend, across everything it calls (ADR 0048).
+DEFAULT_VIDEO_COST_LIMIT_USD = 4.0
+# One run of a video gives up after this long ("Took too long at <step>"); each run gets a
+# fresh hour, and a saved chapter isn't written again.
+VIDEO_ATTEMPT_TIME_LIMIT_SECONDS = 60 * 60
+MOST_VIDEO_COST_LIMIT_USD = 100.0
 DEFAULT_PORT = 8000
 # The board at Vite's default dev address, by name or by IP (CORS matches origins exactly).
 # Hosting it elsewhere is a settings change.
@@ -111,29 +118,102 @@ SCRIPT_JUDGE_PINS = Pins(
     },
 )
 
-# The video agent (ADR 0036): one cheap image-reading model writes each frame's photo search and
-# picks the photo that best shows the action, with structured answers (``require_parameters``
-# is always sent by LLMClient).
-VIDEO_PICKING_PIN = StepPin(model="google/gemini-2.5-flash-lite", provider="google-ai-studio")
-# Judging the candidate photos needs a stronger eye: the cheap model let unnamed people, wrong
-# cities' landmarks and old photos through in the first Jensen Huang videos (owner, 2026-12-04).
-# Same model and provider as Simone's reflect step.
-VIDEO_PICTURE_CHECK_PIN = StepPin(
-    model="google/gemini-4-argon", provider="google-ai-studio", reasoning_effort="medium"
-)
-VIDEO_PICKING_PINS = Pins(
-    steps={
-        "name_frame_subjects": VIDEO_PICKING_PIN,
-        "write_photo_search": VIDEO_PICKING_PIN,
-        "pick_video_picture": VIDEO_PICTURE_CHECK_PIN,
-    },
-)
-# The AI picture made when no real photo fits a frame, marked as AI in the credits.
-VIDEO_AI_PICTURE_MODEL = "google/gemini-nano-banana-2.1"
 # The voice is transcribed with word timings to time the frames and captions (ADR 0037).
 VIDEO_TRANSCRIPTION_MODEL = "openai/whisper-large-v3-turbo"
 # HyperFrames renders the video; it is run with npx at this exact version, never installed.
 HYPERFRAMES_VERSION = "0.9.58"
+
+
+@dataclass(frozen=True)
+class ModelPrice:
+    """A model's list price in US dollars per million tokens."""
+
+    input_usd_per_million: float
+    output_usd_per_million: float
+
+
+# Card videos (ADR 0056): Opus 5.5 plans the cards and checks pictures, through OpenRouter on
+# the owner's own Anthropic key (BYOK).
+VIDEO_SCENE_MODEL = "anthropic/claude-opus-5.5"
+VIDEO_SCENE_PINS = Pins(
+    steps={
+        # The card plan, and each card's photo pick.
+        "video_plan_cards": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="medium"
+        ),
+        "video_pick_photo": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
+        ),
+        # The arrow on a photo card: the tip's point, then a check of the marked tip (vision).
+        "video_place_arrow": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
+        ),
+        "video_check_arrow": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
+        ),
+        # The check of a card's AI image before it is shown (vision).
+        "video_check_ai_image": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
+        ),
+        # The pick of a card's real video clip (Commons or Pexels) from stills of each (vision).
+        "video_pick_real_clip": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
+        ),
+        # The check of a card's AI video clip, from three of its frames (vision).
+        "video_check_ai_clip": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
+        ),
+    }
+)
+# Opus 5.5's list price (OpenRouter catalog, checked 2026-12-06), used for the cost limit's
+# worst case before each call.
+VIDEO_OPUS_PRICE = ModelPrice(input_usd_per_million=4, output_usd_per_million=20)
+# AI images for cards (OpenRouter images API): Seedream 5.5. 5.0 Flash made the old 3D videos'
+# other looks of a picture; its name stays so their stored credits still read. Prices per
+# picture, live-checked 2026-12-06; the worst case is the 5.5 high-resolution price.
+SEEDREAM_FIRST_MODEL = "bytedance-seed/seedream-5-5"
+SEEDREAM_VERSION_MODEL = "bytedance-seed/seedream-5-0-flash"
+SEEDREAM_MODEL_NAMES = {
+    SEEDREAM_FIRST_MODEL: "Seedream 5.5",
+    SEEDREAM_VERSION_MODEL: "Seedream 5.0 Flash",
+}
+SEEDREAM_WORST_CASE_USD = 0.035
+
+# AI video clips for editorial-stack cards (OpenRouter's video API). Veo 3.1 Lite, silent, 720p:
+# $0.03 a second (OpenRouter's video model list, live-checked 2026-12-10: a 4 s clip cost $0.12
+# and took about 3 minutes). It makes clips of 4, 6 or 8 seconds.
+AI_CLIP_MODEL = "google/veo-3.1-lite"
+AI_CLIP_MODEL_NAMES = {AI_CLIP_MODEL: "Veo 3.1 Lite"}
+AI_CLIP_USD_PER_SECOND = 0.03
+AI_CLIP_SECOND_CHOICES = (4, 6, 8)
+# What one run may spend on clips (remakes included): about eight 4 s clips. The photo picks,
+# arrows and checks after them keep room under the video's cost limit ($3 by default).
+AI_CLIP_MOST_USD_PER_RUN = 1.20
+
+# The exact Langfuse versions the card video uses, so a pushed edit changes nothing until it is
+# locked here (ADR 0056).
+VIDEO_CARD_PROMPT_VERSIONS: dict[str, int] = {
+    # v2 (2026-12-09): a card whose photo search names a country, place or person names it in
+    # named_place_or_person too, photo searches are lower case except for names, and the
+    # title's words come from the topic or the script's lines.
+    "video/plan_cards": 3,
+    # v2 (2026-12-09): a "none" still gives a place label when the candidates' Commons text
+    # clearly shows the search is about one real place.
+    "video/pick_photo": 2,
+    "video/place_arrow": 1,
+    "video/check_arrow": 1,
+    # v1 (2026-12-09): yes or no on a card's AI image (subject clear, no text, no real person,
+    # no map or flag, no obvious AI mistakes). v2: also no if it looks like a specific,
+    # recognisable real place or landmark.
+    "video/check_ai_image": 2,
+    # v1 (2026-12-10): yes or no on a card's AI video clip from three of its frames: the AI
+    # image's checks, plus no sudden changes or morphing between frames.
+    "video/check_ai_clip": 1,
+    # v2 (2026-12-10): picks a card's real clip (Commons or Pexels) from a strip of three
+    # stills of each candidate, or none; turns down shaky home videos; a named place or
+    # person must clearly be them.
+    "video/pick_real_clip": 2,
+}
 
 
 @dataclass(frozen=True)
@@ -239,6 +319,10 @@ class Settings:
     # The optional music library (SIMONE_MUSIC_DIR).
     music_dir: Path = DEFAULT_MUSIC_DIR
     render_time_limit_seconds: int = DEFAULT_RENDER_TIME_LIMIT_SECONDS
+    # The most one video may spend (SIMONE_VIDEO_COST_LIMIT_USD).
+    video_cost_limit_usd: float = DEFAULT_VIDEO_COST_LIMIT_USD
+    # Pexels (PEXELS_API_KEY, free): real video clips for cards. None skips them.
+    pexels_api_key: str | None = None
 
 
 def _clean(raw: str) -> str:
@@ -272,6 +356,21 @@ def _int(environ: Mapping[str, str], name: str, default: int, *, minimum: int, m
     if not minimum <= number <= maximum:
         raise ConfigError(f"{name} must be an integer between {minimum} and {maximum}")
     return number
+
+
+def _dollars(environ: Mapping[str, str], name: str, default: float, *, most: float) -> float:
+    """An amount of money above 0 and at most ``most`` US dollars."""
+    raw = _optional(environ, name)
+    if raw is None:
+        return default
+    message = f"{name} must be an amount of US dollars above 0 and at most {most:g}"
+    try:
+        amount = float(raw)
+    except ValueError:
+        raise ConfigError(message) from None
+    if not math.isfinite(amount) or not 0 < amount <= most:
+        raise ConfigError(message)
+    return amount
 
 
 def _origins(environ: Mapping[str, str], name: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -319,6 +418,13 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
             minimum=1,
             maximum=24 * 60 * 60,
         ),
+        video_cost_limit_usd=_dollars(
+            environ,
+            "SIMONE_VIDEO_COST_LIMIT_USD",
+            DEFAULT_VIDEO_COST_LIMIT_USD,
+            most=MOST_VIDEO_COST_LIMIT_USD,
+        ),
+        pexels_api_key=_optional(environ, "PEXELS_API_KEY"),
     )
 
 
@@ -340,6 +446,8 @@ EnvName = Literal[
     "SIMONE_VIDEO_WORK_DIR",
     "SIMONE_MUSIC_DIR",
     "SIMONE_RENDER_TIME_LIMIT_SECONDS",
+    "SIMONE_VIDEO_COST_LIMIT_USD",
+    "PEXELS_API_KEY",
 ]
 
 
@@ -368,6 +476,8 @@ class _RawEnvironment(BaseSettings):
     simone_video_work_dir: str | None = None
     simone_music_dir: str | None = None
     simone_render_time_limit_seconds: str | None = None
+    simone_video_cost_limit_usd: str | None = None
+    pexels_api_key: str | None = None
 
     def as_environ(self) -> dict[str, str]:
         values = self.model_dump().items()

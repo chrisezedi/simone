@@ -1,13 +1,24 @@
 """Request and response bodies for the API; they match the contracts exactly."""
 
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
 
-from simone.api.card import CardOut, card_for
+from simone.api.card import CardOut, CardStep, card_for
+from simone.api.video_credits import CreditLineOut, credit_lines
 from simone.db.briefs_repo import BriefRecord, BriefSummary, Status, TopicType, VerdictRow
 from simone.db.scripts_repo import ScriptRecord, ScriptRequestOutcome, ScriptStatus
+from simone.db.videos_repo import (
+    VideoRecord,
+    VideoRequestOutcome,
+    VideoStatus,
+    VideoStep,
+    VideoStopOutcome,
+    VideoStyle,
+)
+from simone.pipeline.gate import MIN_VERIFIED
 from simone.pipeline.schemas import AngleSource, Cited, Claim, GatedBrief, KeyPoint, Quote, Source
 from simone.rulebook import check_name
 
@@ -39,6 +50,17 @@ class WriteScriptResponse(BaseModel):
     script_status: Literal["writing"]
 
 
+class MakeVideoResponse(BaseModel):
+    id: str
+    video_status: Literal["waiting"]
+
+
+class StopVideoResponse(BaseModel):
+    id: str
+    # "failed": it was waiting and stopped at once; "making": it stops at the job's next check.
+    video_status: Literal["failed", "making"]
+
+
 # Why ``POST /briefs/{id}/script`` refuses, in plain words (shown on the board as they are).
 SCRIPT_REFUSALS: dict[ScriptRequestOutcome, tuple[int, str]] = {
     "no_such_brief": (404, "not found"),
@@ -47,6 +69,21 @@ SCRIPT_REFUSALS: dict[ScriptRequestOutcome, tuple[int, str]] = {
     "brief_not_passed": (409, "This brief didn't pass its checks, so it can't get a script"),
     "already_writing": (409, "A script is already being written for this brief"),
     "already_written": (409, "This brief already has a script"),
+}
+
+# Why ``POST /briefs/{id}/video`` refuses, in plain words (shown on the board as they are).
+VIDEO_REFUSALS: dict[VideoRequestOutcome, tuple[int, str]] = {
+    "no_such_brief": (404, "not found"),
+    "experiment_brief": (409, "This brief came from an experiment; it isn't on the board"),
+    "no_ready_script": (409, "This brief has no ready script yet"),
+    "already_queued": (409, "This brief's video is already waiting or being made"),
+    "already_made": (409, "This brief already has a video"),
+}
+
+# Why ``POST /briefs/{id}/video/stop`` refuses, in plain words.
+VIDEO_STOP_REFUSALS: dict[VideoStopOutcome, tuple[int, str]] = {
+    "no_such_brief": (404, "not found"),
+    "not_running": (409, "This brief's video isn't waiting or being made"),
 }
 
 
@@ -197,6 +234,25 @@ class RemovedFactOut(BaseModel):
     sources: list[str]  # URLs
 
 
+class UnsureFactOut(BaseModel):
+    """A fact the judges couldn't confirm: kept in a passed brief, but not counted towards the
+    minimum of verified facts (so it can be why a brief failed its checks)."""
+
+    id: str
+    fact: str | None
+    reason: str | None  # the unsure judge's reason
+
+
+class FactCheckCountsOut(BaseModel):
+    """How the judged facts came out: each fact counted once, by its gate outcome."""
+
+    checked: int
+    passed: int  # passed both judges: these count towards the minimum
+    unsure: int
+    removed: int
+    needed: int  # how many must pass for the brief to pass (the gate's minimum)
+
+
 class _Snapshot(BaseModel):
     """A judge row's snapshot of the fact as judged."""
 
@@ -291,6 +347,39 @@ def removed_facts(record: BriefRecord, source_urls: dict[str, str]) -> list[Remo
     ]
 
 
+def unsure_facts(record: BriefRecord) -> list[UnsureFactOut]:
+    """Facts the judges were unsure about, read from the verdict snapshots (so also on
+    insufficient briefs)."""
+    unsure: list[UnsureFactOut] = []
+    for claim_id, rows in _judge_rows_by_fact(record.verdicts).items():
+        if {r.outcome for r in rows} != {"unsure"}:
+            continue
+        snapshot = next((s for s in map(_snapshot, rows) if s is not None), None)
+        reasons = [r.reason for r in rows if r.verdict == "unsure" and r.reason]
+        unsure.append(
+            UnsureFactOut(
+                id=claim_id,
+                fact=snapshot.text if snapshot is not None else None,
+                reason="\n".join(reasons) or None,
+            )
+        )
+    return unsure
+
+
+def fact_check_counts(record: BriefRecord) -> FactCheckCountsOut | None:
+    """The judged facts counted by outcome, or ``None`` when no fact was judged."""
+    by_fact = _judge_rows_by_fact(record.verdicts)
+    if not by_fact:
+        return None
+    outcomes = [{r.outcome for r in rows} for rows in by_fact.values()]
+    removed = sum(1 for o in outcomes if "removed" in o)
+    passed = sum(1 for o in outcomes if o == {"kept"})
+    return FactCheckCountsOut(
+        checked=len(outcomes), passed=passed, unsure=len(outcomes) - removed - passed,
+        removed=removed, needed=MIN_VERIFIED,
+    )  # fmt: skip
+
+
 def _checked(rows: list[VerdictRow]) -> tuple[Checked, str | None]:
     outcomes = {r.outcome for r in rows}
     if outcomes == {"kept"}:
@@ -379,15 +468,79 @@ def _script_frames(stored: dict[str, object] | None) -> list[ScriptFrameOut]:
     ]
 
 
+class VideoOut(BaseModel):
+    """A board brief's video: where it is, and how it ended."""
+
+    status: VideoStatus
+    style: VideoStyle  # "photo" (the first videos), "3d", or "editorial" (ADR 0056)
+    step: CardStep | None  # while making, e.g. "Step 5 of 8: Writing chapter 3 of 6"
+    chapters_done: int | None
+    chapter_count: int | None
+    failed_step: VideoStep | None  # where it stopped, when it failed
+    reason: str | None  # plain words, when it failed
+    video_path: str | None  # where it was saved, once ready
+    file_present: bool  # a ready video's file is still where it was saved
+    cost_usd: float  # the total across every try
+    cost_anthropic_usd: float  # paid from the Anthropic credit (through OpenRouter's BYOK)
+    cost_openrouter_usd: float  # paid from the OpenRouter balance
+    cost_limit_usd: (
+        float  # what this video may spend in all; Retry raises it by $4 (the per-try limit)
+    )
+    notes: list[str]  # plain words, e.g. "No free photo of Ada Lovelace; shown as a stand-in"
+    part_names: list[str]  # the part-name labels shown, e.g. "Connecting rod"
+    credits: list[CreditLineOut]
+    can_show_in_folder: bool  # the server can open Finder (it runs on a Mac)
+
+    @classmethod
+    def from_record(
+        cls, record: VideoRecord, card: CardOut, *, can_show_in_folder: bool
+    ) -> "VideoOut":
+        anthropic_usd = float(record.cost_anthropic_usd)
+        openrouter_usd = float(record.cost_openrouter_usd)
+        return cls(
+            status=record.status,
+            style=record.style,
+            step=card.step if record.status == "making" else None,
+            chapters_done=record.chapters_done,
+            chapter_count=record.chapter_count,
+            failed_step=record.failed_step,
+            reason=record.failure_reason,
+            video_path=record.video_path,
+            file_present=record.video_path is not None and Path(record.video_path).is_file(),
+            cost_usd=round(anthropic_usd + openrouter_usd, 4),
+            cost_anthropic_usd=anthropic_usd,
+            cost_openrouter_usd=openrouter_usd,
+            cost_limit_usd=float(record.cost_limit_usd),
+            notes=_strings(record.notes),
+            part_names=_strings(record.part_names),
+            credits=credit_lines(record.style, record.credits),
+            can_show_in_folder=can_show_in_folder,
+        )
+
+
+def _strings(stored: list[object] | None) -> list[str]:
+    """A stored JSON list's text items (anything else is left out)."""
+    return [item for item in stored or [] if isinstance(item, str)]
+
+
 class BriefOut(BriefSummaryOut):
     brief: BriefDocOut | None  # schema v2 plus the checked marks; v1 documents read as v2
     verdicts: list[VerdictOut]
     removed_facts: list[RemovedFactOut]  # empty when the facts were not judged
+    unsure_facts: list[UnsureFactOut]  # empty when the facts were not judged
+    fact_check_counts: FactCheckCountsOut | None  # None when the facts were not judged
     script: ScriptOut | None  # None: the brief has no script (yet)
+    video: VideoOut | None  # None: the brief has no video (yet)
 
     @classmethod
     def from_record(
-        cls, record: BriefRecord, source_urls: dict[str, str], script: ScriptRecord | None
+        cls,
+        record: BriefRecord,
+        source_urls: dict[str, str],
+        script: ScriptRecord | None,
+        video: VideoRecord | None = None,
+        *,
+        can_show_in_folder: bool = False,
     ) -> "BriefOut":
         summary = BriefSummaryOut.from_summary(record)
         return cls(
@@ -395,7 +548,14 @@ class BriefOut(BriefSummaryOut):
             brief=brief_doc(record.brief, record.verdicts) if record.brief is not None else None,
             verdicts=[VerdictOut.from_row(v, record.brief) for v in record.verdicts],
             removed_facts=removed_facts(record, source_urls),
+            unsure_facts=unsure_facts(record),
+            fact_check_counts=fact_check_counts(record),
             script=ScriptOut.from_record(script) if script is not None else None,
+            video=(
+                VideoOut.from_record(video, summary.card, can_show_in_folder=can_show_in_folder)
+                if video is not None
+                else None
+            ),
         )
 
 

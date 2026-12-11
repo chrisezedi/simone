@@ -128,3 +128,20 @@ def test_probe_media_reads_a_real_picture_and_refuses_a_broken_one(tmp_path: Pat
     broken.write_bytes(b"not a picture")
     assert picture_problem(probe_media(broken)) == "couldn't be read"
     assert probe_media(tmp_path / "missing.jpg") is None
+
+
+def fake_probe(path: Path) -> ProbedMedia | None:
+    """Fake files say what they are: GOOD (a picture), AUDIO:<s> or VIDEO:<s>. Used by the
+    video job's tests in place of FFprobe."""
+    data = path.read_bytes() if path.is_file() else b""
+    if data.startswith(b"GOOD"):
+        stream = ProbedStream(codec_type="video", codec_name="mjpeg", width=1000, height=1000)
+        return ProbedMedia(format_name="jpeg_pipe", duration_seconds=None, streams=[stream])
+    kind, _, seconds = data.decode(errors="replace").partition(":")
+    if kind == "AUDIO":
+        stream = ProbedStream(codec_type="audio", codec_name="mp3")
+        return ProbedMedia(format_name="mp3", duration_seconds=float(seconds), streams=[stream])
+    if kind == "VIDEO":
+        stream = ProbedStream(codec_type="video", codec_name="h264", width=1080, height=1920)
+        return ProbedMedia(format_name="mp4", duration_seconds=float(seconds), streams=[stream])
+    return None

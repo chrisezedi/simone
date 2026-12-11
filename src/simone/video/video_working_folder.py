@@ -22,10 +22,6 @@ import os
 import shutil
 from pathlib import Path
 
-from pydantic import BaseModel, ValidationError
-
-from simone.video.video_steps import VideoStep
-
 
 def partial_path_for(path: Path) -> Path:
     """Where a file is written before it is complete: hidden, keeping its extension (HyperFrames
@@ -64,21 +60,8 @@ def move_into_place(partial: Path, path: Path) -> None:
     os.replace(partial, path)
 
 
-class VideoJobRecord(BaseModel):
-    """What the video has cost so far, per step (every attempt counts), and how long the
-    render took. Kept in the working folder so a resumed video reports its whole cost."""
-
-    cost_usd_by_step: dict[str, float] = {}
-    render_seconds: float | None = None
-
-    def total_cost_usd(self) -> float | None:
-        if not self.cost_usd_by_step:
-            return None
-        return sum(self.cost_usd_by_step.values())
-
-
 class VideoWorkingFolder:
-    """The paths of one video's working folder, and its job record."""
+    """The paths of one video's working folder."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -92,13 +75,6 @@ class VideoWorkingFolder:
         self.audio_mix_path = root / "audio-mix.json"
         self.render_dir = root / "render"
         self.rendered_video_path = self.render_dir / "video.mp4"
-        self.job_record_path = root / "job-record.json"
-
-    def picture_choice_path(self, frame_number: int) -> Path:
-        return self.pictures_dir / f"frame-{frame_number:02d}.json"
-
-    def picture_path(self, frame_number: int, extension: str) -> Path:
-        return self.pictures_dir / f"frame-{frame_number:02d}.{extension}"
 
     def remove_what_was_made_from_the_voice(self) -> None:
         """Before a new voice is made: its transcript, the word and frame timings, the mix and
@@ -115,29 +91,8 @@ class VideoWorkingFolder:
         ):
             path.unlink(missing_ok=True)
 
-    def read_job_record(self) -> VideoJobRecord:
-        try:
-            return VideoJobRecord.model_validate_json(self.job_record_path.read_bytes())
-        except (OSError, ValidationError):
-            return VideoJobRecord()
-
-    def add_spending(self, step: VideoStep, cost_usd: float | None) -> None:
-        """Add what a step spent to its total; ``None`` (nothing known to be paid) adds nothing."""
-        if cost_usd is None:
-            return
-        record = self.read_job_record()
-        costs = dict(record.cost_usd_by_step)
-        costs[step] = costs.get(step, 0.0) + cost_usd
-        self._save(record.model_copy(update={"cost_usd_by_step": costs}))
-
-    def record_render_seconds(self, seconds: float) -> None:
-        self._save(self.read_job_record().model_copy(update={"render_seconds": seconds}))
-
-    def _save(self, record: VideoJobRecord) -> None:
-        save_text_in_one_piece(self.job_record_path, record.model_dump_json(indent=2))
-
     def empty(self) -> None:
-        """Start fresh ("Make video again"): remove everything, keep the folder."""
+        """Start fresh: remove everything, keep the folder."""
         self.delete()
         self.root.mkdir(parents=True, exist_ok=True)
 

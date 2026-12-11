@@ -12,6 +12,9 @@ The mix, one FFmpeg filter graph (FFmpeg's filters documentation):
   measures, the second applies those measurements (linear, so the mix's dynamics are kept), at
   48 kHz.
 
+The editorial-stack look has no music: ``mix_the_voice_alone`` runs the same voice clean-up and
+loudness with no music at all.
+
 **Music never fails the video.** With no library the voice is mixed alone; a track that won't
 mix is dropped and the voice mixed alone; if even that fails the plain voice is used. Each case
 leaves a note. The result is saved (``mixed-audio.wav`` and ``audio-mix.json``), so a rerun
@@ -289,6 +292,35 @@ def mix_the_audio(
             {
                 "track": track.title if track else None,
                 "no_music_reason": no_music_reason,
+                "integrated_lufs": loudness.integrated_lufs if loudness else None,
+                "true_peak_dbtp": loudness.true_peak_dbtp if loudness else None,
+            }
+        )
+    save_text_in_one_piece(folder.audio_mix_path, record.model_dump_json(indent=2))
+    return record
+
+
+def mix_the_voice_alone(
+    folder: VideoWorkingFolder,
+    video_seconds: float,
+    *,
+    mixer: AudioMixer,
+    trace: RunSpan,
+) -> AudioMixRecord:
+    """The voice cleaned up and set to platform loudness with no music (the editorial-stack look
+    has none), saved like ``mix_the_audio``'s result. Never raises: when the mix fails, the
+    plain voice is used and the notes say the loudness wasn't adjusted."""
+    with trace.stage("mix_audio", "span", input={"video_seconds": video_seconds}) as span:
+        loudness = _try_mix(mixer, folder, None, video_seconds)
+        record = AudioMixRecord(
+            video_seconds=video_seconds,
+            mixed=loudness is not None,
+            music=None,
+            loudness=loudness,
+        )
+        span.set_output(
+            {
+                "track": None,
                 "integrated_lufs": loudness.integrated_lufs if loudness else None,
                 "true_peak_dbtp": loudness.true_peak_dbtp if loudness else None,
             }

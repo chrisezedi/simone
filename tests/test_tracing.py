@@ -410,6 +410,14 @@ class TestVideoTracer:
             with trace.stage("voicing", "chain", input={}):
                 pass
 
+    def test_a_video_trace_can_have_its_own_name(self, script_spans: ScriptSpanFixture) -> None:
+        exporter, langfuse = script_spans
+        tracer = LangfuseVideoTracer(langfuse, trace_name="simone-make-3d-video")
+        with tracer.trace_video(brief_id="b_1", topic="pistons") as trace:
+            trace.set_output({"status": "ready"})
+        root = attrs(by_name(exporter)["simone-make-3d-video"])
+        assert root["langfuse.trace.name"] == "simone-make-3d-video"
+
     def test_langfuse_trace_has_its_name_tag_brief_and_nested_spans(
         self, script_spans: ScriptSpanFixture
     ) -> None:

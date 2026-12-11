@@ -10,7 +10,7 @@ import {
   briefDetail,
   briefItem,
   briefList,
-  failedChecksCard,
+  couldntFinishCard,
   octopusBrief,
   readyCard,
   runningCard,
@@ -47,7 +47,7 @@ function octopus(): BriefOut {
 }
 
 describe("the panel of a ready brief", () => {
-  it("fetches the brief once and shows it in order: summary, angle, key points, facts, caveats, removed facts", async () => {
+  it("fetches the brief once and shows it in order: summary, angle, key points, caveats, removed facts, facts", async () => {
     const requests = serve([ready], { b_1: octopus() })
     renderWithQuery(<BoardPage />)
     const { user, panel } = await openCard(ready.topic)
@@ -66,9 +66,9 @@ describe("the panel of a ready brief", () => {
       "Summary",
       "Angle",
       "Key points",
-      "Facts",
       "Caveats",
       "Removed facts",
+      "Facts",
     ])
     expect(
       within(panel).getByText(/systemic heart stops while an octopus swims/)
@@ -213,14 +213,14 @@ describe("the panel of a ready brief", () => {
     expect(requests).toHaveLength(2)
   })
 
-  it("keeps the short panel, with no brief request, for running and finished-but-not-ready cards", async () => {
+  it("keeps the short panel, with no brief request, for running and couldn't-finish cards", async () => {
     const requests = serve(
       [
         briefItem({ id: "b_3", topic: "Tides", card: runningCard(2) }),
         briefItem({
           id: "b_2",
           topic: "El nino",
-          card: failedChecksCard(REASONS.RETIRED, 9),
+          card: couldntFinishCard(REASONS.NOT_ENOUGH_SOURCES),
         }),
       ],
       {}
@@ -232,7 +232,9 @@ describe("the panel of a ready brief", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
 
     const nino = await openCard("El nino")
-    expect(within(nino.panel).getByText(REASONS.RETIRED)).toBeTruthy()
+    expect(
+      within(nino.panel).getByText(REASONS.NOT_ENOUGH_SOURCES)
+    ).toBeTruthy()
     expect(within(nino.panel).queryByRole("heading", { level: 3 })).toBeNull()
     expect(requests).toEqual([])
   })

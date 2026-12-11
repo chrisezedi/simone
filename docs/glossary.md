@@ -67,3 +67,21 @@ Domain terms used in this project. Updated as new concepts are introduced.
 | Angle question | The one question a brief is researched to answer and its video answers: the owner's topic word for word if it is a question, otherwise Simone's choice. A topic ending in "?" always counts as the owner's question. |
 | Quick scan | Two broad searches at the start of research, used only to choose Simone's angle question, never for facts. |
 | Second angle | One retry with a new angle question when Simone's own first angle falls short; never used for the owner's own question. |
+| Video style | How a video was made: `photo` (the first CC-photo slideshows), `3d` (scenes written in code, deleted 2026-12-11) or the editorial card look. Old rows keep their style so their credits still show. |
+| Label check | A free code check that every fact shown on a card appears in the script or the brief. |
+| Cost limit | The most a video may spend across all its attempts: $4 to start, and every Retry allows $4 more. |
+| Video lane | The server's one-at-a-time background worker for videos, separate from research and scripts. |
+
+## Editorial stack videos (2026-12-09)
+
+- **Card plan:** the one AI decision per video. It covers each card's kind, headline, photo search and arrow part, and the video's title, parts and key cards.
+- **Photo card / text card / number card:** the three card kinds. A photo card holds a real photo or a marked AI image. A text card holds big words only. A number card holds a counting number.
+- **Part:** a group of consecutive script frames forming one idea, 3–5 per video. The top tag counts parts ("2 / 5").
+- **Pile:** the stack of earlier photo cards peeking out above the current one.
+- **Key cards:** the four photo cards that fan out at the end.
+- **Photo picker:** the vision step that chooses one of up to 6 Commons candidates, or none.
+- **Arrow step:** the vision step that places an arrow tip, then checks it on a zoomed crop.
+- **Place label:** where a photo was taken, copied from its Commons text into the credit line.
+- **Real clip:** a free-licensed video from Wikimedia Commons (or Pexels, with a key) that a photo card plays instead of a photo. Opus picks it from three stills of each candidate.
+- **AI clip:** a short silent video made by Veo 3.1 Lite for a photo card with no real clip, checked by Opus from three frames. Never for a named place, person, border or map.
+- **Picture fallback:** the order a photo card tries: real clip, AI clip, Commons photo, AI image, then text card (ADR 0060).

@@ -1,4 +1,5 @@
-"""Tests for the videos repository (one video per board brief) against the real test database."""
+"""Tests for the videos repository (one video per board brief, waiting its turn in the video
+lane) against the real test database."""
 
 from decimal import Decimal
 
@@ -9,22 +10,28 @@ from sqlmodel import Session
 
 from simone.db.videos_repo import (
     VIDEO_INTERRUPTED_REASON,
+    VIDEO_STOPPED_REASON,
     AnotherVideoIsMakingError,
+    VideoRecord,
+    claim_waiting_video,
     fail_video,
     find_making_video_brief_id,
     finish_video,
     get_script_to_film,
     get_video_for_brief,
-    interrupt_making_videos,
-    record_saved_folder,
+    interrupt_unfinished_videos,
+    queue_new_video,
+    record_chapters,
+    record_video_cost,
     record_video_step,
-    remake_missing_video,
-    resume_failed_video,
-    start_new_video,
+    request_video_stop,
+    requeue_failed_video,
+    start_video_on_request,
+    video_should_stop,
 )
 from tests.db.test_scripts_repo import make_finished_brief, write_ready_script
 
-CREDITS: list[object] = [{"frame": 1, "kind": "ai", "model": "google/nano"}]
+CREDITS: list[object] = [{"kind": "ai_picture", "subject": "lion", "model": "seedream"}]
 
 
 def make_brief_with_ready_script(session: Session, topic: str = "why cats") -> str:
@@ -33,11 +40,23 @@ def make_brief_with_ready_script(session: Session, topic: str = "why cats") -> s
     return brief_id
 
 
-def start_video(session: Session, topic: str = "why cats") -> str:
+def queue_video(session: Session, topic: str = "why cats") -> str:
     brief_id = make_brief_with_ready_script(session, topic)
     script = get_script_to_film(session, brief_id)
     assert script is not None
-    start_new_video(session, brief_id, script_id=script.script_id, working_dir=f"/w/{brief_id}")
+    queue_new_video(
+        session,
+        brief_id,
+        script_id=script.script_id,
+        working_dir=f"/w/{brief_id}",
+        cost_limit_usd=3.0,
+    )
+    return brief_id
+
+
+def start_video(session: Session, topic: str = "why cats") -> str:
+    brief_id = queue_video(session, topic)
+    assert claim_waiting_video(session, brief_id)
     return brief_id
 
 
@@ -45,15 +64,23 @@ def finish(session: Session, brief_id: str) -> bool:
     return finish_video(
         session,
         brief_id,
-        folder_path="/d/2026-12-03 why cats",
-        video_path="/d/2026-12-03 why cats/why cats.mp4",
+        folder_path="/d/2026-12-06 why cats",
+        video_path="/d/2026-12-06 why cats/why cats.mp4",
         credits=CREDITS,
-        notes=["Frames timed roughly"],
-        cost_usd=0.12,
+        notes=["No free photo of Ada Lovelace; shown as a stand-in"],
+        part_names=["Piston", "Crankshaft"],
+        anthropic_usd=1.25,
+        openrouter_usd=0.10,
         render_seconds=40.5,
         file_bytes=1234,
         langfuse_trace_id="trace-1",
     )
+
+
+def video(session: Session, brief_id: str) -> VideoRecord:
+    found = get_video_for_brief(session, brief_id)
+    assert found is not None
+    return found
 
 
 class TestScriptToFilm:
@@ -72,74 +99,62 @@ class TestScriptToFilm:
         assert get_script_to_film(session, "b_missing") is None
 
 
-class TestStart:
-    def test_a_new_video_starts_at_finding_pictures(self, session: Session) -> None:
-        brief_id = start_video(session)
-        video = get_video_for_brief(session, brief_id)
-        assert video is not None
-        assert (video.status, video.current_step) == ("making", "finding_pictures")
-        assert video.working_dir == f"/w/{brief_id}"
-        assert video.finished_at is None
-        assert find_making_video_brief_id(session) == brief_id
+class TestQueue:
+    def test_a_new_video_waits_as_an_editorial_video_with_its_limit(self, session: Session) -> None:
+        found = video(session, queue_video(session))
+        assert (found.status, found.style, found.current_step) == ("waiting", "editorial", None)
+        assert found.cost_limit_usd == Decimal("3.0000")
+        assert found.finished_at is None
 
-    def test_only_one_video_may_be_making(self, session: Session) -> None:
-        start_video(session, "a")
-        second = make_brief_with_ready_script(session, "b")
-        script = get_script_to_film(session, second)
+    def test_many_videos_may_wait_while_one_is_making(self, session: Session) -> None:
+        making = start_video(session, "a")
+        waiting = [queue_video(session, "b"), queue_video(session, "c")]
+        assert find_making_video_brief_id(session) == making
+        assert [video(session, b).status for b in waiting] == ["waiting", "waiting"]
+
+    def test_a_brief_gets_one_video(self, session: Session) -> None:
+        brief_id = queue_video(session)
+        script = get_script_to_film(session, brief_id)
         assert script is not None
+        with pytest.raises(IntegrityError):
+            queue_new_video(
+                session, brief_id, script_id=script.script_id, working_dir="/w", cost_limit_usd=3
+            )
+
+    def test_claiming_starts_it_at_voicing(self, session: Session) -> None:
+        found = video(session, start_video(session))
+        assert (found.status, found.current_step) == ("making", "voicing")
+
+    def test_a_second_claim_while_one_is_making_is_refused(self, session: Session) -> None:
+        start_video(session, "a")
+        second = queue_video(session, "b")
         with pytest.raises(AnotherVideoIsMakingError):
-            start_new_video(session, second, script_id=script.script_id, working_dir="/w/b")
-        assert get_video_for_brief(session, second) is None
+            claim_waiting_video(session, second)
+        assert video(session, second).status == "waiting"
 
-    def test_a_failed_video_resumes_at_its_failed_step(self, session: Session) -> None:
+    def test_only_a_waiting_video_is_claimed(self, session: Session) -> None:
         brief_id = start_video(session)
-        record_video_step(session, brief_id, "rendering")
-        fail_video(session, brief_id, reason="Couldn't render", cost_usd=0.2)
+        assert not claim_waiting_video(session, brief_id)
 
-        assert resume_failed_video(session, brief_id)
-
-        video = get_video_for_brief(session, brief_id)
-        assert video is not None
-        assert (video.status, video.current_step, video.failed_step) == (
-            "making",
-            "rendering",
-            None,
+    def test_retry_waits_again_keeping_its_cost_and_allowing_more(self, session: Session) -> None:
+        brief_id = start_video(session)
+        record_video_cost(session, brief_id, anthropic_usd=2.5, openrouter_usd=0.45)
+        fail_video(session, brief_id, reason="Cost limit reached ($2.95 spent)")
+        assert requeue_failed_video(session, brief_id, more_usd=3.0)
+        found = video(session, brief_id)
+        assert (found.status, found.failed_step, found.failure_reason) == ("waiting", None, None)
+        assert (found.cost_anthropic_usd, found.cost_openrouter_usd) == (
+            Decimal("2.5000"),
+            Decimal("0.4500"),
         )
-        assert video.failure_reason is None
-        assert video.cost_usd == Decimal("0.2")  # the money already spent stays counted
+        assert found.cost_limit_usd == Decimal("5.9500")
+        assert found.finished_at is None
 
-    def test_resuming_while_another_video_is_making_is_refused(self, session: Session) -> None:
-        failed = start_video(session, "a")
-        fail_video(session, failed, reason="x")
-        start_video(session, "b")
-        with pytest.raises(AnotherVideoIsMakingError):
-            resume_failed_video(session, failed)
-        video = get_video_for_brief(session, failed)
-        assert video is not None
-        assert video.status == "failed"
-
-    def test_a_ready_video_whose_file_went_missing_starts_again_fresh(
-        self, session: Session
-    ) -> None:
+    def test_only_a_failed_video_is_queued_again(self, session: Session) -> None:
         brief_id = start_video(session)
-        record_saved_folder(session, brief_id, "/d/2026-12-03 why cats")
-        assert finish(session, brief_id)
-
-        assert remake_missing_video(session, brief_id)
-
-        video = get_video_for_brief(session, brief_id)
-        assert video is not None
-        assert (video.status, video.current_step) == ("making", "finding_pictures")
-        assert video.folder_path is None
-        assert video.video_path is None
-        assert video.credits is None
-        assert video.saved_folder_path is None
-        assert video.cost_usd is None
-
-    def test_only_a_failed_video_resumes(self, session: Session) -> None:
-        brief_id = start_video(session)
-        assert not resume_failed_video(session, brief_id)
-        assert not remake_missing_video(session, brief_id)
+        assert not requeue_failed_video(session, brief_id, more_usd=3.0)
+        finish(session, brief_id)
+        assert not requeue_failed_video(session, brief_id, more_usd=3.0)
 
 
 class TestChecks:
@@ -169,6 +184,8 @@ class TestChecks:
             "'making', 'voicing', NULL, NULL, '/d', NULL, NULL, NULL",  # outputs while making
             "'making', 'voicing', NULL, NULL, NULL, NULL, NULL, now()",  # finished, making
             "'ready', NULL, NULL, NULL, '/d', '/d/v.mp4', '[]', NULL",  # ready, unfinished
+            "'waiting', NULL, NULL, NULL, NULL, NULL, NULL, now()",  # finished, waiting
+            "'waiting', 'voicing', NULL, NULL, NULL, NULL, NULL, NULL",  # a step while waiting
         ],
     )
     def test_refuses_an_inconsistent_row(self, session: Session, values: str) -> None:
@@ -184,6 +201,12 @@ class TestChecks:
         with pytest.raises(IntegrityError):
             self._insert(session, second, "'making', 'voicing', NULL, NULL, NULL, NULL, NULL, NULL")
         session.rollback()
+
+    def test_many_waiting_rows_are_allowed(self, session: Session) -> None:
+        for topic in ("a", "b", "c"):
+            brief_id = make_brief_with_ready_script(session, topic)
+            self._insert(session, brief_id, "'waiting', NULL, NULL, NULL, NULL, NULL, NULL, NULL")
+        session.commit()
 
     def test_many_finished_rows_are_allowed(self, session: Session) -> None:
         first = make_brief_with_ready_script(session, "a")
@@ -209,80 +232,188 @@ class TestChecks:
 
 
 class TestGuardedWrites:
+    def test_progress_and_cost_are_recorded_while_making(self, session: Session) -> None:
+        brief_id = start_video(session)
+        assert record_video_step(session, brief_id, "writing_chapters")
+        assert record_chapters(session, brief_id, done=2, count=6)
+        assert record_video_cost(session, brief_id, anthropic_usd=0.8, openrouter_usd=0.05)
+        found = video(session, brief_id)
+        assert (found.current_step, found.chapters_done, found.chapter_count) == (
+            "writing_chapters",
+            2,
+            6,
+        )
+        assert found.cost_usd == Decimal("0.85")
+
     def test_finish_saves_every_output(self, session: Session) -> None:
         brief_id = start_video(session)
-        assert record_saved_folder(session, brief_id, "/d/2026-12-03 why cats")
         assert finish(session, brief_id)
-
-        video = get_video_for_brief(session, brief_id)
-        assert video is not None
-        assert video.status == "ready"
-        assert video.current_step is None
-        assert video.saved_folder_path == "/d/2026-12-03 why cats"
-        assert video.folder_path == "/d/2026-12-03 why cats"
-        assert video.video_path == "/d/2026-12-03 why cats/why cats.mp4"
-        assert video.credits == CREDITS
-        assert video.notes == ["Frames timed roughly"]
-        assert video.cost_usd == Decimal("0.12")
-        assert video.render_seconds == 40.5
-        assert video.file_bytes == 1234
-        assert video.langfuse_trace_id == "trace-1"
-        assert video.finished_at is not None
+        found = video(session, brief_id)
+        assert (found.status, found.current_step) == ("ready", None)
+        assert found.video_path == "/d/2026-12-06 why cats/why cats.mp4"
+        assert found.credits == CREDITS
+        assert found.part_names == ["Piston", "Crankshaft"]
+        assert (found.cost_anthropic_usd, found.cost_openrouter_usd, found.cost_usd) == (
+            Decimal("1.2500"),
+            Decimal("0.1000"),
+            Decimal("1.35"),
+        )
+        assert found.finished_at is not None
 
     def test_fail_keeps_the_current_step_as_the_failed_step(self, session: Session) -> None:
         brief_id = start_video(session)
-        record_video_step(session, brief_id, "voicing")
-        assert fail_video(session, brief_id, reason="Couldn't voice the script")
-
-        video = get_video_for_brief(session, brief_id)
-        assert video is not None
-        assert (video.status, video.failed_step, video.failure_reason) == (
+        record_video_step(session, brief_id, "checking")
+        assert fail_video(session, brief_id, reason="Chapter 2 still looks broken")
+        found = video(session, brief_id)
+        assert (found.status, found.failed_step, found.current_step) == (
             "failed",
-            "voicing",
-            "Couldn't voice the script",
+            "checking",
+            None,
         )
-        assert video.current_step is None
-        assert video.finished_at is not None
 
     def test_fail_can_name_the_step(self, session: Session) -> None:
         brief_id = start_video(session)
-        assert fail_video(session, brief_id, reason="x", step="timing")
-        video = get_video_for_brief(session, brief_id)
-        assert video is not None
-        assert video.failed_step == "timing"
+        fail_video(session, brief_id, reason="Took too long", step="rendering")
+        assert video(session, brief_id).failed_step == "rendering"
+
+    def test_a_waiting_video_fails_at_the_first_step(self, session: Session) -> None:
+        brief_id = queue_video(session)
+        assert fail_video(session, brief_id, reason="Stopped")
+        assert video(session, brief_id).failed_step == "voicing"
 
     def test_writes_after_the_video_ended_change_nothing(self, session: Session) -> None:
         brief_id = start_video(session)
-        assert fail_video(session, brief_id, reason=VIDEO_INTERRUPTED_REASON)
-
+        finish(session, brief_id)
         assert not record_video_step(session, brief_id, "saving")
-        assert not record_saved_folder(session, brief_id, "/d/x")
-        assert not finish(session, brief_id)
+        assert not record_chapters(session, brief_id, done=1, count=5)
+        assert not record_video_cost(session, brief_id, anthropic_usd=9, openrouter_usd=9)
         assert not fail_video(session, brief_id, reason="late")
+        assert video(session, brief_id).status == "ready"
 
-        video = get_video_for_brief(session, brief_id)
-        assert video is not None
-        assert (video.status, video.failure_reason) == ("failed", VIDEO_INTERRUPTED_REASON)
-        assert video.saved_folder_path is None
+    def test_the_job_stops_once_its_video_is_no_longer_making(self, session: Session) -> None:
+        brief_id = start_video(session)
+        assert not video_should_stop(session, brief_id)
+        session.execute(
+            sa.text("UPDATE videos SET stop_requested = true WHERE brief_id = :id"),
+            {"id": brief_id},
+        )
+        session.commit()
+        assert video_should_stop(session, brief_id)
+        fail_video(session, brief_id, reason="Stopped")
+        assert video_should_stop(session, brief_id)
+        assert video_should_stop(session, "b_missing")
 
 
 class TestInterruptSweep:
-    def test_marks_the_making_video_failed_at_its_step(self, session: Session) -> None:
+    def test_waiting_and_making_videos_are_interrupted(self, session: Session) -> None:
         making = start_video(session, "a")
         record_video_step(session, making, "rendering")
-        failed = make_brief_with_ready_script(session, "b")
-
-        assert interrupt_making_videos(session) == [making]
-
-        video = get_video_for_brief(session, making)
-        assert video is not None
-        assert (video.status, video.failed_step, video.failure_reason) == (
-            "failed",
-            "rendering",
-            VIDEO_INTERRUPTED_REASON,
-        )
-        assert get_video_for_brief(session, failed) is None
-        assert find_making_video_brief_id(session) is None
+        waiting = queue_video(session, "b")
+        swept = interrupt_unfinished_videos(session)
+        assert swept == sorted([making, waiting])
+        assert [
+            (video(session, b).failure_reason, video(session, b).failed_step)
+            for b in (making, waiting)
+        ] == [(VIDEO_INTERRUPTED_REASON, "rendering"), (VIDEO_INTERRUPTED_REASON, "voicing")]
 
     def test_nothing_to_sweep(self, session: Session) -> None:
-        assert interrupt_making_videos(session) == []
+        brief_id = start_video(session)
+        finish(session, brief_id)
+        assert interrupt_unfinished_videos(session) == []
+
+
+class TestStartOnRequest:
+    def start(self, session: Session, brief_id: str) -> str:
+        return start_video_on_request(
+            session, brief_id, working_dir=f"/w/3d/{brief_id}", cost_limit_usd=3.0
+        )
+
+    def test_a_brief_with_a_ready_script_gets_a_waiting_video(self, session: Session) -> None:
+        brief_id = make_brief_with_ready_script(session)
+        assert self.start(session, brief_id) == "queued"
+        found = video(session, brief_id)
+        assert (found.status, found.working_dir) == ("waiting", f"/w/3d/{brief_id}")
+
+    def test_another_briefs_video_does_not_block_it(self, session: Session) -> None:
+        start_video(session, "a")
+        assert self.start(session, make_brief_with_ready_script(session, "b")) == "queued"
+
+    def test_refusals(self, session: Session) -> None:
+        assert self.start(session, "b_missing") == "no_such_brief"
+        assert self.start(session, make_finished_brief(session)) == "no_ready_script"
+        waiting = queue_video(session, "w")
+        assert self.start(session, waiting) == "already_queued"
+        made = start_video(session, "m")
+        assert self.start(session, made) == "already_queued"
+        finish(session, made)
+        assert self.start(session, made) == "already_made"
+
+    def test_an_experiment_brief_is_refused(self, session: Session) -> None:
+        brief_id = make_brief_with_ready_script(session)
+        session.execute(
+            sa.text("UPDATE briefs SET origin = 'experiment' WHERE id = :id"), {"id": brief_id}
+        )
+        session.commit()
+        assert self.start(session, brief_id) == "experiment_brief"
+
+    def test_a_failed_video_is_queued_again_with_more_allowed(self, session: Session) -> None:
+        brief_id = start_video(session)
+        record_video_cost(session, brief_id, anthropic_usd=2.9, openrouter_usd=0.1)
+        fail_video(session, brief_id, reason="Cost limit reached ($3.00 spent)")
+        assert self.start(session, brief_id) == "requeued"
+        found = video(session, brief_id)
+        assert (found.status, found.cost_limit_usd) == ("waiting", Decimal("6.0000"))
+
+
+class TestStop:
+    """Feature 7: the board's Stop button."""
+
+    def test_a_waiting_video_stops_at_once_and_is_never_started(self, session: Session) -> None:
+        brief_id = queue_video(session)
+        assert request_video_stop(session, brief_id) == "stopped"
+        found = video(session, brief_id)
+        assert (found.status, found.failure_reason, found.failed_step) == (
+            "failed",
+            VIDEO_STOPPED_REASON,
+            "voicing",
+        )
+        assert not claim_waiting_video(session, brief_id)
+
+    def test_a_video_being_made_is_asked_to_stop(self, session: Session) -> None:
+        brief_id = start_video(session)
+        assert not video_should_stop(session, brief_id)
+        assert request_video_stop(session, brief_id) == "stopping"
+        found = video(session, brief_id)
+        assert (found.status, found.stop_requested) == ("making", True)
+        assert video_should_stop(session, brief_id)
+        assert request_video_stop(session, brief_id) == "stopping"  # asking again is harmless
+
+    def test_a_finished_or_missing_video_cant_be_stopped(self, session: Session) -> None:
+        brief_id = start_video(session)
+        assert finish(session, brief_id)
+        assert request_video_stop(session, brief_id) == "not_running"
+        assert request_video_stop(session, "b_missing") == "no_such_brief"
+
+    def test_retry_after_a_stop_clears_the_stop_and_allows_3_dollars_more(
+        self, session: Session
+    ) -> None:
+        brief_id = start_video(session)
+        request_video_stop(session, brief_id)
+        assert fail_video(
+            session, brief_id, reason=VIDEO_STOPPED_REASON, anthropic_usd=0.5, openrouter_usd=0.1
+        )
+        assert requeue_failed_video(session, brief_id, more_usd=3.0)
+        found = video(session, brief_id)
+        assert (found.status, found.stop_requested) == ("waiting", False)
+        assert found.cost_limit_usd == Decimal("3.6000")
+
+
+def test_retrying_an_old_failed_photo_video_makes_it_in_the_card_look(session: Session) -> None:
+    brief_id = start_video(session)
+    session.execute(
+        sa.text("UPDATE videos SET style = 'photo' WHERE brief_id = :id"), {"id": brief_id}
+    )
+    session.commit()
+    assert fail_video(session, brief_id, reason="Interrupted")
+    assert requeue_failed_video(session, brief_id, more_usd=3.0)
+    assert video(session, brief_id).style == "editorial"

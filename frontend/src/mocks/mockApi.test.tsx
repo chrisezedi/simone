@@ -1,6 +1,7 @@
 import { screen, within } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 
+import { listAllBriefsGet } from "@/api/generated"
 import { Board } from "@/board/Board"
 import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
@@ -187,5 +188,54 @@ describe("mock mode's fake API", () => {
     })
 
     await expect(post("unreachable on purpose")).rejects.toThrow()
+  })
+
+  it("shows every video state, and Make video steps through to Video ready", async () => {
+    let now = LOADED_AT
+    server.use(
+      ...mockHandlers({ mode: null, loadedAt: LOADED_AT, now: () => now })
+    )
+    const cards = async () => {
+      const { data } = await listAllBriefsGet()
+      return data?.items.map((item) => ({ id: item.id, ...item.card })) ?? []
+    }
+    const stateOf = async (id: string) =>
+      (await cards()).find((card) => card.id === id)?.state
+    const statesShown = (await cards()).map((card) => card.state)
+    for (const state of [
+      "waiting_for_video",
+      "making_video",
+      "video_failed",
+      "video_ready",
+      "video_missing",
+    ]) {
+      expect(statesShown).toContain(state)
+    }
+
+    const make = (id: string) =>
+      fetch(`${TEST_API_URL}/briefs/${id}/video`, { method: "POST" })
+    const accepted = await make("b_mock_0005")
+    expect(accepted.status).toBe(202)
+    expect(await stateOf("b_mock_0005")).toBe("waiting_for_video")
+    now = LOADED_AT + 3000 + 3 * 4000 + 1000 // the 4th step: finding pictures
+    const finding = (await cards()).find((card) => card.id === "b_mock_0005")
+    expect(finding?.step).toEqual({
+      number: 4,
+      total: 7,
+      label: "Finding pictures",
+    })
+    now = LOADED_AT + 60_000
+    expect(await stateOf("b_mock_0005")).toBe("video_ready")
+
+    expect((await make("b_mock_0005")).status).toBe(409)
+
+    // Stop a waiting video, then Retry it.
+    const stop = (id: string) =>
+      fetch(`${TEST_API_URL}/briefs/${id}/video/stop`, { method: "POST" })
+    expect((await stop("b_mock_0006")).status).toBe(202)
+    expect(await stateOf("b_mock_0006")).toBe("video_failed")
+    expect((await stop("b_mock_0006")).status).toBe(409)
+    expect((await make("b_mock_0006")).status).toBe(202)
+    expect(await stateOf("b_mock_0006")).toBe("waiting_for_video")
   })
 })

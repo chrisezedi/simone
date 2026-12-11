@@ -1,5 +1,4 @@
-"""Named things first: the Commons photos of what a frame's line names, ready for the picking
-model.
+"""The Commons photos of a named subject (a named person in a 3D video), best first.
 
 For each named subject (at most 3), Wikidata gives its id (QID). Its candidates are then, in
 order: every subject's own image (P18), then, for people only, files Commons marks as depicting
@@ -9,13 +8,14 @@ Only people use the depicts search: for a company, place or event it mostly find
 someone at it (a TechCrunch event gave "Douglas Leone in 2013"). And a person's depicts result
 must show them alone: its title must name them, and neither its title ("Jensen huang and ro
 khanna") nor its categories ("Ro Khanna in 2026") may name anyone else. These are simple text
-rules; the picking model is the backstop for people they miss.
+rules; the still check is the backstop for people they miss.
 
 Each file must also pass the rules in ``commons_file_problem`` (licence, restrictions, satire
-categories, the modern-date rule) before the picking model sees it; the ones that fail are
-listed with their reason for the trace.
+categories, the modern-date rule) before it is used; the ones that fail are listed with their
+reason for the trace.
 
-Wikidata or Commons being down is not fatal: the frame goes on to the Openverse search.
+Wikidata or Commons being down is not fatal: no candidates come back, so the person is shown
+as a stand-in.
 """
 
 import logging
@@ -25,10 +25,12 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from simone.video.frame_subjects import Era, FrameSubjects, SubjectKind
-from simone.video.openverse_client import DownloadedFile
+from simone.video.photo_credit import PhotoCredit
 from simone.video.wikimedia_client import (
     DEPICTS_SEARCH_RESULTS,
+    GENERIC_PHOTO_RESULTS,
     CommonsFile,
+    DownloadedFile,
     ImageProperty,
     WikidataEntity,
     WikimediaUnavailableError,
@@ -54,6 +56,7 @@ class NamedThingLibrary(Protocol):
     """Wikidata and Commons (``WikimediaClient``); tests pass a fake."""
 
     def find_entity(self, name: str, kind: SubjectKind) -> WikidataEntity | None: ...
+    def find_entity_described_as(self, name: str, what_it_is: str) -> WikidataEntity | None: ...
     def image_files(self, qid: str, image_property: ImageProperty) -> list[str]: ...
     def file_details(
         self, file_names: Sequence[str], *, logos: bool = False
@@ -61,13 +64,16 @@ class NamedThingLibrary(Protocol):
     def files_depicting(
         self, qid: str, limit: int = DEPICTS_SEARCH_RESULTS
     ) -> list[CommonsFile]: ...
+    def photos_of(
+        self, search_words: str, limit: int = GENERIC_PHOTO_RESULTS
+    ) -> list[CommonsFile]: ...
     def download(self, url: str) -> DownloadedFile | None: ...
 
 
 @dataclass(frozen=True)
 class CommonsCandidate:
     file: CommonsFile
-    qid: str  # the named thing it was found for
+    qid: str | None  # the named thing it was found for; None for a photo of something generic
     must_show_only: str | None = None  # a depicts result for a person: must show them alone
 
 
@@ -87,7 +93,7 @@ def commons_photos_of(
     try:
         _search(subjects, commons, used_photo_keys, result)
     except WikimediaUnavailableError:
-        logger.warning("Wikidata or Commons didn't answer; the frame goes on to Openverse")
+        logger.warning("Wikidata or Commons didn't answer; no photo candidates")
     return result
 
 
@@ -124,6 +130,30 @@ def _search(
         for file in commons.file_details(commons.image_files(qid, "P154"), logos=True)
     ]
     _keep_passing(logos, subjects.era, used_photo_keys, result)
+
+
+def commons_photo_credit(candidate: CommonsCandidate) -> PhotoCredit:
+    """The credit (TASL) of a Commons photo, from its file page."""
+    file = candidate.file
+    return PhotoCredit(
+        title=_commons_title(file.title),
+        creator=file.artist,
+        creator_url=None,
+        license=file.licence_name,
+        license_version=None,
+        license_url=file.licence_url,
+        source_page=file.page_url,
+        source="wikimedia",
+        commons_file=file.title,
+        wikidata_qid=candidate.qid,
+    )
+
+
+def _commons_title(file_title: str) -> str:
+    """ "File:Jensen Huang at Stanford.jpg" -> "Jensen Huang at Stanford"."""
+    name = file_title.removeprefix("File:")
+    stem, dot, _ = name.rpartition(".")
+    return stem if dot else name
 
 
 def another_person_in(file: CommonsFile, person_name: str) -> str | None:
