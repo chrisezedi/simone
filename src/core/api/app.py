@@ -322,6 +322,13 @@ def _run_in_background(name: str, check: Callable[[], None]) -> None:
     threading.Thread(target=run_and_log_failure, name=name, daemon=True).start()
 
 
+class _VideoLaneSlot:
+    """Holds the video lane while the server runs and can make videos; empty otherwise."""
+
+    def __init__(self) -> None:
+        self.lane: VideoLane | None = None
+
+
 class _BackgroundJobs:
     """The research runs and script jobs of one server, queued on its one worker pool."""
 
@@ -332,10 +339,15 @@ class _BackgroundJobs:
         runner: PipelineRunner,
         script_writer: BoardScriptWriter,
     ) -> None:
-        self.pool = pool
+        self._pool = pool
         self._session_factory = session_factory
         self._runner = runner
         self._script_writer = script_writer
+
+    @property
+    def executor(self) -> ThreadPoolExecutor | None:
+        """The worker pool's executor; ``None`` before the server starts and after it stops."""
+        return self._pool.executor
 
     def _write_script_never_raising(self, brief_id: str) -> None:
         try:
@@ -347,7 +359,7 @@ class _BackgroundJobs:
     def submit_script_job(self, executor: ThreadPoolExecutor, brief_id: str) -> None:
         """Queue the script job of a brief whose script is ``writing``. Raises ``RuntimeError``
         when the pool has been shut down."""
-        self.pool.submit(
+        self._pool.submit(
             executor,
             lambda: self._write_script_never_raising(brief_id),
             _QueuedJob(
@@ -355,6 +367,18 @@ class _BackgroundJobs:
                 when_cancelled=lambda: _fail_script(
                     self._session_factory, brief_id, SCRIPT_INTERRUPTED_REASON
                 ),
+            ),
+        )
+
+    def submit_research_run(self, executor: ThreadPoolExecutor, brief_id: str, topic: str) -> None:
+        """Queue the research run of a brief saved as ``running``. Raises ``RuntimeError`` when
+        the pool has been shut down."""
+        self._pool.submit(
+            executor,
+            lambda: self.research_then_queue_script(brief_id, topic),
+            _QueuedJob(
+                brief_id,
+                when_cancelled=lambda: _mark_interrupted(self._session_factory, brief_id),
             ),
         )
 
@@ -373,7 +397,7 @@ class _BackgroundJobs:
             return
         if not waiting:
             return
-        executor = self.pool.executor
+        executor = self.executor
         if executor is None:
             _fail_script(self._session_factory, brief_id, SCRIPT_INTERRUPTED_REASON)
             return
@@ -397,7 +421,7 @@ def _make_lifespan(
     settings: Settings,
     session_factory: SessionFactory,
     pool: _Pool,
-    lanes: dict[str, VideoLane],
+    video_lane_slot: _VideoLaneSlot,
     video_job: VideoJob | None,
     video_tools_problem: Callable[[], str | None],
     on_startup: Callable[[], None] | None,
@@ -415,28 +439,27 @@ def _make_lifespan(
             max_workers=settings.max_concurrent_runs, thread_name_prefix="simone-run"
         )
         if video_job is not None:
-            _start_video_lane(session_factory, lanes, video_job, video_tools_problem)
+            _start_video_lane(session_factory, video_lane_slot, video_job, video_tools_problem)
         if on_startup is not None:
             _run_in_background("simone-startup-check", on_startup)
         try:
             yield
         finally:
-            _stop_workers(pool, lanes, on_shutdown)
+            _stop_video_lane_then_pool(pool, video_lane_slot, on_shutdown)
 
     return lifespan
 
 
 def _start_video_lane(
     session_factory: SessionFactory,
-    lanes: dict[str, VideoLane],
+    video_lane_slot: _VideoLaneSlot,
     video_job: VideoJob,
     video_tools_problem: Callable[[], str | None],
 ) -> None:
     """Start the lane that makes videos one at a time."""
-    lanes["video"] = VideoLane(
-        video_job, lambda brief_id: _interrupt_video(session_factory, brief_id)
-    )
-    lanes["video"].start()
+    video_lane = VideoLane(video_job, lambda brief_id: _interrupt_video(session_factory, brief_id))
+    video_lane_slot.lane = video_lane
+    video_lane.start()
     # Warm the video tools check, so the first Make video doesn't wait for it (npx can
     # be slow on first use); it is remembered once it passes.
     _run_in_background(
@@ -445,15 +468,15 @@ def _start_video_lane(
     )
 
 
-def _stop_workers(
-    pool: _Pool, lanes: dict[str, VideoLane], on_shutdown: Callable[[], None] | None
+def _stop_video_lane_then_pool(
+    pool: _Pool, video_lane_slot: _VideoLaneSlot, on_shutdown: Callable[[], None] | None
 ) -> None:
     """Stop the video lane, then the worker pool, then run the shutdown hook."""
-    video_lane = lanes.pop("video", None)
+    video_lane, video_lane_slot.lane = video_lane_slot.lane, None
     if video_lane is not None:  # first, so a video stops while research finishes
         video_lane.stop(wait_seconds=VIDEO_SHUTDOWN_WAIT_SECONDS)
     executor, pool.executor = pool.executor, None
-    if executor is None:
+    if executor is None:  # narrows the type for mypy; the lifespan always sets the executor
         raise RuntimeError("the worker pool was already stopped")
     executor.shutdown(wait=True, cancel_futures=True)  # jobs already executing finish
     for cancelled in pool.take_cancelled():
@@ -462,23 +485,17 @@ def _stop_workers(
         on_shutdown()  # after the jobs finish, so their Langfuse data is sent
 
 
-def _queue_research_run(
+def _start_research_run(
     jobs: _BackgroundJobs, session_factory: SessionFactory, body: CreateBriefRequest
 ) -> CreateBriefResponse:
     """Save a running brief and queue its research on the worker pool."""
-    executor = jobs.pool.executor
+    executor = jobs.executor
     if executor is None:
         raise HTTPException(status_code=503, detail="server is not running")
     with session_factory() as session:
         brief_id = create_running_brief(session, topic=body.topic, origin="api", forced=body.force)
     try:
-        jobs.pool.submit(
-            executor,
-            lambda: jobs.research_then_queue_script(brief_id, body.topic),
-            _QueuedJob(
-                brief_id, when_cancelled=lambda: _mark_interrupted(session_factory, brief_id)
-            ),
-        )
+        jobs.submit_research_run(executor, brief_id, body.topic)
     except RuntimeError:  # the executor was shut down after the row was inserted
         _mark_interrupted(session_factory, brief_id)
         raise HTTPException(status_code=503, detail="server is shutting down") from None
@@ -518,7 +535,7 @@ def _add_brief_routes(
         responses={400: {"model": ErrorOut}, 503: {"model": ErrorOut}},
     )
     def post_brief(body: CreateBriefRequest) -> CreateBriefResponse:
-        return _queue_research_run(jobs, session_factory, body)
+        return _start_research_run(jobs, session_factory, body)
 
     @app.get(
         "/briefs/{brief_id}",
@@ -555,11 +572,11 @@ def _add_brief_routes(
         )
 
 
-def _start_script_writing(
+def _start_script_job(
     jobs: _BackgroundJobs, session_factory: SessionFactory, brief_id: str
 ) -> WriteScriptResponse:
     """Mark the brief's script as writing and queue its job, or refuse with the reason."""
-    executor = jobs.pool.executor
+    executor = jobs.executor
     if executor is None:
         raise HTTPException(status_code=503, detail="server is not running")
     try:
@@ -592,10 +609,10 @@ def _add_script_routes(
     def post_script(brief_id: str) -> WriteScriptResponse:
         """Write the script of a passed board brief that has none, or whose script failed (the
         board's "Write script" and Retry buttons)."""
-        return _start_script_writing(jobs, session_factory, brief_id)
+        return _start_script_job(jobs, session_factory, brief_id)
 
 
-def _start_video_making(
+def _start_video_job(
     lane: VideoLane | None,
     session_factory: SessionFactory,
     settings: Settings,
@@ -630,7 +647,7 @@ def _start_video_making(
     return MakeVideoResponse(id=brief_id, video_status="waiting")
 
 
-def _stop_video(session_factory: SessionFactory, brief_id: str) -> StopVideoResponse:
+def _stop_video_job(session_factory: SessionFactory, brief_id: str) -> StopVideoResponse:
     """Ask for the brief's video to stop, or refuse with the reason."""
     with session_factory() as session:
         outcome = request_video_stop(session, brief_id)
@@ -654,7 +671,7 @@ def _made_video_file(session_factory: SessionFactory, brief_id: str) -> Path:
     return path
 
 
-def _show_video_in_finder(
+def _show_video_in_folder(
     session_factory: SessionFactory,
     reveal_in_folder: Callable[[Path], None],
     brief_id: str,
@@ -678,7 +695,7 @@ def _add_video_routes(
     *,
     settings: Settings,
     session_factory: SessionFactory,
-    lanes: dict[str, VideoLane],
+    video_lane_slot: _VideoLaneSlot,
     video_tools_problem: Callable[[], str | None],
     reveal_in_folder: Callable[[Path], None],
     show_in_folder_works: bool,
@@ -695,8 +712,8 @@ def _add_video_routes(
     def post_video(brief_id: str) -> MakeVideoResponse:
         """Make a board brief's video, or continue a failed one (the board's Make video and
         Retry buttons, and ``make_video``). It waits its turn in the video lane."""
-        return _start_video_making(
-            lanes.get("video"), session_factory, settings, video_tools_problem, brief_id
+        return _start_video_job(
+            video_lane_slot.lane, session_factory, settings, video_tools_problem, brief_id
         )
 
     @app.post(
@@ -708,7 +725,7 @@ def _add_video_routes(
     def post_stop_video(brief_id: str) -> StopVideoResponse:
         """The board's Stop button: a waiting video stops at once, a video being made at its
         job's next check (between paid calls)."""
-        return _stop_video(session_factory, brief_id)
+        return _stop_video_job(session_factory, brief_id)
 
     @app.get(
         "/briefs/{brief_id}/video/file",
@@ -730,7 +747,7 @@ def _add_video_routes(
     )
     def post_show_in_folder(brief_id: str) -> Response:
         """Open Finder with the made video selected (the panel's Show in folder button)."""
-        return _show_video_in_finder(
+        return _show_video_in_folder(
             session_factory,
             reveal_in_folder,
             brief_id,
@@ -764,13 +781,13 @@ def create_app(
     show_in_folder_works = (
         can_reveal_in_finder() if can_show_in_folder is None else can_show_in_folder
     )
-    lanes: dict[str, VideoLane] = {}  # "video" while the server runs and can make videos
+    video_lane_slot = _VideoLaneSlot()
 
     lifespan = _make_lifespan(
         settings=settings,
         session_factory=session_factory,
         pool=pool,
-        lanes=lanes,
+        video_lane_slot=video_lane_slot,
         video_job=video_job,
         video_tools_problem=video_tools_problem,
         on_startup=on_startup,
@@ -795,7 +812,7 @@ def create_app(
         app,
         settings=settings,
         session_factory=session_factory,
-        lanes=lanes,
+        video_lane_slot=video_lane_slot,
         video_tools_problem=video_tools_problem,
         reveal_in_folder=reveal_in_folder,
         show_in_folder_works=show_in_folder_works,

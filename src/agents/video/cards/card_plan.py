@@ -418,7 +418,8 @@ def _key_card_problems(plan: CardPlan) -> list[str]:
 
 
 def _card_word_problems(card: PlannedCard, script: ScriptForm) -> list[str]:
-    """The card's on-screen words must come from its own lines."""
+    """The card's on-screen words must come from its lines, and each kind of card must have
+    what it needs."""
     lines = card_lines(card, script)
     name = f"Card '{card.id}'"
     return [

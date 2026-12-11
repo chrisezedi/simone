@@ -250,7 +250,7 @@ def main(
     outcomes = gate_every_topic(
         topics_in_run, brief_records, connections.brief_reader, run_gate_on_brief, simone_run.name
     )
-    return write_outcomes_and_report(connections.langfuse_client, outcomes)
+    return print_results_then_write_dataset(connections.langfuse_client, outcomes)
 
 
 def gate_every_topic(
@@ -285,7 +285,7 @@ def gate_every_topic(
     return outcomes
 
 
-def write_outcomes_and_report(
+def print_results_then_write_dataset(
     langfuse_client: StressDatasetLangfuseClient, outcomes: list[StressTopicOutcome]
 ) -> int:
     """Print the gate results, write the passed briefs to the dataset, and return the exit

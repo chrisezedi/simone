@@ -173,7 +173,14 @@ def upload(
         "source_file": source_file,
     }
     for name in SPLIT_NAMES:
-        _write_missing_items(client, plan[name], existing[name], wanted[name], name, metadata)
+        _create_dataset_and_add_missing_items(
+            client=client,
+            planned=plan[name],
+            items_already_in_langfuse=existing[name],
+            items_wanted=wanted[name],
+            name=name,
+            metadata=metadata,
+        )
     return UploadReport(list(plan.values()))
 
 
@@ -212,24 +219,25 @@ def _refuse_every_dataset_that_would_be_written(
     ]
 
 
-def _write_missing_items(
+def _create_dataset_and_add_missing_items(
+    *,
     client: DatasetsClient,
-    result: DatasetResult,
-    current: Mapping[str, _Item] | None,
-    wanted_items: Mapping[str, _Item],
+    planned: DatasetResult,
+    items_already_in_langfuse: Mapping[str, _Item] | None,
+    items_wanted: Mapping[str, _Item],
     name: SplitName,
     metadata: JsonValue,
 ) -> None:
     """Create the dataset if it is new, then add the items it does not have yet."""
-    if result.outcome == "skipped":
+    if planned.outcome == "skipped":
         return
-    if current is None:
-        client.create_dataset(name=result.name, description=DESCRIPTIONS[name], metadata=metadata)
-    for key, item in wanted_items.items():
-        if current is not None and key in current:
+    if items_already_in_langfuse is None:
+        client.create_dataset(name=planned.name, description=DESCRIPTIONS[name], metadata=metadata)
+    for key, item in items_wanted.items():
+        if items_already_in_langfuse is not None and key in items_already_in_langfuse:
             continue
         client.create_dataset_item(
-            dataset_name=result.name,
+            dataset_name=planned.name,
             input=item.input,
             expected_output=item.expected_output,
             metadata=item.metadata,
