@@ -37,7 +37,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Feature tester's own instance (never the owner's server on :8000 or the real database). Run the full `uv run pytest` first: it drops and rebuilds the `simone_test` schema, so it must never run while the tester is using it. Then, with `TEST` = the `TEST_DATABASE_URL` value from `.env`:
   - `DATABASE_URL=$TEST uv run alembic upgrade head`
   - API: `DATABASE_URL=$TEST SIMONE_PORT=8001 SIMONE_CORS_ORIGINS=http://localhost:5174 uv run simone`
-  - Board: in `frontend/`, `VITE_SIMONE_API_URL=http://127.0.0.1:8001 pnpm dev --port 5174`
+  - Board: in `frontend/`, `VITE_SIMONE_API_URL=http://127.0.0.1:8001 pnpm dev --port 5174 --bypass-lock` (the lock otherwise refuses a second Vite while the owner's runs on :5173)
   - Stop only the processes you started.
 - Parallel slices: not supported yet. There is one test database, so build Simone's slices one at a time.
 - Ship: squash-merge the feature branch into `main` with one clear commit, delete the branch, restart `uv run simone` if an agent started it (otherwise tell the owner to restart). There is no remote.

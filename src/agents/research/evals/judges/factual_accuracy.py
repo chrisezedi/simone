@@ -1,10 +1,11 @@
 """M3 eval, true: is the fact correct by current best evidence?
 
 One fact at a time (owner decisions, 2026-11-26). The judge sees only the brief's topic and the
-fact, never Simone's quotes, sources or tags. Code searches Exa for the fact and hands the judge
-the results; nothing is filtered or excluded. The judge (an Anthropic model) answers pass, fail or
-unsure with a reason and the sources it relied on. Its instructions live only in Langfuse
-(``simone/judge-true``), fetched at the start of each eval run.
+fact, never Simone's quotes, sources or tags. Code searches Exa for the topic and the fact together
+(a fact alone often doesn't name its subject) and hands the judge the results; nothing is filtered
+or excluded. The judge (an Anthropic model) answers pass, fail or unsure with a reason and the
+sources it relied on. Its instructions live only in Langfuse (``simone/judge-true``), fetched at
+the start of each eval run.
 
 Code rule: a pass or fail that names no source becomes unsure.
 """
@@ -77,6 +78,16 @@ def _results_block(hits: list[SearchHit]) -> str:
     return "<search_results>\n" + "\n".join(parts) + "\n</search_results>"
 
 
+def fact_search_query(topic: str, fact: str) -> str:
+    """The search query for one fact: the topic first, then the fact.
+
+    Facts often refer to their subject without naming it ("the river", "the census"), so a search
+    for the fact alone finds pages about some other river or country and the judge can only say
+    unsure.
+    """
+    return f"{topic}: {fact}"
+
+
 def user_message(topic: str, fact: str, hits: list[SearchHit]) -> str:
     return f"<topic>{escape(topic)}</topic>\n<fact>{escape(fact)}</fact>\n{_results_block(hits)}"
 
@@ -90,9 +101,11 @@ def judge_fact(
     llm: JudgeLLM,
     prompt: FetchedPrompt,
 ) -> TruthResult:
-    """Search for the fact, then ask the judge. Raises ``SearchError`` or ``LLMCallError`` when a
-    call fails after its retries (the caller records the fact as errored)."""
-    found = search.search(fact)
+    """Search for the topic and the fact together (see ``fact_search_query``), then ask the judge.
+    Raises ``SearchError`` or ``LLMCallError`` when a call fails after its retries (the caller
+    records the fact as errored)."""
+    query = fact_search_query(topic, fact)
+    found = search.search(query)
     add_cost("exa", found.cost_dollars)
     hits = [h for h in found.hits if h.text and h.text.strip()]
     answer = llm.structured(
@@ -108,6 +121,6 @@ def judge_fact(
         verdict=verdict,
         reason=reason,
         sources=answer.sources,
-        query=fact,
+        query=query,
         result_urls=[h.url for h in hits],
     )

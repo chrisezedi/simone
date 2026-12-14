@@ -102,6 +102,12 @@ class BriefRow(SQLModel, table=True):
     angle_attempt: int | None = None
     first_angle_question: str | None = Field(default=None, sa_type=sa.Text)
     first_angle_failure: str | None = Field(default=None, sa_type=sa.Text)
+    # The brief that the board's Retry started in this failed brief's place; NULL until retried.
+    # A retried brief leaves the board but stays in the database (its verdicts are kept).
+    retried_as_brief_id: str | None = Field(
+        default=None,
+        sa_column=sa.Column(sa.Text, sa.ForeignKey("briefs.id", ondelete="SET NULL")),
+    )
     created_at: datetime = Field(sa_column=_timestamp())
     updated_at: datetime = Field(sa_column=_timestamp())
 

@@ -842,6 +842,74 @@ export type PostBriefBriefsPostResponses = {
 
 export type PostBriefBriefsPostResponse = PostBriefBriefsPostResponses[keyof PostBriefBriefsPostResponses];
 
+export type PostRetryResearchBriefsBriefIdRetryPostData = {
+    body?: never;
+    path: {
+        /**
+         * Brief Id
+         */
+        brief_id: string;
+    };
+    query?: never;
+    url: '/briefs/{brief_id}/retry';
+};
+
+export type PostRetryResearchBriefsBriefIdRetryPostErrors = {
+    /**
+     * Not Found
+     */
+    404: ErrorOut;
+    /**
+     * Conflict
+     */
+    409: ErrorOut;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorOut;
+};
+
+export type PostRetryResearchBriefsBriefIdRetryPostError = PostRetryResearchBriefsBriefIdRetryPostErrors[keyof PostRetryResearchBriefsBriefIdRetryPostErrors];
+
+export type PostRetryResearchBriefsBriefIdRetryPostResponses = {
+    /**
+     * Successful Response
+     */
+    202: CreateBriefResponse;
+};
+
+export type PostRetryResearchBriefsBriefIdRetryPostResponse = PostRetryResearchBriefsBriefIdRetryPostResponses[keyof PostRetryResearchBriefsBriefIdRetryPostResponses];
+
+export type GetOneBriefsBriefIdGetData = {
+    body?: never;
+    path: {
+        /**
+         * Brief Id
+         */
+        brief_id: string;
+    };
+    query?: never;
+    url: '/briefs/{brief_id}';
+};
+
+export type GetOneBriefsBriefIdGetErrors = {
+    /**
+     * Not Found
+     */
+    404: ErrorOut;
+};
+
+export type GetOneBriefsBriefIdGetError = GetOneBriefsBriefIdGetErrors[keyof GetOneBriefsBriefIdGetErrors];
+
+export type GetOneBriefsBriefIdGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BriefOut;
+};
+
+export type GetOneBriefsBriefIdGetResponse = GetOneBriefsBriefIdGetResponses[keyof GetOneBriefsBriefIdGetResponses];
+
 export type PostScriptBriefsBriefIdScriptPostData = {
     body?: never;
     path: {
@@ -917,36 +985,6 @@ export type PostVideoBriefsBriefIdVideoPostResponses = {
 };
 
 export type PostVideoBriefsBriefIdVideoPostResponse = PostVideoBriefsBriefIdVideoPostResponses[keyof PostVideoBriefsBriefIdVideoPostResponses];
-
-export type GetOneBriefsBriefIdGetData = {
-    body?: never;
-    path: {
-        /**
-         * Brief Id
-         */
-        brief_id: string;
-    };
-    query?: never;
-    url: '/briefs/{brief_id}';
-};
-
-export type GetOneBriefsBriefIdGetErrors = {
-    /**
-     * Not Found
-     */
-    404: ErrorOut;
-};
-
-export type GetOneBriefsBriefIdGetError = GetOneBriefsBriefIdGetErrors[keyof GetOneBriefsBriefIdGetErrors];
-
-export type GetOneBriefsBriefIdGetResponses = {
-    /**
-     * Successful Response
-     */
-    200: BriefOut;
-};
-
-export type GetOneBriefsBriefIdGetResponse = GetOneBriefsBriefIdGetResponses[keyof GetOneBriefsBriefIdGetResponses];
 
 export type PostStopVideoBriefsBriefIdVideoStopPostData = {
     body?: never;

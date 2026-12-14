@@ -177,6 +177,15 @@ export function showsSteps(state: string): boolean {
   return STEP_STATES.has(state)
 }
 
+/**
+ * Research cards that didn't pass (Failed checks, Couldn't finish) offer Retry: research the same
+ * topic again; the new run's card takes this one's place. (Not the script or video Retry, which
+ * redo only that step.)
+ */
+export function offersRetryResearch(state: string): boolean {
+  return state === "failed_checks" || state === "couldnt_finish"
+}
+
 export type ScriptAction = "Write script" | "Retry"
 
 /** The card's script button: Write script on a ready brief, Retry on a failed script. */

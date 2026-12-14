@@ -19,7 +19,14 @@ from agents.research.pipeline.schemas import (
 from agents.research.rulebook import check_name
 from core.api.card import CardOut, CardStep, card_for
 from core.api.video_credits import CreditLineOut, credit_lines
-from core.db.briefs_repo import BriefRecord, BriefSummary, Status, TopicType, VerdictRow
+from core.db.briefs_repo import (
+    BriefRecord,
+    BriefSummary,
+    RetryResearchOutcome,
+    Status,
+    TopicType,
+    VerdictRow,
+)
 from core.db.scripts_repo import ScriptRecord, ScriptRequestOutcome, ScriptStatus
 from core.db.videos_repo import (
     VideoRecord,
@@ -77,6 +84,15 @@ SCRIPT_REFUSALS: dict[ScriptRequestOutcome, tuple[int, str]] = {
     "brief_not_passed": (409, "This brief didn't pass its checks, so it can't get a script"),
     "already_writing": (409, "A script is already being written for this brief"),
     "already_written": (409, "This brief already has a script"),
+}
+
+# Why ``POST /briefs/{id}/retry`` refuses, in plain words (shown on the board as they are).
+RETRY_RESEARCH_REFUSALS: dict[RetryResearchOutcome, tuple[int, str]] = {
+    "no_such_brief": (404, "not found"),
+    "experiment_brief": (409, "This brief came from an experiment; it isn't on the board"),
+    "still_running": (409, "This brief's research is still running"),
+    "brief_passed": (409, "This brief passed its checks, so there's nothing to retry"),
+    "already_retried": (409, "This brief was already retried"),
 }
 
 # Why ``POST /briefs/{id}/video`` refuses, in plain words (shown on the board as they are).

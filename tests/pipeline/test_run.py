@@ -1136,7 +1136,7 @@ class TestJudgesGate:
         tracer = RecordingTracer()
         brief_id = new_brief(factory)
         llm = FakeLLM(fact_texts=TEN_FACTS, synth_ids=TEN_IDS)
-        gate = FakeGate(search=FakeJudgeSearch(error_for="fact number 2"))
+        gate = FakeGate(search=FakeJudgeSearch(error_for_fact="fact number 2"))
         deps = deps_for(factory, llm, FakeSearch([hit("https://a.com/1", 1)]), tracer, gate=gate)
         with caplog.at_level(logging.ERROR):
             run_pipeline(brief_id, TOPIC, deps)
@@ -1325,7 +1325,7 @@ class TestGateInLangfuse:
         self, factory: SessionFactory
     ) -> None:
         tracer = RecordingTracer()
-        gate = FakeGate(search=FakeJudgeSearch(error_for="fact number 2"))
+        gate = FakeGate(search=FakeJudgeSearch(error_for_fact="fact number 2"))
         gated_trace(factory, gate, tracer)
         assert fact_nodes(tracer) == {}
         assert tracer.step_scores == []

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from agents.research.evals.judges.factual_accuracy import (
     JudgeAnswer,
     JudgeSource,
+    fact_search_query,
     judge_fact,
     user_message,
 )
@@ -55,7 +56,7 @@ def test_judge_sees_only_topic_fact_and_search_results() -> None:
     search = FakeSearch([hit("https://nasa.gov/sun"), hit("https://empty.org", text="  ")])
     judge = FakeJudge(JudgeAnswer(verdict="pass", reason="NASA agrees.", sources=[NASA]))
     result = judge_fact("C1", TOPIC, FACT, search=search, llm=judge, prompt=PROMPT)
-    assert search.queries == [FACT]
+    assert search.queries == [fact_search_query(TOPIC, FACT)]
     [(step, system, user)] = judge.calls
     assert (step, system) == ("judge_true", "Judge the fact.")
     assert user == user_message(TOPIC, FACT, [hit("https://nasa.gov/sun")])
@@ -63,6 +64,13 @@ def test_judge_sees_only_topic_fact_and_search_results() -> None:
     assert 'url="https://nasa.gov/sun"' in user
     assert "empty.org" not in user  # results without text are left out
     assert (result.verdict, result.result_urls) == ("pass", ["https://nasa.gov/sun"])
+
+
+def test_the_search_names_the_topic_so_results_are_about_the_same_subject() -> None:
+    # "The river is deep." doesn't say which river; searched alone it finds pages about other
+    # rivers and the judge can only say unsure.
+    query = fact_search_query("Why the congo river is difficult to explore", "The river is deep.")
+    assert query == "Why the congo river is difficult to explore: The river is deep."
 
 
 def test_page_text_cannot_break_out_of_its_result_tag() -> None:

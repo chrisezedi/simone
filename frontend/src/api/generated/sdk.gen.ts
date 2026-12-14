@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetErrors, GetVideoFileBriefsBriefIdVideoFileGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostErrors, PostStopVideoBriefsBriefIdVideoStopPostResponses, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostErrors, PostVideoBriefsBriefIdVideoPostResponses } from './types.gen';
+import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetErrors, GetVideoFileBriefsBriefIdVideoFileGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostErrors, PostRetryResearchBriefsBriefIdRetryPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostErrors, PostStopVideoBriefsBriefIdVideoStopPostResponses, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostErrors, PostVideoBriefsBriefIdVideoPostResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -36,6 +36,19 @@ export const postBriefBriefsPost = <ThrowOnError extends boolean = false>(option
 });
 
 /**
+ * Post Retry Research
+ *
+ * Research a failed board brief's topic again (the board's Retry on a research card).
+ * The new brief takes the failed one's place on the board; the failed one is kept.
+ */
+export const postRetryResearchBriefsBriefIdRetryPost = <ThrowOnError extends boolean = false>(options: Options<PostRetryResearchBriefsBriefIdRetryPostData, ThrowOnError>): RequestResult<PostRetryResearchBriefsBriefIdRetryPostResponses, PostRetryResearchBriefsBriefIdRetryPostErrors, ThrowOnError> => (options.client ?? client).post<PostRetryResearchBriefsBriefIdRetryPostResponses, PostRetryResearchBriefsBriefIdRetryPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/retry', ...options });
+
+/**
+ * Get One
+ */
+export const getOneBriefsBriefIdGet = <ThrowOnError extends boolean = false>(options: Options<GetOneBriefsBriefIdGetData, ThrowOnError>): RequestResult<GetOneBriefsBriefIdGetResponses, GetOneBriefsBriefIdGetErrors, ThrowOnError> => (options.client ?? client).get<GetOneBriefsBriefIdGetResponses, GetOneBriefsBriefIdGetErrors, ThrowOnError>({ url: '/briefs/{brief_id}', ...options });
+
+/**
  * Post Script
  *
  * Write the script of a passed board brief that has none, or whose script failed (the
@@ -50,11 +63,6 @@ export const postScriptBriefsBriefIdScriptPost = <ThrowOnError extends boolean =
  * Retry buttons, and ``make_video``). It waits its turn in the video lane.
  */
 export const postVideoBriefsBriefIdVideoPost = <ThrowOnError extends boolean = false>(options: Options<PostVideoBriefsBriefIdVideoPostData, ThrowOnError>): RequestResult<PostVideoBriefsBriefIdVideoPostResponses, PostVideoBriefsBriefIdVideoPostErrors, ThrowOnError> => (options.client ?? client).post<PostVideoBriefsBriefIdVideoPostResponses, PostVideoBriefsBriefIdVideoPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/video', ...options });
-
-/**
- * Get One
- */
-export const getOneBriefsBriefIdGet = <ThrowOnError extends boolean = false>(options: Options<GetOneBriefsBriefIdGetData, ThrowOnError>): RequestResult<GetOneBriefsBriefIdGetResponses, GetOneBriefsBriefIdGetErrors, ThrowOnError> => (options.client ?? client).get<GetOneBriefsBriefIdGetResponses, GetOneBriefsBriefIdGetErrors, ThrowOnError>({ url: '/briefs/{brief_id}', ...options });
 
 /**
  * Post Stop Video

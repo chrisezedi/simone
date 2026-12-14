@@ -10,11 +10,13 @@ import {
   displayFor,
   hasPassedBrief,
   isActiveState,
+  offersRetryResearch,
   scriptActionFor,
   showsSteps,
   stopActionFor,
   videoActionFor,
 } from "./cardDisplay"
+import { RetryResearchButton } from "./RetryResearchButton"
 import { ScriptButton } from "./ScriptButton"
 import { StateBadge, TONE_CLASSES } from "./StateBadge"
 import { StateIcon } from "./StateIcon"
@@ -85,6 +87,7 @@ export const BoardCard = memo(function BoardCard({
   const emphasised = running || passed
   // A card that ended badly (or in a state this board doesn't know) shows its badge and reason.
   const showsBadge = !inProgress && !QUIET_STATES.has(card.state)
+  const showsRetryResearch = offersRetryResearch(card.state)
   const scriptAction = scriptActionFor(card.state)
   const videoAction = videoActionFor(card.state)
   const stopAction = stopActionFor(card.state)
@@ -196,6 +199,11 @@ export const BoardCard = memo(function BoardCard({
         </button>
       )}
       {/* Beside the open button, never inside it: a button can't hold another. */}
+      {showsRetryResearch && (
+        <div className="-mt-1 px-4 pb-3.5">
+          <RetryResearchButton briefId={item.id} />
+        </div>
+      )}
       {scriptAction !== null && (
         <div className="-mt-1 px-4 pb-3.5">
           <ScriptButton briefId={item.id} action={scriptAction} />

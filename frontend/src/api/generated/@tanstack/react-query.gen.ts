@@ -3,8 +3,8 @@
 import { type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { getOneBriefsBriefIdGet, getVideoFileBriefsBriefIdVideoFileGet, listAllBriefsGet, type Options, postBriefBriefsPost, postScriptBriefsBriefIdScriptPost, postShowInFolderBriefsBriefIdVideoShowInFolderPost, postStopVideoBriefsBriefIdVideoStopPost, postVideoBriefsBriefIdVideoPost } from '../sdk.gen';
-import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostError, PostStopVideoBriefsBriefIdVideoStopPostResponse, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostError, PostVideoBriefsBriefIdVideoPostResponse } from '../types.gen';
+import { getOneBriefsBriefIdGet, getVideoFileBriefsBriefIdVideoFileGet, listAllBriefsGet, type Options, postBriefBriefsPost, postRetryResearchBriefsBriefIdRetryPost, postScriptBriefsBriefIdScriptPost, postShowInFolderBriefsBriefIdVideoShowInFolderPost, postStopVideoBriefsBriefIdVideoStopPost, postVideoBriefsBriefIdVideoPost } from '../sdk.gen';
+import type { GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostError, PostRetryResearchBriefsBriefIdRetryPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostError, PostStopVideoBriefsBriefIdVideoStopPostResponse, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostError, PostVideoBriefsBriefIdVideoPostResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -134,6 +134,44 @@ export const postBriefBriefsPostMutation = (options?: Partial<Options<PostBriefB
 };
 
 /**
+ * Post Retry Research
+ *
+ * Research a failed board brief's topic again (the board's Retry on a research card).
+ * The new brief takes the failed one's place on the board; the failed one is kept.
+ */
+export const postRetryResearchBriefsBriefIdRetryPostMutation = (options?: Partial<Options<PostRetryResearchBriefsBriefIdRetryPostData>>): UseMutationOptions<PostRetryResearchBriefsBriefIdRetryPostResponse, PostRetryResearchBriefsBriefIdRetryPostError, Options<PostRetryResearchBriefsBriefIdRetryPostData>> => {
+    const mutationOptions: UseMutationOptions<PostRetryResearchBriefsBriefIdRetryPostResponse, PostRetryResearchBriefsBriefIdRetryPostError, Options<PostRetryResearchBriefsBriefIdRetryPostData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await postRetryResearchBriefsBriefIdRetryPost({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+export const getOneBriefsBriefIdGetQueryKey = (options: Options<GetOneBriefsBriefIdGetData>) => createQueryKey('getOneBriefsBriefIdGet', options);
+
+/**
+ * Get One
+ */
+export const getOneBriefsBriefIdGetOptions = (options: Options<GetOneBriefsBriefIdGetData>) => queryOptions<GetOneBriefsBriefIdGetResponse, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, ReturnType<typeof getOneBriefsBriefIdGetQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await getOneBriefsBriefIdGet({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: getOneBriefsBriefIdGetQueryKey(options)
+});
+
+/**
  * Post Script
  *
  * Write the script of a passed board brief that has none, or whose script failed (the
@@ -172,24 +210,6 @@ export const postVideoBriefsBriefIdVideoPostMutation = (options?: Partial<Option
     };
     return mutationOptions;
 };
-
-export const getOneBriefsBriefIdGetQueryKey = (options: Options<GetOneBriefsBriefIdGetData>) => createQueryKey('getOneBriefsBriefIdGet', options);
-
-/**
- * Get One
- */
-export const getOneBriefsBriefIdGetOptions = (options: Options<GetOneBriefsBriefIdGetData>) => queryOptions<GetOneBriefsBriefIdGetResponse, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, ReturnType<typeof getOneBriefsBriefIdGetQueryKey>>({
-    queryFn: async ({ queryKey, signal }) => {
-        const { data } = await getOneBriefsBriefIdGet({
-            ...options,
-            ...queryKey[0],
-            signal,
-            throwOnError: true
-        });
-        return data;
-    },
-    queryKey: getOneBriefsBriefIdGetQueryKey(options)
-});
 
 /**
  * Post Stop Video

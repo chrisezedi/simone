@@ -192,20 +192,88 @@ def create_running_brief(session: Session, *, topic: str, origin: Origin, forced
     with feature 8.
     """
     del forced
-    brief_id = new_brief_id()
     with _unit_of_work(session):
-        session.execute(
-            insert(BriefRow).values(
-                id=brief_id,
-                topic=topic,
-                origin=origin,
-                status="running",
-                schema_version=SCHEMA_VERSION,
-                heartbeat_at=sa.func.now(),
-            )
-        )
-        session.execute(insert(BriefEventRow).values(brief_id=brief_id, kind="created"))
+        brief_id = insert_running_brief_without_commit(session, topic=topic, origin=origin)
     return brief_id
+
+
+def insert_running_brief_without_commit(session: Session, *, topic: str, origin: Origin) -> str:
+    """Insert a ``running`` brief and its ``created`` event without committing; return its ID.
+    The caller's transaction commits it."""
+    brief_id = new_brief_id()
+    session.execute(
+        insert(BriefRow).values(
+            id=brief_id,
+            topic=topic,
+            origin=origin,
+            status="running",
+            schema_version=SCHEMA_VERSION,
+            heartbeat_at=sa.func.now(),
+        )
+    )
+    session.execute(insert(BriefEventRow).values(brief_id=brief_id, kind="created"))
+    return brief_id
+
+
+RetryResearchOutcome = Literal[
+    "started",  # a new running brief took the failed one's place; the caller submits its run
+    "no_such_brief",
+    "experiment_brief",  # made by an experiment, not shown on the board
+    "still_running",  # its research hasn't finished yet
+    "brief_passed",  # it passed its checks, so there is nothing to retry
+    "already_retried",  # an earlier Retry already replaced it
+]
+
+
+@dataclass(frozen=True)
+class RetryResearchResult:
+    """What happened when the board's Retry asked to research a failed brief again: ``started``
+    (with the new brief's id and topic) or why it was refused."""
+
+    outcome: RetryResearchOutcome
+    new_brief_id: str | None = None  # only when ``started``
+    topic: str | None = None  # only when ``started``
+
+
+def retry_failed_research(session: Session, failed_brief_id: str) -> RetryResearchResult:
+    """The board's Retry on a research card that didn't pass: insert a new running brief on the
+    same topic and point the failed brief at it (``retried_as_brief_id``), which takes the
+    failed brief off the board. The failed brief is kept, with its verdicts. Only board briefs
+    that finished without passing can be retried, and only once.
+
+    One transaction. The failed brief's row is locked first, so two presses of Retry run one
+    after the other and the second sees ``already_retried``.
+    """
+    with _unit_of_work(session):
+        failed_brief_row = session.execute(
+            sa.select(
+                col(BriefRow.topic),
+                col(BriefRow.origin),
+                col(BriefRow.status),
+                col(BriefRow.passed),
+                col(BriefRow.retried_as_brief_id),
+            )
+            .where(col(BriefRow.id) == failed_brief_id)
+            .with_for_update()
+        ).first()
+        if failed_brief_row is None:
+            return RetryResearchResult("no_such_brief")
+        topic, origin, status, passed, already_retried_as = failed_brief_row
+        if origin != "api":
+            return RetryResearchResult("experiment_brief")
+        if status == "running":
+            return RetryResearchResult("still_running")
+        if passed is True:
+            return RetryResearchResult("brief_passed")
+        if already_retried_as is not None:
+            return RetryResearchResult("already_retried")
+        new_brief_id = insert_running_brief_without_commit(session, topic=topic, origin="api")
+        session.execute(
+            update(BriefRow)
+            .where(col(BriefRow.id) == failed_brief_id)
+            .values(retried_as_brief_id=new_brief_id, updated_at=sa.func.now())
+        )
+    return RetryResearchResult("started", new_brief_id=new_brief_id, topic=topic)
 
 
 def set_topic_type(session: Session, brief_id: str, topic_type: TopicType) -> bool:
@@ -644,7 +712,8 @@ def list_briefs(
     """List briefs newest first, each with its script's and video's status. ``cursor`` is the
     ``next_cursor`` of the previous page. ``active`` keeps only the briefs with something in
     progress: research running, a script being written, or a video waiting or being made (what
-    the board polls)."""
+    the board polls). Briefs that were retried (``retried_as_brief_id`` set) are left out: the
+    new run's card takes their place."""
     # Summary columns only: the brief document and pins stay in the database (its facts are
     # counted there).
     claims = col(BriefRow.brief).op("->")("claims")
@@ -681,7 +750,12 @@ def list_briefs(
         sa.outerjoin(BriefRow, ScriptRow, col(ScriptRow.brief_id) == col(BriefRow.id)).outerjoin(
             VideoRow, col(VideoRow.brief_id) == col(BriefRow.id)
         )
-    ).where(col(BriefRow.origin) == origin)
+    ).where(
+        col(BriefRow.origin) == origin,
+        col(BriefRow.retried_as_brief_id).is_(
+            None
+        ),  # skip retried briefs: their new run replaces them
+    )
     if active:
         stmt = stmt.where(
             sa.or_(

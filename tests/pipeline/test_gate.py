@@ -230,7 +230,7 @@ def test_a_judge_error_ends_the_gate_as_error_with_the_facts_reached_so_far() ->
 @pytest.mark.parametrize("failing", ["jev", "exa"])
 def test_jev_and_exa_failures_are_gate_errors_too(failing: str) -> None:
     jev = FakeJev(errors={"fact number 1"} if failing == "jev" else set())
-    search = FakeJudgeSearch(error_for="fact number 1" if failing == "exa" else None)
+    search = FakeJudgeSearch(error_for_fact="fact number 1" if failing == "exa" else None)
     result = run(make_brief(), judges(jev=jev, search=search), parallel=1)
     assert result.ending == "error"
     detail = "jev: http 503" if failing == "jev" else "exa: http (500)"

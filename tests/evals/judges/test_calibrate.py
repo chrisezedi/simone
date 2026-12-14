@@ -104,7 +104,7 @@ def test_factual_accuracy_task_sees_only_the_topic_and_the_fact() -> None:
     run = factual_accuracy_task(search=search, llm=judge, prompt=prompt)
     result = run({"topic": "Light", "fact": "Sunlight takes about 8 minutes to reach Earth."})
     assert result.verdict == "pass"
-    assert search.queries == ["Sunlight takes about 8 minutes to reach Earth."]
+    assert search.queries == ["Light: Sunlight takes about 8 minutes to reach Earth."]
     assert "<topic>Light</topic>" in judge.users[0]
 
 

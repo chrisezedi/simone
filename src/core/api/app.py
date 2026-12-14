@@ -33,6 +33,7 @@ from agents.video.cards.card_video_services import connect_card_services
 from agents.video.cards.make_card_video_job import CARD_FOLDER_NAME
 from agents.video.video_tools_check import check_tools_for
 from core.api.models import (
+    RETRY_RESEARCH_REFUSALS,
     SCRIPT_REFUSALS,
     TOPIC_ERROR,
     VIDEO_REFUSALS,
@@ -76,6 +77,7 @@ from core.db.briefs_repo import (
     get_source_urls,
     interrupt_running_api_briefs,
     list_briefs,
+    retry_failed_research,
 )
 from core.db.connection import SessionFactory, make_engine, session_factory
 from core.db.scripts_repo import (
@@ -485,21 +487,56 @@ def _stop_video_lane_then_pool(
         on_shutdown()  # after the jobs finish, so their Langfuse data is sent
 
 
-def _start_research_run(
-    jobs: _BackgroundJobs, session_factory: SessionFactory, body: CreateBriefRequest
-) -> CreateBriefResponse:
-    """Save a running brief and queue its research on the worker pool."""
+def _running_worker_pool(jobs: _BackgroundJobs) -> ThreadPoolExecutor:
+    """The worker pool's executor, or a 503 when the server isn't running."""
     executor = jobs.executor
     if executor is None:
         raise HTTPException(status_code=503, detail="server is not running")
-    with session_factory() as session:
-        brief_id = create_running_brief(session, topic=body.topic, origin="api", forced=body.force)
+    return executor
+
+
+def _queue_research_on_worker_pool(
+    jobs: _BackgroundJobs,
+    session_factory: SessionFactory,
+    executor: ThreadPoolExecutor,
+    brief_id: str,
+    topic: str,
+) -> CreateBriefResponse:
+    """Queue the research of a brief already saved as running. If the server is shutting down,
+    the brief is marked interrupted and the request gets a 503."""
     try:
-        jobs.submit_research_run(executor, brief_id, body.topic)
+        jobs.submit_research_run(executor, brief_id, topic)
     except RuntimeError:  # the executor was shut down after the row was inserted
         _mark_interrupted(session_factory, brief_id)
         raise HTTPException(status_code=503, detail="server is shutting down") from None
     return CreateBriefResponse(id=brief_id, status="running")
+
+
+def _start_research_run(
+    jobs: _BackgroundJobs, session_factory: SessionFactory, body: CreateBriefRequest
+) -> CreateBriefResponse:
+    """Save a running brief and queue its research on the worker pool."""
+    executor = _running_worker_pool(jobs)
+    with session_factory() as session:
+        brief_id = create_running_brief(session, topic=body.topic, origin="api", forced=body.force)
+    return _queue_research_on_worker_pool(jobs, session_factory, executor, brief_id, body.topic)
+
+
+def _retry_research_run(
+    jobs: _BackgroundJobs, session_factory: SessionFactory, failed_brief_id: str
+) -> CreateBriefResponse:
+    """Start a new research run on a failed brief's topic in its place on the board, or refuse
+    with the reason."""
+    executor = _running_worker_pool(jobs)
+    with session_factory() as session:
+        retry = retry_failed_research(session, failed_brief_id)
+    # Every outcome but "started" is a refusal (the None checks also narrow the types).
+    if retry.outcome != "started" or retry.new_brief_id is None or retry.topic is None:
+        status_code, message = RETRY_RESEARCH_REFUSALS[retry.outcome]
+        raise HTTPException(status_code=status_code, detail=message)
+    return _queue_research_on_worker_pool(
+        jobs, session_factory, executor, retry.new_brief_id, retry.topic
+    )
 
 
 def _read_brief_for_board(
@@ -525,8 +562,8 @@ def _add_brief_routes(
     *,
     show_in_folder_works: bool,
 ) -> None:
-    """The routes that start research and read briefs: POST /briefs, GET /briefs/{brief_id}
-    and GET /briefs."""
+    """The routes that start research and read briefs: POST /briefs, POST
+    /briefs/{brief_id}/retry, GET /briefs/{brief_id} and GET /briefs."""
 
     @app.post(
         "/briefs",
@@ -536,6 +573,17 @@ def _add_brief_routes(
     )
     def post_brief(body: CreateBriefRequest) -> CreateBriefResponse:
         return _start_research_run(jobs, session_factory, body)
+
+    @app.post(
+        "/briefs/{brief_id}/retry",
+        status_code=202,
+        response_model=CreateBriefResponse,
+        responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 503: {"model": ErrorOut}},
+    )
+    def post_retry_research(brief_id: str) -> CreateBriefResponse:
+        """Research a failed board brief's topic again (the board's Retry on a research card).
+        The new brief takes the failed one's place on the board; the failed one is kept."""
+        return _retry_research_run(jobs, session_factory, brief_id)
 
     @app.get(
         "/briefs/{brief_id}",

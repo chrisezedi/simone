@@ -18,8 +18,9 @@ type CardActionButtonProps = {
 }
 
 /**
- * A card's button that asks Simone for paid work (a script, a video), then refreshes the board so
- * the card shows the work under way and the poll starts. What went wrong is shown under it.
+ * A card's button that asks Simone for paid work (research, a script, a video), then refreshes the
+ * board so the card shows the work under way and the poll starts. What went wrong is shown under
+ * it.
  */
 export function CardActionButton({
   label,

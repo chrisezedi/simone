@@ -35,14 +35,16 @@ class FakeJev:
 
 @dataclass
 class FakeJudgeSearch:
-    error_for: str | None = None
+    error_for_fact: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     asked: list[str] = field(default_factory=list)
 
     def search(self, query: str) -> SearchResponse:
         with self.lock:
             self.asked.append(query)
-        if query == self.error_for:
+        # The judge searches for fact_search_query(topic, fact), so a failing fact is found inside
+        # the query.
+        if self.error_for_fact is not None and self.error_for_fact in query:
             raise SearchError("http", "boom", 500)
         return SearchResponse([], 0.002)
 

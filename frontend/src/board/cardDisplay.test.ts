@@ -12,6 +12,7 @@ import {
   isActiveState,
   isCardColumn,
   isCardState,
+  offersRetryResearch,
   scriptActionFor,
   stopActionFor,
   takesAResearchSlot,
@@ -183,6 +184,25 @@ describe("isActiveState", () => {
   it("is false once nothing is in progress", () => {
     for (const state of ["ready", "script_ready", "script_failed", "x"]) {
       expect(isActiveState(state)).toBe(false)
+    }
+  })
+})
+
+describe("offersRetryResearch", () => {
+  it("offers Retry on a research card that didn't pass", () => {
+    expect(offersRetryResearch("failed_checks")).toBe(true)
+    expect(offersRetryResearch("couldnt_finish")).toBe(true)
+  })
+
+  it("offers nothing while research runs or once the brief passed", () => {
+    for (const state of [
+      "running",
+      "ready",
+      "script_failed",
+      "video_failed",
+      "x",
+    ]) {
+      expect(offersRetryResearch(state)).toBe(false)
     }
   })
 })

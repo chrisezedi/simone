@@ -3,8 +3,9 @@ can count as passed (docs/specs/2026-11-29-judges-gate-live-briefs-design.md, AD
 
 - **Grounded (M2):** code finds each quote on the page text Simone read; Jev judges whether its
   passage backs the fact (``ground_claim``).
-- **Factual accuracy (M3):** code searches Exa for the fact; the locked ``simone/judge-true``
-  version answers pass, fail or unsure (``judge_fact``).
+- **Factual accuracy (M3):** code searches Exa for the brief's topic and the fact together
+  (``fact_search_query``); the locked ``simone/judge-true`` version answers pass, fail or unsure
+  (``judge_fact``).
 
 The judges are used exactly as calibration uses them; this module adds only the outcome rules,
 code-only removal (no model rewrites anything) and the "8 verified facts" rule. Facts are judged
