@@ -366,3 +366,23 @@ describe("the board's queries", () => {
     expect(activeQueryOptions(false).enabled).toBe(false)
   })
 })
+
+describe("each column's card list", () => {
+  it("is a labelled group the keyboard can reach, so it can be scrolled", async () => {
+    serve(everyState)
+    renderWithQuery(<Board />)
+
+    const researching = await column("Researching")
+    const cards = within(researching).getByRole("group", {
+      name: "Researching cards",
+    })
+    expect(cards.tabIndex).toBe(0)
+    expect(
+      within(cards).getByRole("article", { name: /Octopus brains/ })
+    ).toBeTruthy()
+    const briefReady = await column("Brief ready")
+    expect(
+      within(briefReady).getByRole("group", { name: "Brief ready cards" })
+    ).toBeTruthy()
+  })
+})

@@ -87,8 +87,10 @@ export function Board({
   ).length
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-8 sm:py-8">
-      <header className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 border-b border-hairline pb-5">
+    // Side by side (md and up), the board fits the window and each column scrolls on its own, so
+    // a long column never makes the whole page scroll. Stacked on a phone, the page scrolls.
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-8 sm:py-8 md:h-dvh">
+      <header className="flex shrink-0 flex-wrap items-end justify-between gap-x-4 gap-y-3 border-b border-hairline pb-5">
         <div className="flex flex-col gap-1">
           <h1 className="font-serif text-[1.75rem] leading-none font-medium tracking-[-0.015em] text-ink">
             Simone
@@ -119,7 +121,9 @@ export function Board({
           {isConnectionLost(board) && (
             <ConnectionLostBar updatedAt={board.dataUpdatedAt} />
           )}
-          <div className="flex flex-col gap-4 md:flex-row md:items-start md:gap-5">
+          {/* min-h-0 lets this row shrink to the space left under the header; flex items otherwise
+              grow to fit all their cards and the page scrolls again. */}
+          <div className="flex flex-col gap-4 md:min-h-0 md:flex-1 md:flex-row md:items-start md:gap-5">
             <BoardColumn
               id="researching"
               title="Researching"
@@ -201,7 +205,7 @@ export function Board({
             </BoardColumn>
           </div>
           {board.data.next_cursor !== null && (
-            <p className="text-center text-xs text-ink-soft">
+            <p className="shrink-0 text-center text-xs text-ink-soft">
               Showing the latest 100 topics
             </p>
           )}
