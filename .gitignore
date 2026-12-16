@@ -58,9 +58,11 @@ docs/research/live/
 reviews/
 
 # Owner's rule: commit only what the code needs to run. Notes, plans, specs, ADRs, research,
-# reviews and diagrams stay local; the glossary and the datasets the tests read are the exceptions.
+# reviews and diagrams stay local; the glossary, the backlog and the datasets the tests read are the
+# exceptions.
 /docs/*
 !/docs/glossary.md
+!/docs/backlog.md
 !/docs/dataset/
 /gemini-*.json
 /simone-video-style-guide.md

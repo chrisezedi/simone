@@ -27,7 +27,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Readable code first: long, descriptive names; file and module names that can't be confused; one job per function; plain-English docstrings.
 - Fix problems with general rules that work for every topic, not fixes for one video or topic. Find the root cause for free before spending money.
 - Paid runs of $1 or more need the owner's OK (see Factory settings). Before a paid run, send any new or changed strict JSON answer format to Anthropic once via OpenRouter with `max_completion_tokens` ~16; read `error.metadata.raw` on refusal.
-- Commit only what the code needs to run, plus `docs/glossary.md`, `docs/dataset/*.json` and `prompts/`. Never commit specs, plans, briefs, ADRs, council or research notes, or diagrams (`docs/` is gitignored for this reason).
+- Commit only what the code needs to run, plus `docs/glossary.md`, `docs/backlog.md`, `docs/dataset/*.json` and `prompts/`. Never commit specs, plans, briefs, ADRs, council or research notes, or diagrams (`docs/` is gitignored for this reason).
 - Langfuse allows only 50 score deletions per day: get score ids, names and dates right before uploading. Resending with the same id, name and date replaces a score without deleting.
 
 ## Factory settings (see ~/.claude/WORKFLOW.md)
@@ -43,12 +43,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - Stop only the processes you started.
 - Parallel slices: not supported yet. There is one test database, so build Simone's slices one at a time.
 - Ship: squash-merge the feature branch into `main` with one clear commit, delete the branch, restart `uv run simone` if an agent started it (otherwise tell the owner to restart). There is no remote.
-- Work list: `docs/backlog.md` (Proposed / Approved / Done).
+- Work list: `docs/backlog.md` (To do / Done), always committed. "Do the next backlog task" means the top one that isn't waiting for anything, and only that one.
 - Signals (for the watcher, not built yet): failed board runs, Langfuse traces and costs, judge scores.
 
 ## Docs
 
 - What Simone's words mean: `docs/glossary.md` (committed).
+- What is left to do: `docs/backlog.md` (committed).
 - Everything else in `docs/` (specs, plans, briefs, council, research, diagrams) is working notes for features, kept locally and gitignored. They describe ideas that were tried, so they can be out of date: trust the code over them.
 
 ## Tried and dropped (don't propose again)
