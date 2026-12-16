@@ -11,8 +11,11 @@ beforeAll(() => {
   server.listen({ onUnhandledFrame: "error" })
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  // Unmounting a review panel saves a change still waiting for its pause; let that request finish
+  // under this test's handlers rather than reaching the next test's.
+  await new Promise((resolve) => setTimeout(resolve, 10))
   server.resetHandlers()
 })
 

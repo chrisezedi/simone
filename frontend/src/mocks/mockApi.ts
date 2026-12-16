@@ -35,7 +35,10 @@ import {
   videoReadyCard,
   videoStep,
 } from "./fixtures"
-import { hasPassedBrief, isActiveState } from "@/board/cardDisplay"
+import { hasPassedBrief, hasWorkInProgress } from "@/board/cardDisplay"
+
+import { createMockAccounts } from "./mockAccounts"
+import { createMockPosts } from "./mockPosts"
 
 /**
  * Mock mode's fake API (ADR 0017): scripted flows that move through the steps on a timer, so
@@ -54,6 +57,13 @@ import { hasPassedBrief, isActiveState } from "@/board/cardDisplay"
  * - Videos: one card of each video state, and Make video on a script-ready card waits a moment,
  *   steps through the 7 editorial video steps, then moves to Video ready. Stop fails a
  *   waiting or making video with "Video stopped"; Retry on a failed one starts it again.
+ * - Posts (Publish on a finished video): see `mockPosts.ts`. The login is needed unless the address
+ *   has `?mockaccount=connected`; "Why the ocean is salty" has a draft that fails, "How glaciers
+ *   move" one with numbers to check, "Why the sky is blue" a moved file, "How bridges stay up" a
+ *   draft that is written.
+ * - Connected accounts (`?page=connected-accounts`): `?mockaccount=` picks the YouTube row's state:
+ *   `not_connected` (the default), `connected`, `soon`, `ran_out`, `keys_missing` or
+ *   `other_channel`; see `mockAccounts.ts`.
  */
 
 const WAIT_MS = 3000 // "Waiting to start" before step 1
@@ -310,11 +320,17 @@ export type MockApi = {
   makeVideo: (id: string, now: number) => boolean
   /** `POST /briefs/{id}/video/stop`: `true` when its video was waiting or being made. */
   stopVideo: (id: string, now: number) => boolean
+  /** The topic of a card by id, or a placeholder when there is none (the post routes use it). */
+  topicOf: (id: string, now: number) => string
   /** `GET /briefs/{id}`: the brief of a passed card, or `undefined` (the API's 404) otherwise. */
   briefBody: (id: string, now: number) => BriefOut | undefined
 }
 
-export function createMockApi(loadedAt: number): MockApi {
+export function createMockApi(
+  loadedAt: number,
+  /** Whether a finished video's post draft is being written; its card then says so. */
+  isWritingPost: (id: string) => boolean = () => false
+): MockApi {
   let nextId = 100
   const newId = () => `b_mock_${String(nextId++).padStart(4, "0")}`
   const flows: Flow[] = []
@@ -417,6 +433,20 @@ export function createMockApi(loadedAt: number): MockApi {
       createdAt: new Date(old + 9 * 60 * 60_000),
       finishedAt: new Date(old + 9 * 60 * 60_000 + 5 * 60_000),
     }),
+    briefItem({
+      id: "b_mock_0011",
+      topic: "Why the ocean is salty",
+      card: videoReadyCard(10),
+      createdAt: new Date(old + 10 * 60 * 60_000),
+      finishedAt: new Date(old + 10 * 60 * 60_000 + 5 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0012",
+      topic: "How glaciers move",
+      card: videoReadyCard(13),
+      createdAt: new Date(old + 11 * 60 * 60_000),
+      finishedAt: new Date(old + 11 * 60 * 60_000 + 5 * 60_000),
+    }),
   ]
   // When each seeded card's video was asked for in mock mode (Make video or Retry), by id, and
   // the cards whose video was stopped.
@@ -436,9 +466,11 @@ export function createMockApi(loadedAt: number): MockApi {
           },
         }
       const askedAt = videosAskedAt.get(item.id)
-      return askedAt === undefined
-        ? item
-        : { ...item, card: mockVideoCard(item.card, askedAt, now) }
+      if (askedAt !== undefined)
+        return { ...item, card: mockVideoCard(item.card, askedAt, now) }
+      return isWritingPost(item.id)
+        ? { ...item, card: { ...item.card, is_writing_post: true } }
+        : item
     })
 
   // Staggered so they don't all move at once. All are already under way when the page loads: the
@@ -507,7 +539,7 @@ export function createMockApi(loadedAt: number): MockApi {
       // Newest first, like the API (ids sort by creation).
       const items = [...live, ...seededNow(now)]
         .filter((item) => status === null || item.status === status)
-        .filter((item) => !activeOnly || isActiveState(item.card.state))
+        .filter((item) => !activeOnly || hasWorkInProgress(item.card))
         .sort((a, b) => b.id.localeCompare(a.id))
       return { items, next_cursor: null }
     },
@@ -528,6 +560,10 @@ export function createMockApi(loadedAt: number): MockApi {
       videosStopped.add(id)
       return true
     },
+    topicOf: (id, now) =>
+      [...flows.map((flow) => typedFlowItem(flow, now)), ...seededNow(now)]
+        .filter((candidate) => candidate !== null)
+        .find((candidate) => candidate.id === id)?.topic ?? "A sample topic",
     addTopic: (topic, now) =>
       startFlow(
         topic,
@@ -559,6 +595,8 @@ export function createMockApi(loadedAt: number): MockApi {
 
 type MockOptions = {
   mode: string | null
+  /** `?mockaccount=`: the state the Connected accounts page starts in. */
+  account?: string | null
   loadedAt: number
   now: () => number
   /** How long Add topic takes to answer, so the sending spinner can be seen (browser only). */
@@ -590,11 +628,11 @@ function topicOf(body: unknown): string | null {
 
 export function mockHandlers({
   mode,
+  account = null,
   loadedAt,
   now,
   postDelayMs = 0,
 }: MockOptions) {
-  const api = createMockApi(loadedAt)
   const isDown = () => {
     if (mode === "down") return true
     if (mode !== "flaky") return false
@@ -605,7 +643,17 @@ export function mockHandlers({
     )
   }
 
+  const accounts = createMockAccounts(account, isDown, loadedAt)
+  const posts: ReturnType<typeof createMockPosts> = createMockPosts({
+    isConnected: accounts.isYouTubeConnected,
+    isDown,
+    now,
+    topicOf: (id) => api.topicOf(id, now()),
+  })
+  const api = createMockApi(loadedAt, posts.isWritingPost)
   return [
+    ...accounts.handlers,
+    ...posts.handlers,
     http.get("*/briefs", ({ request }) =>
       isDown()
         ? HttpResponse.error()

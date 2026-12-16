@@ -9,7 +9,7 @@ import pytest
 from langfuse import Langfuse
 from pydantic import BaseModel, Field
 
-from core.config import PINS, SCRIPTWRITER_PINS, Settings
+from core.config import PINS, PUBLISHER_PINS, SCRIPTWRITER_PINS, Settings
 from core.costs import metered
 from core.llm.client import CallFailure, LLMClient, StepName, call_with_retry_rules
 from core.llm.errors import LLMCallError
@@ -175,6 +175,23 @@ def test_a_scriptwriter_client_sends_the_write_script_pin_and_a_16000_token_limi
         "allow_fallbacks": False,
         "require_parameters": True,
     }
+    assert request_body["reasoning_effort"] == "medium"
+    assert request_body["max_completion_tokens"] == 16000
+
+
+def test_a_publisher_client_sends_the_write_post_pin_and_a_16000_token_limit() -> None:
+    harness = Harness(replies=[ok(completion())])
+    fake_http_client = httpx2.Client(transport=httpx2.MockTransport(harness.handler))
+    publisher_client = LLMClient(
+        settings(),
+        PUBLISHER_PINS,
+        http_client=fake_http_client,
+        sleep=harness.sleeps.append,
+        tracing_enabled=False,
+    )
+    run(publisher_client, "write_post")
+    request_body = harness.body()
+    assert request_body["model"] == "openai/gpt-6.2-sol"
     assert request_body["reasoning_effort"] == "medium"
     assert request_body["max_completion_tokens"] == 16000
 

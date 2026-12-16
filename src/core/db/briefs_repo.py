@@ -32,6 +32,7 @@ from agents.research.pipeline.schemas import (
 from core.db.models import (
     BriefEventRow,
     BriefRow,
+    PostRow,
     ScriptRow,
     SourcePageRow,
     VerdictRecordRow,
@@ -144,7 +145,14 @@ class BriefSummary(BaseModel):
     video_failure_reason: str | None = None  # plain words, when it failed
     video_path: str | None = None  # the saved file, once ready
     video_stop_requested: bool | None = None  # the owner pressed Stop while it was being made
-    video_cost_usd: Decimal | None = None  # what every try of it cost so far, in dollars
+    video_cost_usd: Decimal | None = None  # every try of the video alone, in dollars; no drafts
+    # The video's post (``posts_repo``): what its drafts cost so far (None: no post), and
+    # whether a draft is being written right now.
+    post_draft_cost_usd: Decimal | None = None
+    is_writing_post: bool = False
+    is_posting: bool = False  # the video is on its way to YouTube
+    youtube_video_id: str | None = None  # once it is on YouTube
+    posting_failure_reason: str | None = None  # why the last try to post failed
     # The question the brief answers, once known (``set_angle``); None on old briefs.
     angle_question: str | None = None
     angle_source: AngleSource | None = None
@@ -598,7 +606,29 @@ def get_brief(session: Session, brief_id: str) -> BriefRecord | None:
     ).first()
     if video is not None:
         record = record.model_copy(update=dict(video._mapping))
+    post = session.execute(
+        sa.select(*_post_columns())
+        .select_from(VideoRow)
+        .join(PostRow, col(PostRow.video_id) == col(VideoRow.id))
+        .where(col(VideoRow.brief_id) == brief_id)
+    ).first()
+    if post is not None:
+        record = record.model_copy(update=dict(post._mapping))
     return record
+
+
+def _post_columns() -> tuple[
+    sa.Label[Decimal], sa.Label[bool], sa.Label[bool], sa.Label[str | None], sa.Label[str | None]
+]:
+    """The post's columns a brief's card needs, named as ``BriefSummary``'s fields. They need the
+    post joined in through its video."""
+    return (
+        col(PostRow.draft_cost_usd).label("post_draft_cost_usd"),
+        sa.func.coalesce(col(PostRow.draft_status) == "writing", False).label("is_writing_post"),
+        sa.func.coalesce(col(PostRow.status) == "posting", False).label("is_posting"),
+        col(PostRow.youtube_video_id).label("youtube_video_id"),
+        col(PostRow.posting_failure_reason).label("posting_failure_reason"),
+    )
 
 
 def _video_columns() -> list[sa.Label[object]]:
@@ -711,7 +741,8 @@ def list_briefs(
 ) -> Page[BriefSummary]:
     """List briefs newest first, each with its script's and video's status. ``cursor`` is the
     ``next_cursor`` of the previous page. ``active`` keeps only the briefs with something in
-    progress: research running, a script being written, or a video waiting or being made (what
+    progress: research running, a script being written, a video waiting or being made, or a
+    post's draft being written (what
     the board polls). Briefs that were retried (``retried_as_brief_id`` set) are left out: the
     new run's card takes their place."""
     # Summary columns only: the brief document and pins stay in the database (its facts are
@@ -745,11 +776,12 @@ def list_briefs(
         col(ScriptRow.status).label("script_status"),
         col(ScriptRow.failure_reason).label("script_failure_reason"),
         *_video_columns(),
+        *_post_columns(),
     )
     stmt = stmt.select_from(
-        sa.outerjoin(BriefRow, ScriptRow, col(ScriptRow.brief_id) == col(BriefRow.id)).outerjoin(
-            VideoRow, col(VideoRow.brief_id) == col(BriefRow.id)
-        )
+        sa.outerjoin(BriefRow, ScriptRow, col(ScriptRow.brief_id) == col(BriefRow.id))
+        .outerjoin(VideoRow, col(VideoRow.brief_id) == col(BriefRow.id))
+        .outerjoin(PostRow, col(PostRow.video_id) == col(VideoRow.id))
     ).where(
         col(BriefRow.origin) == origin,
         col(BriefRow.retried_as_brief_id).is_(
@@ -762,6 +794,8 @@ def list_briefs(
                 col(BriefRow.status) == "running",
                 col(ScriptRow.status) == "writing",
                 col(VideoRow.status).in_(("waiting", "making")),
+                col(PostRow.draft_status) == "writing",
+                col(PostRow.status) == "posting",
             )
         )
     if status is not None:

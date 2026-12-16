@@ -4,7 +4,8 @@ The row stores credits in one of two shapes, chosen by its ``style``:
 
 - **Card and old 3D videos** (``agents.video.video_outcome.CreditEntry``): ``ai_picture``
   (subject, model),
-  ``commons_photo`` (subject, title, creator, licence and links), ``voice`` and ``music`` (text).
+  ``commons_photo`` (subject, media, title, creator, licence and links; ``media`` is not shown
+  in the line, and older entries lack it), ``voice`` and ``music`` (text).
 - **Photo** (the first videos): one entry per frame, ``ai`` (model) or ``photo`` (title, creator,
   licence and links).
 

@@ -10,6 +10,7 @@ from core.config import (
     JUDGE_PINS,
     JUDGE_TRUE_PROMPT_VERSION,
     PINS,
+    PUBLISHER_PINS,
     SCRIPTWRITER_PINS,
     VIDEO_VOICE,
     ConfigError,
@@ -198,6 +199,15 @@ def test_the_scriptwriter_writes_with_simones_writer_model_at_medium_effort() ->
     assert write_script_pin.reasoning_effort == "medium"
 
 
+def test_the_publisher_writes_posts_with_the_scriptwriters_model_and_effort() -> None:
+    write_post_pin = PUBLISHER_PINS.steps["write_post"]
+    assert write_post_pin == SCRIPTWRITER_PINS.steps["write_script"]
+
+
+def test_the_publisher_pin_is_never_copied_onto_simones_briefs() -> None:
+    assert "write_post" not in PINS.steps
+
+
 def test_the_scriptwriter_pin_is_never_copied_onto_simones_briefs() -> None:
     """PINS is stored on every brief, so the scriptwriter's step must stay out of it."""
     assert "write_script" not in PINS.steps
@@ -341,3 +351,82 @@ def test_card_videos_use_opus_with_the_owners_key_and_its_list_price() -> None:
         4,
         20,
     )
+
+
+def test_youtube_settings_are_optional_and_missing_ones_never_stop_the_server() -> None:
+    settings = load_settings(REQUIRED)
+    assert settings.youtube_client_id is None
+    assert settings.youtube_client_secret is None
+    assert settings.pretend_youtube_url is None
+
+
+def test_youtube_settings_are_read_and_trimmed() -> None:
+    settings = load_settings(
+        {
+            **REQUIRED,
+            "YOUTUBE_CLIENT_ID": " client-id-1 ",
+            "YOUTUBE_CLIENT_SECRET": "client-secret-2",
+            "SIMONE_PRETEND_YOUTUBE_URL": "http://127.0.0.1:8002/",
+        }
+    )
+    assert settings.youtube_client_id == "client-id-1"
+    assert settings.youtube_client_secret == "client-secret-2"
+    assert settings.pretend_youtube_url == "http://127.0.0.1:8002"
+
+
+def test_the_youtube_client_secret_never_shows_when_settings_are_printed() -> None:
+    settings = load_settings({**REQUIRED, "YOUTUBE_CLIENT_SECRET": "client-secret-2"})
+    assert "client-secret-2" not in repr(settings)
+
+
+@pytest.mark.parametrize("address", ["http://127.0.0.1:8002", "http://localhost:9"])
+def test_the_pretend_youtube_address_accepts_only_this_machine_with_a_port(address: str) -> None:
+    settings = load_settings({**REQUIRED, "SIMONE_PRETEND_YOUTUBE_URL": address})
+    assert settings.pretend_youtube_url == address
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://127.0.0.1:8002",
+        "http://127.0.0.1",
+        "http://127.0.0.1:abc",
+        "http://127.0.0.1:8002/path",
+        "http://127.0.0.1:8002/?x=1",
+        "http://127.0.0.1:8002?x=1",
+        "http://127.0.0.1:8002#frag",
+        "http://user:pw@127.0.0.1:8002",
+        "http://example.com:8002",
+        "http://127.0.0.1.evil.com:8002",
+        "http://localhost@evil.com:8002",
+        "http://0.0.0.0:8002",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:8002//",
+        "not a url",
+    ],
+)
+def test_a_bad_pretend_youtube_address_is_named(address: str) -> None:
+    with pytest.raises(ConfigError, match="SIMONE_PRETEND_YOUTUBE_URL"):
+        load_settings({**REQUIRED, "SIMONE_PRETEND_YOUTUBE_URL": address})
+
+
+def test_a_bad_pretend_youtube_address_with_a_password_is_not_echoed() -> None:
+    with pytest.raises(ConfigError) as error:
+        load_settings({**REQUIRED, "SIMONE_PRETEND_YOUTUBE_URL": "http://user:pw@127.0.0.1:1"})
+    assert "pw" not in str(error.value)
+
+
+def test_youtube_settings_come_from_the_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in REQUIRED:
+        monkeypatch.setenv(name, REQUIRED[name])
+    for name in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "SIMONE_PRETEND_YOUTUBE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "YOUTUBE_CLIENT_ID=from-file\nSIMONE_PRETEND_YOUTUBE_URL=http://localhost:1\n"
+    )
+    settings = load_settings_from_env(env_file=env_file)
+    assert settings.youtube_client_id == "from-file"
+    assert settings.pretend_youtube_url == "http://localhost:1"

@@ -180,3 +180,19 @@ def test_a_commons_clip_is_credited_as_a_video() -> None:
     text = card_credits_text("Dams", PLAN, [clip], voice_name="Qwen3 TTS")
     assert "Video: Jane Smith · CC BY 4.0" in text
     assert "Photos and videos from Wikimedia Commons." in text
+
+
+def test_a_stored_photo_credit_says_media_photo() -> None:
+    entries = card_credit_entries(PLAN, [shown_photo("pipe", 1, "")], voice_name="Qwen3 TTS")
+    assert entries[0]["kind"] == "commons_photo" and entries[0]["media"] == "photo"
+
+
+def test_a_stored_clip_credit_says_media_video() -> None:
+    clip = shown_photo("pipe", 1, "").model_copy(update={"clip_file": "pipe.mp4"})
+    entries = card_credit_entries(PLAN, [clip], voice_name="Qwen3 TTS")
+    assert entries[0]["kind"] == "commons_photo" and entries[0]["media"] == "video"
+
+
+def test_a_pexels_clip_credit_says_media_video() -> None:
+    entries = card_credit_entries(PLAN, [pexels_clip("pipe")], voice_name="Qwen3 TTS")
+    assert entries[0]["kind"] == "commons_photo" and entries[0]["media"] == "video"

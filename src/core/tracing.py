@@ -449,8 +449,9 @@ class LangfuseScriptTracer:
     the trace. A tracing failure is logged and never stops the script.
     """
 
-    def __init__(self, langfuse: Langfuse) -> None:
+    def __init__(self, langfuse: Langfuse, *, trace_name: str = SCRIPT_TRACE_NAME) -> None:
         self._langfuse = langfuse
+        self._trace_name = trace_name
 
     def trace_script(
         self, *, brief_id: str, topic: str, prompt_version: int, model: str
@@ -470,17 +471,56 @@ class LangfuseScriptTracer:
         with ExitStack() as stack:
             stack.enter_context(
                 propagate_attributes(
-                    trace_name=SCRIPT_TRACE_NAME, tags=["origin:api"], metadata=metadata
+                    trace_name=self._trace_name, tags=["origin:api"], metadata=metadata
                 )
             )
             root = stack.enter_context(
                 self._langfuse.start_as_current_observation(
-                    name=SCRIPT_TRACE_NAME,
+                    name=self._trace_name,
                     as_type="chain",
                     input={"brief_id": brief_id, "topic": topic},
                 )
             )
             yield _LangfuseRun(self._langfuse, root, stack)
+
+
+# --- board post drafts ------------------------------------------------------------------------
+
+POST_DRAFT_TRACE_NAME = "simone-write-post"
+
+# The trace of one post draft has the same shape as a script's.
+PostDraftTrace = ScriptTrace
+
+
+class PostDraftTracer(Protocol):
+    def trace_post_draft(
+        self, *, brief_id: str, topic: str, prompt_version: int, model: str
+    ) -> AbstractContextManager[PostDraftTrace]: ...
+
+
+class NoopPostDraftTracer:
+    """Records nothing (tests)."""
+
+    def trace_post_draft(
+        self, *, brief_id: str, topic: str, prompt_version: int, model: str
+    ) -> AbstractContextManager[PostDraftTrace]:
+        return nullcontext(NoopRunSpan())
+
+
+class LangfusePostDraftTracer:
+    """One Langfuse trace per post draft: named ``simone-write-post``, tagged ``origin:api``,
+    opened exactly as a script's trace is. Give it the publisher ``LLMClient``'s own Langfuse
+    client, so the model call nests under the trace."""
+
+    def __init__(self, langfuse: Langfuse) -> None:
+        self._script_style_tracer = LangfuseScriptTracer(langfuse, trace_name=POST_DRAFT_TRACE_NAME)
+
+    def trace_post_draft(
+        self, *, brief_id: str, topic: str, prompt_version: int, model: str
+    ) -> AbstractContextManager[PostDraftTrace]:
+        return self._script_style_tracer.trace_script(
+            brief_id=brief_id, topic=topic, prompt_version=prompt_version, model=model
+        )
 
 
 # --- board videos -----------------------------------------------------------------------------

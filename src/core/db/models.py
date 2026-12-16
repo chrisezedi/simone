@@ -28,6 +28,10 @@ video_step = ENUM(
     name="video_step",
 )
 video_style = ENUM("photo", "3d", "editorial", name="video_style")
+social_platform = ENUM("youtube", name="social_platform")
+post_status = ENUM("draft", "waiting", "posting", "posted", "failed", "unsure", name="post_status")
+post_draft_status = ENUM("writing", "ready", "failed", name="post_draft_status")
+post_privacy = ENUM("public", "unlisted", "private", name="post_privacy")
 
 
 def _timestamp() -> sa.Column[datetime]:
@@ -365,5 +369,92 @@ class VideoRow(SQLModel, table=True):
     finished_at: datetime | None = Field(
         default=None, sa_column=sa.Column(sa.DateTime(timezone=True))
     )  # set iff the video is no longer making
+    created_at: datetime = Field(sa_column=_timestamp())
+    updated_at: datetime = Field(sa_column=_timestamp())
+
+
+class ConnectedAccountRow(SQLModel, table=True):
+    """The login Simone holds for one social platform: one row per platform. The refresh token
+    is empty once Google refuses it; a channel may have no handle."""
+
+    __tablename__ = "connected_accounts"
+
+    platform: str = Field(sa_column=sa.Column(social_platform, primary_key=True))
+    channel_id: str = Field(sa_type=sa.Text)
+    channel_title: str = Field(sa_type=sa.Text)
+    channel_handle: str | None = Field(default=None, sa_type=sa.Text)
+    refresh_token: str | None = Field(default=None, sa_type=sa.Text)
+    login_expires_at: datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime(timezone=True))
+    )
+    connected_at: datetime = Field(sa_column=_timestamp())
+    updated_at: datetime = Field(sa_column=_timestamp())
+
+
+class PostRow(SQLModel, table=True):
+    """The post Simone prepares for one finished video on one platform: the written draft the
+    owner reviews and edits. ``status`` is the post's life (only ``draft`` is used so far);
+    ``draft_status`` is the life of the latest draft being written."""
+
+    __tablename__ = "posts"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(draft_status = 'failed') = (draft_failure_reason IS NOT NULL)",
+            name="ck_posts_failure_reason_iff_draft_failed",
+        ),
+        sa.CheckConstraint("char_length(title) <= 100", name="ck_posts_title_length"),
+        sa.CheckConstraint("char_length(description) <= 5000", name="ck_posts_description_length"),
+        sa.CheckConstraint("draft_cost_usd >= 0", name="ck_posts_draft_cost_not_negative"),
+        sa.UniqueConstraint("video_id", "platform", name="uq_posts_video_id_platform"),
+    )
+
+    id: int | None = Field(
+        default=None,
+        sa_column=sa.Column(sa.BigInteger, sa.Identity(always=True), primary_key=True),
+    )
+    video_id: int = Field(
+        sa_column=sa.Column(
+            sa.BigInteger, sa.ForeignKey("videos.id", ondelete="CASCADE"), nullable=False
+        )
+    )
+    platform: str = Field(sa_column=sa.Column(social_platform, nullable=False))
+    status: str = Field(
+        default="draft",
+        sa_column=sa.Column(post_status, server_default="draft", nullable=False),
+    )
+    draft_status: str = Field(sa_column=sa.Column(post_draft_status, nullable=False))
+    draft_failure_reason: str | None = Field(default=None, sa_type=sa.Text)  # iff failed
+    title: str = Field(sa_type=sa.Text)  # at most 100 characters
+    description: str = Field(sa_type=sa.Text)  # at most 5,000 characters
+    credits_line: str | None = Field(default=None, sa_type=sa.Text)  # None when not needed
+    edited_by_owner: bool = Field(
+        default=False,
+        sa_column=sa.Column(sa.Boolean, server_default=sa.false(), nullable=False),
+    )
+    has_ai_content: bool = Field(
+        default=False,
+        sa_column=sa.Column(sa.Boolean, server_default=sa.false(), nullable=False),
+    )
+    numbers_to_check: list[object] = Field(
+        default_factory=list,
+        sa_column=sa.Column(JSONB, server_default=sa.text("'[]'::jsonb"), nullable=False),
+    )
+    privacy: str = Field(
+        default="public",
+        sa_column=sa.Column(post_privacy, server_default="public", nullable=False),
+    )
+    draft_cost_usd: Decimal = Field(  # adds up across every draft
+        default=Decimal(0),
+        sa_column=sa.Column(sa.Numeric(10, 6), server_default="0", nullable=False),
+    )
+    prompt_version: int | None = None  # of the latest draft
+    model: str | None = Field(default=None, sa_type=sa.Text)
+    youtube_video_id: str | None = Field(default=None, sa_type=sa.Text)  # once posted
+    posted_at: datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime(timezone=True), nullable=True)
+    )
+    # Why the last try to post failed, in plain words; the post is then a draft again.
+    posting_failure_reason: str | None = Field(default=None, sa_type=sa.Text)
+    langfuse_trace_id: str | None = Field(default=None, sa_type=sa.Text)
     created_at: datetime = Field(sa_column=_timestamp())
     updated_at: datetime = Field(sa_column=_timestamp())

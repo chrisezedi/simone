@@ -32,6 +32,8 @@ from core.prompt_store import LABEL, PromptFetcher
 SIMONE_AGENT_NAME = "simone"
 # The scriptwriter's prompt files are in ``prompts/scriptwriter/``, named ``scriptwriter/<x>``.
 SCRIPTWRITER_AGENT_NAME = "scriptwriter"
+# The publisher's prompt files are in ``prompts/publisher/``, named ``publisher/<x>``.
+PUBLISHER_AGENT_NAME = "publisher"
 
 # The command that pushes every agent's prompt files; each run command names it in its hint.
 PUSH_PROMPTS_COMMAND = "uv run python -m scripts.push_prompts"

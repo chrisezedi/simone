@@ -33,6 +33,7 @@ from core.db.briefs_repo import StoredBriefDocument, get_stored_brief_document
 from core.db.connection import SessionFactory
 from core.db.scripts_repo import fail_script, finish_script, record_script_prompt_and_model
 from core.llm.errors import ErrorKind, LLMCallError
+from core.model_error_reasons import REASON_BY_MODEL_ERROR_ANY_JOB, WENT_WRONG_REASON
 from core.prompt_store import FetchedPrompt, PromptUnavailableError
 from core.tracing import ScriptTrace, ScriptTracer
 
@@ -41,17 +42,9 @@ logger = logging.getLogger(__name__)
 # The plain-words reasons a failed script shows on its card, under "Couldn't write the script".
 BRIEF_UNREADABLE_REASON = "The brief couldn't be read"
 PROMPT_UNREADABLE_REASON = "The scriptwriter prompt couldn't be read"
-WENT_WRONG_REASON = "Something went wrong"
 _REASON_BY_MODEL_ERROR: dict[ErrorKind, str] = {
-    "http": "The writing model's service didn't answer",
-    "timeout": "The writing model took too long to answer",
-    "provider_error": "The writing model's service had an error",
-    "empty": "The writing model gave an empty answer",
-    "credits": "OpenRouter is out of credits",
-    "auth": "OpenRouter refused the key",
-    "bad_request": "The writing model refused the request",
+    **REASON_BY_MODEL_ERROR_ANY_JOB,
     "truncated": "The script was longer than the model may write",
-    "refusal": "The writing model refused to write it",
     "schema": "The writing model's answer didn't fit the script form",
 }
 

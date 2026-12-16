@@ -16,7 +16,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## How the pieces fit
 
-- `src/agents/` holds one folder per agent: `research` (topic → quote-verified brief), `scriptwriter` (brief → script), `video` (script → card video). `src/core/` is what they share: board API, database, LLM client, settings, costs, tracing, prompt sync. New code shared by two agents goes in `core`.
+- `src/agents/` holds one folder per agent: `research` (topic → quote-verified brief), `scriptwriter` (brief → script), `video` (script → card video), `publisher` (finished video → post draft; Google login and, later, uploads). `src/core/` is what they share: board API, database, LLM client, settings, costs, tracing, prompt sync. New code shared by two agents goes in `core`.
 - Prompts live as files in `prompts/` (one subfolder per agent besides research) and are the source of truth; Langfuse `production` holds a copy. An agent's run command refuses to start, and the server warns at startup, when a prompt file differs from Langfuse, so push after editing a prompt.
 - The server reads video kit files from disk live, but Python code and prompt versions only at startup: restart `uv run simone` after changes.
 - Tests only ever touch `simone_test`; `TEST_DATABASE_URL` must point there because the schema is dropped every run.
@@ -36,7 +36,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Paid services: OpenRouter (Opus, Veo, Seedream), Exa, voice. An agent may spend under $1 per slice test without asking; if a test's estimate reaches $1, skip it and list it under "Your decisions" with the estimate. Set `SIMONE_VIDEO_COST_LIMIT_USD=1` for test runs. Reports show "Cost so far".
 - Feature tester's own instance (never the owner's server on :8000 or the real database). Run the full `uv run pytest` first: it drops and rebuilds the `simone_test` schema, so it must never run while the tester is using it. Then, with `TEST` = the `TEST_DATABASE_URL` value from `.env`:
   - `DATABASE_URL=$TEST uv run alembic upgrade head`
-  - API: `DATABASE_URL=$TEST SIMONE_PORT=8001 SIMONE_CORS_ORIGINS=http://localhost:5174 uv run simone`
+  - Finished videos to publish: `uv run python -m tests.seed_finished_videos` (puts four topics with finished videos in `simone_test` and prints each video's file path; run it after the migration, as many times as needed, and only ever on the test database)
+  - Pretend Google and YouTube (for the Connected accounts login): `uv run python -m tests.pretend_youtube --port 8002`
+  - API: `DATABASE_URL=$TEST SIMONE_PORT=8001 SIMONE_CORS_ORIGINS=http://localhost:5174 SIMONE_PRETEND_YOUTUBE_URL=http://127.0.0.1:8002 YOUTUBE_CLIENT_ID=any-made-up-id YOUTUBE_CLIENT_SECRET=any-made-up-secret uv run simone` (with the test database, the login refuses to start without `SIMONE_PRETEND_YOUTUBE_URL`, so the real Google is never reached)
   - Board: in `frontend/`, `VITE_SIMONE_API_URL=http://127.0.0.1:8001 pnpm dev --port 5174 --bypass-lock` (the lock otherwise refuses a second Vite while the owner's runs on :5173)
   - Stop only the processes you started.
 - Parallel slices: not supported yet. There is one test database, so build Simone's slices one at a time.

@@ -9,7 +9,7 @@ import {
 import { listAllBriefsGetQueryKey } from "@/api/generated/@tanstack/react-query.gen"
 import { withTimeout } from "@/api/timeout"
 
-import { isActiveState } from "./cardDisplay"
+import { hasWorkInProgress } from "./cardDisplay"
 
 /** The board shows the newest 100 `api` topics (the API's `origin` defaults to `api`). */
 export const BOARD_LIMIT = 100
@@ -37,11 +37,11 @@ export function refreshBoard(queryClient: QueryClient): Promise<void> {
   return queryClient.invalidateQueries({ queryKey: boardQueryKey, exact: true })
 }
 
-/** The cards with work in progress: research running, or a script being written. */
+/** The cards with work in progress: research, a script, a video, or a post's draft. */
 function activeIds(list: BriefListOut | undefined): Set<string> {
   return new Set(
     (list?.items ?? [])
-      .filter((item) => isActiveState(item.card.state))
+      .filter((item) => hasWorkInProgress(item.card))
       .map((item) => item.id)
   )
 }

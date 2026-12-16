@@ -10,7 +10,8 @@ from agents.video.video_steps import VideoStep
 __all__ = ["CREDITS_FILE_NAME", "CreditEntry", "VideoOutcome"]
 
 # One credit as stored on the video's row for the board's panel: "kind" is "ai_picture",
-# "commons_photo", "voice" or "music"; the other keys depend on it.
+# "commons_photo", "voice" or "music"; the other keys depend on it. A "commons_photo" also has
+# "media": "photo", or "video" when a clip was shown (older stored entries lack it).
 CreditEntry = dict[str, str | None]
 
 CREDITS_FILE_NAME = "credits.txt"  # saved beside the video

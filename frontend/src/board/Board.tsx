@@ -92,7 +92,10 @@ export function Board({
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-8 sm:py-8 md:h-dvh">
       <header className="flex shrink-0 flex-wrap items-end justify-between gap-x-4 gap-y-3 border-b border-hairline pb-5">
         <div className="flex flex-col gap-1">
-          <h1 className="font-serif text-[1.75rem] leading-none font-medium tracking-[-0.015em] text-ink">
+          <h1
+            tabIndex={-1}
+            className="font-serif text-[1.75rem] leading-none font-medium tracking-[-0.015em] text-ink outline-none"
+          >
             Simone
           </h1>
           {/* Plain text, not a live region: it changes on every poll. */}

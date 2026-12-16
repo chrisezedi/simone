@@ -1,7 +1,11 @@
 import { http, HttpResponse, type JsonBodyType } from "msw"
 
-import type { BriefListOut, BriefOut } from "@/api/generated"
-import { isActiveState } from "@/board/cardDisplay"
+import type {
+  BriefListOut,
+  BriefOut,
+  ConnectedAccountsOut,
+} from "@/api/generated"
+import { hasWorkInProgress } from "@/board/cardDisplay"
 
 // Handlers match `*/briefs`, so they answer whatever API address the client is pointed at.
 
@@ -18,7 +22,7 @@ export function filterByStatus(list: BriefListOut, url: string): BriefListOut {
     items: list.items.filter(
       (item) =>
         (status === null || item.status === status) &&
-        (!activeOnly || isActiveState(item.card.state))
+        (!activeOnly || hasWorkInProgress(item.card))
     ),
     next_cursor: null,
   }
@@ -65,4 +69,24 @@ export function briefHandler(find: (id: string) => BriefOut | undefined) {
       : HttpResponse.json(brief)
   })
   return { handler, requests }
+}
+
+/**
+ * `GET /connected-accounts`, answering with the body (or what the function returns each time).
+ * `requests` counts the calls, so a test can check the page asks again after an action or a focus.
+ */
+export function accountsHandler(
+  body: ConnectedAccountsOut | (() => ConnectedAccountsOut)
+) {
+  const requests: number[] = []
+  const handler = http.get("*/connected-accounts", () => {
+    requests.push(requests.length + 1)
+    return HttpResponse.json(typeof body === "function" ? body() : body)
+  })
+  return { handler, requests }
+}
+
+/** `GET /connected-accounts` failing as if the API were down. */
+export function accountsDownHandler() {
+  return http.get("*/connected-accounts", () => HttpResponse.error())
 }

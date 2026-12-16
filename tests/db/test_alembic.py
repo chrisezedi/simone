@@ -19,6 +19,8 @@ TABLES = {
     "source_pages",
     "scripts",
     "videos",
+    "connected_accounts",
+    "posts",
     "alembic_version",
 }
 ENUMS = {
@@ -29,6 +31,10 @@ ENUMS = {
     "video_status",
     "video_step",
     "video_style",
+    "social_platform",
+    "post_status",
+    "post_draft_status",
+    "post_privacy",
 }
 CHECKS = {
     "briefs": {
@@ -62,6 +68,12 @@ CHECKS = {
         "ck_videos_finished_iff_done",
         "ck_videos_chapters",
         "ck_videos_costs",
+    },
+    "posts": {
+        "ck_posts_failure_reason_iff_draft_failed",
+        "ck_posts_title_length",
+        "ck_posts_description_length",
+        "ck_posts_draft_cost_not_negative",
     },
 }
 INDEXES = {

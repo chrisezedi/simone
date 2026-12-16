@@ -6,8 +6,11 @@ import type {
   CardOut,
   CardStep,
   RemovedFactOut,
+  ConnectedAccountsOut,
+  PostOut,
   ScriptOut,
   VideoOut,
+  YouTubeAccountOut,
 } from "@/api/generated"
 import { hasPassedBrief } from "@/board/cardDisplay"
 
@@ -603,4 +606,113 @@ export function octopusBrief(topic: string): {
       },
     ],
   }
+}
+
+/** The channel the tests and mock mode log in with. */
+export const SUBSPACE_TITLE = "subspace"
+export const SUBSPACE_HANDLE = "@example_channel"
+
+/** The YouTube row with nothing connected. The other states below change only what differs. */
+export function notConnectedYouTube(): YouTubeAccountOut {
+  return {
+    state: "not_connected",
+    missing_settings: [],
+    channel_title: null,
+    channel_handle: null,
+    login_expires_at: null,
+    reconnect_soon: false,
+    other_channel: null,
+  }
+}
+
+/** Connected as subspace (@example_channel), with a login that has days left. */
+export function connectedYouTube(
+  overrides: Partial<YouTubeAccountOut> = {}
+): YouTubeAccountOut {
+  return {
+    ...notConnectedYouTube(),
+    state: "connected",
+    channel_title: SUBSPACE_TITLE,
+    channel_handle: SUBSPACE_HANDLE,
+    login_expires_at: "2026-12-22T12:00:00Z",
+    ...overrides,
+  }
+}
+
+/** The login has under two days left. */
+export function reconnectSoonYouTube(
+  loginExpiresAt: string
+): YouTubeAccountOut {
+  return connectedYouTube({
+    reconnect_soon: true,
+    login_expires_at: loginExpiresAt,
+  })
+}
+
+/** A channel was saved, but its login ran out. */
+export function loginRanOutYouTube(): YouTubeAccountOut {
+  return connectedYouTube({ state: "login_ran_out" })
+}
+
+/** `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` are missing from `.env` (or one of them). */
+export function keysMissingYouTube(
+  missing: string[] = ["YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET"]
+): YouTubeAccountOut {
+  return {
+    ...notConnectedYouTube(),
+    state: "keys_missing",
+    missing_settings: missing,
+  }
+}
+
+/** Connected as subspace, with a login to another channel waiting for Switch. */
+export function otherChannelWaitingYouTube(
+  other: { title: string; handle: string | null } = {
+    title: "Second channel",
+    handle: "@second_channel",
+  }
+): YouTubeAccountOut {
+  return connectedYouTube({ other_channel: other })
+}
+
+/** The whole `GET /connected-accounts` answer around one YouTube row. */
+export function connectedAccountsBody(
+  youtube: YouTubeAccountOut
+): ConnectedAccountsOut {
+  return { youtube }
+}
+
+/** The API's own words for the refusals the page shows, copied from `connected_accounts_routes.py`. */
+export const ACCOUNT_API_ERRORS = {
+  KEYS_MISSING:
+    "Add these to .env first: YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET.",
+  NO_CHANNEL_WAITING: "No other channel is waiting. Log in again.",
+  BOARD_ADDRESS_NOT_ALLOWED: "That board address isn't one this server allows.",
+}
+
+/** The post of a finished video as `GET /briefs/{id}/post` serves it: a written draft by default. */
+export function samplePost(overrides: Partial<PostOut> = {}): PostOut {
+  return {
+    status: "draft",
+    draft_status: "ready",
+    draft_failure_reason: null,
+    title: "Why pistons need four strokes",
+    description:
+      "A short look at how an engine breathes.\n\nIt takes four strokes.",
+    credits_line: null,
+    privacy: "public",
+    has_ai_content: false,
+    edited_by_owner: false,
+    numbers_to_check: [],
+    channel_name: "@example_channel",
+    cannot_post_reason: null,
+    posting_failure_reason: null,
+    youtube_address: null,
+    ...overrides,
+  }
+}
+
+/** A card whose finished video has a post being written (`is_writing_post`). */
+export function videoReadyWritingPostCard(factCount: number): CardOut {
+  return { ...videoReadyCard(factCount), is_writing_post: true }
 }

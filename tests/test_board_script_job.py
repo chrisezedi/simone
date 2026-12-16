@@ -15,7 +15,6 @@ from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
 from core.board_script_job import (
     BRIEF_UNREADABLE_REASON,
     PROMPT_UNREADABLE_REASON,
-    WENT_WRONG_REASON,
     BoardScriptJobDeps,
     reason_for_model_error,
     write_board_script,
@@ -30,6 +29,7 @@ from core.db.scripts_repo import (
     get_script_for_brief,
 )
 from core.llm.errors import ErrorKind, LLMCallError, StepName
+from core.model_error_reasons import WENT_WRONG_REASON
 from core.prompt_store import FetchedPrompt, PromptUnavailableError
 from core.tracing import JsonValue, NoopRunSpan, ScriptTrace
 from tests.db.test_briefs_repo import PINS

@@ -2,6 +2,7 @@ import { memo } from "react"
 
 import type { BriefSummaryOut } from "@/api/generated"
 import { cn } from "@/lib/utils"
+import { YouTubeLink } from "@/publishing/YouTubeLink"
 
 import {
   angleShown,
@@ -150,6 +151,24 @@ export const BoardCard = memo(function BoardCard({
       {card.reason !== null && (
         <p className="text-sm text-ink-soft">{card.reason}</p>
       )}
+      {card.is_writing_post === true && (
+        // A finished video whose post is being written; its state stays "Video ready".
+        <p className="flex items-center gap-1.5 text-xs font-medium text-ink">
+          <StateIcon name="spinner" className="size-3.5 text-running" />
+          Writing post…
+        </p>
+      )}
+      {card.is_posting === true && (
+        <p className="flex items-center gap-1.5 text-xs font-medium text-ink">
+          <StateIcon name="spinner" className="size-3.5 text-running" />
+          Posting to YouTube…
+        </p>
+      )}
+      {card.posting_failure_reason != null && (
+        <p className="text-sm text-failed-ink">
+          {`Not posted. ${card.posting_failure_reason}`}
+        </p>
+      )}
       {(running || (passed && !showsBadge)) && (
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-soft">
           {passed && (
@@ -199,6 +218,11 @@ export const BoardCard = memo(function BoardCard({
         </button>
       )}
       {/* Beside the open button, never inside it: a button can't hold another. */}
+      {card.youtube_address != null && (
+        <div className="-mt-1 px-4 pb-3.5">
+          <YouTubeLink address={card.youtube_address} />
+        </div>
+      )}
       {showsRetryResearch && (
         <div className="-mt-1 px-4 pb-3.5">
           <RetryResearchButton briefId={item.id} />

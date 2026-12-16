@@ -14,6 +14,7 @@ StepName = Literal[
     "reflect",
     "judge_true",
     "write_script",  # the scriptwriter's one call, pinned by SCRIPTWRITER_PINS (not PINS)
+    "write_post",  # the publisher's one call (title and description), pinned by PUBLISHER_PINS
     # The scriptwriter's judges, one step each, pinned by SCRIPT_JUDGE_PINS (not PINS).
     "judge_easy_to_understand",
     "judge_hook_grabs_attention",

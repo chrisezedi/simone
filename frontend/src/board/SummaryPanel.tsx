@@ -1,4 +1,4 @@
-import type { ReactNode } from "react"
+import { useEffect, useRef, type ReactNode } from "react"
 
 import type { BriefSummaryOut } from "@/api/generated"
 import { cn } from "@/lib/utils"
@@ -18,6 +18,10 @@ import {
   firstAngleLine,
   hasPassedBrief,
 } from "./cardDisplay"
+import type { PublishNotice } from "@/publishing/PublishFlowContext"
+import { PublishNoticeLine } from "@/publishing/PublishNoticeLine"
+import { ReviewPanel, type LeaveGuard } from "@/publishing/ReviewPanel"
+
 import { StateBadge } from "./StateBadge"
 import { dayAndTime, finishedLine, startedAgo, useNow } from "./time"
 
@@ -26,6 +30,12 @@ type SummaryPanelProps = {
   id: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** The topic's own panel, or the review of its post in the same sheet. */
+  showing: "topic" | "review"
+  /** Back from the review to the topic's panel. */
+  onBackToTopic: () => void
+  /** A sentence about Publish for the video, shown at the top when it is placed there. */
+  notice?: PublishNotice | null
 }
 
 /**
@@ -34,28 +44,75 @@ type SummaryPanelProps = {
  * passed brief's panel is wider and shows the brief itself (and its script, once written) below
  * the summary.
  */
-export function SummaryPanel({ id, open, onOpenChange }: SummaryPanelProps) {
+export function SummaryPanel({
+  id,
+  open,
+  onOpenChange,
+  showing,
+  onBackToTopic,
+  notice = null,
+}: SummaryPanelProps) {
   const board = useBoardSnapshot()
   const item = board.data?.items.find((candidate) => candidate.id === id)
   // A passed brief (ready, or any state after it) gets the wider panel with the brief itself.
   const passed = item !== undefined && hasPassedBrief(item.card.state)
+  const reviewing = item !== undefined && showing === "review"
+  useFocusPublishWhenReviewCloses(reviewing)
+
+  // Closing the review saves first and asks when something can't be saved; the sheet stays open
+  // until the review says it may close.
+  const leaveGuard = useRef<LeaveGuard | null>(null)
+  function registerLeaveGuard(guard: LeaveGuard | null) {
+    leaveGuard.current = guard
+  }
+  function closeOnlyAfterReviewSavesOrAsks(nextOpen: boolean) {
+    if (!nextOpen && reviewing && leaveGuard.current !== null) {
+      leaveGuard.current(() => onOpenChange(false))
+      return
+    }
+    onOpenChange(nextOpen)
+  }
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet open={open} onOpenChange={closeOnlyAfterReviewSavesOrAsks}>
       <SheetContent
+        // Opening straight onto the review (a return from Google): start at its heading.
+        initialFocus={() =>
+          document.querySelector<HTMLElement>("[data-review-heading]") ?? true
+        }
         className={cn(
           "overflow-y-auto shadow-[-8px_0_32px_rgb(27_36_48/0.08)] data-[side=right]:w-full motion-reduce:transition-none data-[side=right]:sm:w-3/4",
-          passed
+          passed || reviewing
             ? "data-[side=right]:sm:max-w-2xl"
             : "data-[side=right]:sm:max-w-md"
         )}
       >
         {item === undefined ? (
-          <NotOnBoard />
+          board.data === undefined ? (
+            <LoadingTopic />
+          ) : (
+            <NotOnBoard />
+          )
+        ) : reviewing ? (
+          <ReviewPanel
+            key={item.id}
+            briefId={item.id}
+            topic={item.topic}
+            onBack={onBackToTopic}
+            registerLeaveGuard={registerLeaveGuard}
+          />
         ) : (
           <>
-            <Summary item={item} />
-            {passed && <BriefDetail id={item.id} cardState={item.card.state} />}
+            <Summary
+              item={item}
+              notice={
+                notice?.briefId === item.id &&
+                notice.placement === "top_of_panel"
+                  ? notice
+                  : null
+              }
+            />
+            {passed && <BriefDetail id={item.id} card={item.card} />}
             {item.card.state === "failed_checks" && (
               <FailedFactsDetail id={item.id} />
             )}
@@ -63,6 +120,27 @@ export function SummaryPanel({ id, open, onOpenChange }: SummaryPanelProps) {
         )}
       </SheetContent>
     </Sheet>
+  )
+}
+
+/** Back from the review to the topic: focus goes to Publish, the button that opened it. */
+function useFocusPublishWhenReviewCloses(reviewing: boolean) {
+  const wasReviewing = useRef(reviewing)
+  useEffect(() => {
+    if (wasReviewing.current && !reviewing)
+      document.querySelector<HTMLElement>("[data-publish-button]")?.focus()
+    wasReviewing.current = reviewing
+  }, [reviewing])
+}
+
+function LoadingTopic() {
+  return (
+    <SheetHeader className="pr-12">
+      <SheetTitle className="text-ink">Loading…</SheetTitle>
+      <SheetDescription className="sr-only">
+        Waiting for the board to load
+      </SheetDescription>
+    </SheetHeader>
   )
 }
 
@@ -75,7 +153,13 @@ function NotOnBoard() {
   )
 }
 
-function Summary({ item }: { item: BriefSummaryOut }) {
+function Summary({
+  item,
+  notice,
+}: {
+  item: BriefSummaryOut
+  notice: PublishNotice | null
+}) {
   const now = useNow()
   const { card } = item
   const running = card.state === "running"
@@ -102,6 +186,11 @@ function Summary({ item }: { item: BriefSummaryOut }) {
         </SheetDescription>
         <StateBadge card={card} />
       </SheetHeader>
+      {notice !== null && (
+        <div className="px-4 pb-4">
+          <PublishNoticeLine notice={notice} />
+        </div>
+      )}
       <dl className="grid gap-4 px-4 pb-4">
         {angle !== null && (
           <Row term={angle.label}>

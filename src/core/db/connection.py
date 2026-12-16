@@ -18,7 +18,9 @@ def make_engine(url: str) -> sa.Engine:
     if parsed.drivername == "postgresql":
         parsed = parsed.set(drivername="postgresql+psycopg")
     # pre-ping: a connection the server dropped while idle is replaced instead of failing a save.
-    return sa.create_engine(parsed, pool_pre_ping=True)
+    # hide_parameters: a failed statement's error must never print its values (a saved login's
+    # refresh token, for one) into the logs.
+    return sa.create_engine(parsed, pool_pre_ping=True, hide_parameters=True)
 
 
 def session_factory(engine: sa.Engine) -> SessionFactory:

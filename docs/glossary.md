@@ -85,3 +85,18 @@ Domain terms used in this project. Updated as new concepts are introduced.
 - **Real clip:** a free-licensed video from Wikimedia Commons (or Pexels, with a key) that a photo card plays instead of a photo. Opus picks it from three stills of each candidate.
 - **AI clip:** a short silent video made by Veo 3.1 Lite for a photo card with no real clip, checked by Opus from three frames. Never for a named place, person, border or map.
 - **Picture fallback:** the order a photo card tries: real clip, AI clip, Commons photo, AI image, then text card (ADR 0060).
+
+## Publisher (2026-12-15)
+
+- **Publisher:** the agent that drafts a post for a finished video and uploads it to a connected account once the owner clicks.
+- **Login attempt:** one press of Connect, valid for ten minutes.
+- **Waiting login:** a finished login to a different channel, kept ten minutes until the owner presses Switch.
+- **Pretend Google:** the local stand-in for Google and YouTube used in tests.
+- **Connected account:** a platform login Simone may post with. For YouTube it is one remembered channel.
+- **Post:** one video's entry on one platform, from draft to posted. At most one per video and platform.
+- **Draft:** the title and description Simone writes for a post. A post can have many drafts over time (Write again); a new draft replaces the text only once it is finished, and a failed one leaves the old text.
+- **Review panel:** where the owner checks and edits a draft before posting it.
+- **Credits line:** the fixed last line of a description when CC BY pictures are used: edited, credited on screen, licence links.
+- **Cover:** the still that represents a Short, picked from the video and set after YouTube finishes processing.
+- **Upload address:** the address YouTube gives for one upload, saved first so Retry can ask what arrived.
+- **Posting lane:** the one-at-a-time background worker for posts, separate from the video lane.

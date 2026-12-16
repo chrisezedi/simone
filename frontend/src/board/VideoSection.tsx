@@ -6,6 +6,8 @@ import { postShowInFolder, videoFileUrl } from "@/api/madeVideo"
 import { Button } from "@/components/ui/button"
 
 import { isWebUrl } from "./BriefDetail"
+import { PublishButton } from "@/publishing/PublishButton"
+
 import { Section } from "./PanelSection"
 
 /** "$1.30": dollars to the cent. */
@@ -59,6 +61,8 @@ export function VideoSection({
           </p>
         )}
         <p className="text-sm text-ink-soft">{costLine(video)}</p>
+        {/* Also when the file was moved: the review panel says so in place of its final button. */}
+        <PublishButton briefId={briefId} />
       </Section>
       {video.part_names.length > 0 && (
         <Section title="Part-name labels">

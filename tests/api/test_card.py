@@ -420,3 +420,24 @@ def test_a_card_with_no_video_or_no_spend_shows_no_cost() -> None:
         card_for(with_video(video_status="making", video_cost_usd=Decimal(0))).video_cost_usd
         is None
     )
+
+
+def test_the_cards_cost_includes_what_the_posts_drafts_cost() -> None:
+    card = card_for(
+        with_video(
+            video_status="ready",
+            video_cost_usd=Decimal("1.35"),
+            post_draft_cost_usd=Decimal("0.012"),
+        )
+    )
+    assert card.video_cost_usd == pytest.approx(1.362)
+
+
+def test_a_card_with_a_post_but_no_video_cost_shows_the_drafts_cost() -> None:
+    card = card_for(with_video(video_status="ready", post_draft_cost_usd=Decimal("0.012")))
+    assert card.video_cost_usd == pytest.approx(0.012)
+
+
+def test_a_card_says_when_its_post_is_being_written() -> None:
+    assert card_for(with_video(is_writing_post=True)).is_writing_post is True
+    assert card_for(with_video()).is_writing_post is False

@@ -4,10 +4,12 @@ import { mockHandlers } from "./mockApi"
 
 /** Starts the fake API in the browser (mock mode only; see main.tsx). */
 export async function startMockApi(): Promise<void> {
-  const mode = new URLSearchParams(window.location.search).get("mock")
+  const params = new URLSearchParams(window.location.search)
+  const mode = params.get("mock")
   const worker = setupWorker(
     ...mockHandlers({
       mode,
+      account: params.get("mockaccount"),
       loadedAt: Date.now(),
       now: () => Date.now(),
       postDelayMs: 800,

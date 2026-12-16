@@ -48,6 +48,14 @@ const MONTHS = [
   "Dec",
 ]
 
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+/** "Thu 17 Dec", in the viewer's own time zone. */
+export function weekdayAndDate(at: string): string {
+  const date = new Date(at)
+  return `${WEEKDAYS[date.getDay()] ?? ""} ${date.getDate()} ${MONTHS[date.getMonth()] ?? ""}`
+}
+
 /** "29 Nov, 14:32", in the viewer's own time zone. */
 export function dayAndTime(at: string): string {
   const date = new Date(at)

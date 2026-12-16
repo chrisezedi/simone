@@ -9,7 +9,8 @@ There is no music line: the card look has no music.
 
 The data uses the stored credit entry shape (``video_outcome.CreditEntry``), which the board
 reads with ``api/video_credits``: ``commons_photo``
-with subject, title, creator, licence and links, or ``ai_picture`` with subject and model, in
+with subject, media ("photo", or "video" when a clip is shown), title, creator, licence and
+links, or ``ai_picture`` with subject and model, in
 card order, then ``voice``.
 """
 
@@ -73,6 +74,7 @@ def card_credit_entries(
         entries.append(
             {
                 "kind": "commons_photo",
+                "media": "video" if picture.clip_file else "photo",
                 "subject": subject,
                 "title": credit.title,
                 "creator": credit.creator,

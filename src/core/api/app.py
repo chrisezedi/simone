@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
+import httpx2
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -24,6 +25,13 @@ from langfuse import Langfuse
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from agents.publisher.post_draft_job import PostDraftJobDeps, write_board_post_draft
+from agents.publisher.post_to_youtube_job import (
+    STOPPED_BEFORE_POSTING,
+    STOPPED_WHILE_POSTING,
+    PostToUpload,
+    post_to_youtube,
+)
 from agents.research.pipeline.gate import GateFactory, GateJudges
 from agents.research.pipeline.jev import JevClient
 from agents.research.pipeline.run import PipelineDeps, PipelineRunner, make_runner
@@ -32,6 +40,13 @@ from agents.video.board_video_job import BoardVideoJobDeps, make_board_video
 from agents.video.cards.card_video_services import connect_card_services
 from agents.video.cards.make_card_video_job import CARD_FOLDER_NAME
 from agents.video.video_tools_check import check_tools_for
+from core.agent_prompt_warning import warn_if_agent_prompt_differs
+from core.api.connected_accounts_routes import (
+    BOARD_ADDRESS_NEEDED,
+    LOGIN_PATH,
+    ConnectedAccountsDependencies,
+    add_connected_accounts_routes,
+)
 from core.api.models import (
     RETRY_RESEARCH_REFUSALS,
     SCRIPT_REFUSALS,
@@ -48,6 +63,8 @@ from core.api.models import (
     StopVideoResponse,
     WriteScriptResponse,
 )
+from core.api.post_routes import add_post_routes, plain_sentence_for_unreadable_post_request
+from core.api.secret_free_logs import install_secret_free_logs
 from core.api.show_in_folder import (
     FINDER_FAILED,
     MOVED_OR_DELETED,
@@ -57,10 +74,11 @@ from core.api.show_in_folder import (
     reveal_in_finder,
 )
 from core.api.video_lane import VideoJob, VideoLane
-from core.board_script_job import WENT_WRONG_REASON, BoardScriptJobDeps, write_board_script
+from core.board_script_job import BoardScriptJobDeps, write_board_script
 from core.config import (
     JUDGE_PINS,
     PINS,
+    PUBLISHER_PINS,
     SCRIPTWRITER_PINS,
     ConfigError,
     Settings,
@@ -80,6 +98,13 @@ from core.db.briefs_repo import (
     retry_failed_research,
 )
 from core.db.connection import SessionFactory, make_engine, session_factory
+from core.db.posts_repo import (
+    fail_draft,
+    interrupt_writing_draft_for_brief,
+    interrupt_writing_drafts,
+    record_posting_failure,
+    record_stopped_postings,
+)
 from core.db.scripts_repo import (
     SCRIPT_INTERRUPTED_REASON,
     fail_script,
@@ -97,9 +122,10 @@ from core.db.videos_repo import (
     start_video_on_request,
 )
 from core.llm.client import LLMClient
+from core.model_error_reasons import WENT_WRONG_REASON
 from core.prompt_store import FetchedPrompt, LangfusePromptSource
-from core.scriptwriter_prompt_warning import warn_if_scriptwriter_prompt_differs
-from core.tracing import LangfuseScriptTracer, LangfuseTracer
+from core.prompt_sync import PUBLISHER_AGENT_NAME, SCRIPTWRITER_AGENT_NAME
+from core.tracing import LangfusePostDraftTracer, LangfuseScriptTracer, LangfuseTracer
 
 logger = logging.getLogger(__name__)
 
@@ -126,8 +152,12 @@ def _validation_message(exc: RequestValidationError) -> str:
 
 
 async def _on_validation_error(request: Request, exc: Exception) -> JSONResponse:
-    del request
     if isinstance(exc, RequestValidationError):
+        if request.url.path == LOGIN_PATH:
+            return _error(400, BOARD_ADDRESS_NEEDED)
+        post_button_sentence = plain_sentence_for_unreadable_post_request(request.url.path)
+        if post_button_sentence is not None:
+            return _error(400, post_button_sentence)
         return _error(400, _validation_message(exc))
     return _error(400, "invalid request")
 
@@ -179,6 +209,8 @@ class _SimoneAPI(FastAPI):
 
 # Writes one board brief's script (``core.board_script_job.write_board_script``).
 BoardScriptWriter = Callable[[str], None]
+# Writes one video's post draft (``agents.publisher.post_draft_job.write_board_post_draft``).
+BoardPostDraftWriter = Callable[[str], None]
 
 
 @dataclass(frozen=True)
@@ -190,12 +222,12 @@ class _QueuedJob:
 
 
 class _Pool:
-    """The worker pool, created in the lifespan and shut down when the app stops. Research runs
-    and script jobs share it.
+    """The worker pool, created in the lifespan and shut down when the app stops. Research runs,
+    script jobs and post draft jobs share it.
 
     ``submitted`` maps each queued or running future to its job, so the jobs that shutdown
     cancels before they start get their own cancel action: a research run marks its brief
-    ``interrupted``, a script job marks only its script failed.
+    ``interrupted``, a script job marks only its script failed, a post draft job only its draft.
     """
 
     def __init__(self) -> None:
@@ -255,6 +287,26 @@ def _fail_script(session_factory: SessionFactory, brief_id: str, reason: str) ->
         logger.exception("could not mark the script of brief %s failed", brief_id)
 
 
+def _interrupt_post_draft(session_factory: SessionFactory, brief_id: str) -> None:
+    """Fail a post's draft that is still ``writing`` as stopped, keeping its text; guarded,
+    so a finished draft is left alone."""
+    try:
+        with session_factory() as session:
+            interrupt_writing_draft_for_brief(session, brief_id)
+    except Exception:
+        logger.exception("could not mark the draft of brief %s interrupted", brief_id)
+
+
+def _fail_post_draft(session_factory: SessionFactory, brief_id: str, reason: str) -> None:
+    """Fail a post's draft that is still ``writing`` with a plain reason, keeping its text;
+    guarded, so a finished draft is left alone."""
+    try:
+        with session_factory() as session:
+            fail_draft(session, brief_id, reason=reason, cost_usd=0.0)
+    except Exception:
+        logger.exception("could not mark the draft of brief %s failed", brief_id)
+
+
 def _interrupt_dead_runs(session_factory: SessionFactory) -> None:
     """At startup: every ``api`` brief still ``running`` died with an earlier server (a crash or
     hard kill), because runs live inside the server process. Experiment briefs are untouched.
@@ -280,6 +332,43 @@ def _interrupt_dead_scripts(session_factory: SessionFactory) -> None:
         return
     if interrupted:
         logger.warning("marked %d scripts interrupted at startup", len(interrupted))
+
+
+def _interrupt_dead_post_drafts(session_factory: SessionFactory) -> None:
+    """At startup: every post draft still ``writing`` died with an earlier server. The panel
+    shows it failed as stopped, with Write again; nothing restarts by itself. Best effort,
+    as above."""
+    try:
+        with session_factory() as session:
+            interrupted = interrupt_writing_drafts(session)
+    except Exception:
+        logger.exception("could not mark interrupted post drafts at startup")
+        return
+    if interrupted:
+        logger.warning("marked %d post drafts interrupted at startup", len(interrupted))
+
+
+def _record_dead_uploads(session_factory: SessionFactory) -> None:
+    """At startup: an upload still ``posting`` stopped with an earlier server. The post is a
+    draft again and says to check the channel; nothing is sent again by itself. Best effort,
+    as above."""
+    try:
+        with session_factory() as session:
+            stopped_count = record_stopped_postings(session, reason=STOPPED_WHILE_POSTING)
+    except Exception:
+        logger.exception("could not mark stopped uploads at startup")
+        return
+    if stopped_count:
+        logger.warning("marked %d uploads stopped at startup", stopped_count)
+
+
+def _record_upload_never_started(session_factory: SessionFactory, brief_id: str) -> None:
+    """Shutdown cancelled an upload that was still waiting its turn."""
+    try:
+        with session_factory() as session:
+            record_posting_failure(session, brief_id, reason=STOPPED_BEFORE_POSTING)
+    except Exception:
+        logger.exception("could not mark the upload of brief %s stopped", brief_id)
 
 
 def _interrupt_dead_videos(session_factory: SessionFactory) -> None:
@@ -332,7 +421,8 @@ class _VideoLaneSlot:
 
 
 class _BackgroundJobs:
-    """The research runs and script jobs of one server, queued on its one worker pool."""
+    """The research runs, script jobs and post draft jobs of one server, queued on its one worker
+    pool."""
 
     def __init__(
         self,
@@ -340,11 +430,13 @@ class _BackgroundJobs:
         session_factory: SessionFactory,
         runner: PipelineRunner,
         script_writer: BoardScriptWriter,
+        post_draft_writer: BoardPostDraftWriter,
     ) -> None:
         self._pool = pool
         self._session_factory = session_factory
         self._runner = runner
         self._script_writer = script_writer
+        self._post_draft_writer = post_draft_writer
 
     @property
     def executor(self) -> ThreadPoolExecutor | None:
@@ -368,6 +460,44 @@ class _BackgroundJobs:
                 brief_id,
                 when_cancelled=lambda: _fail_script(
                     self._session_factory, brief_id, SCRIPT_INTERRUPTED_REASON
+                ),
+            ),
+        )
+
+    def _write_post_draft_never_raising(self, brief_id: str) -> None:
+        try:
+            self._post_draft_writer(brief_id)
+        except Exception:
+            logger.exception("post draft job for brief %s crashed", brief_id)
+            _fail_post_draft(self._session_factory, brief_id, WENT_WRONG_REASON)
+
+    def submit_post_draft_job(self, executor: ThreadPoolExecutor, brief_id: str) -> None:
+        """Queue the draft job of a post whose draft is ``writing``. Raises ``RuntimeError``
+        when the pool has been shut down."""
+        self._pool.submit(
+            executor,
+            lambda: self._write_post_draft_never_raising(brief_id),
+            _QueuedJob(
+                brief_id,
+                when_cancelled=lambda: _interrupt_post_draft(self._session_factory, brief_id),
+            ),
+        )
+
+    def submit_upload(
+        self, executor: ThreadPoolExecutor, to_upload: PostToUpload, http_client: httpx2.Client
+    ) -> None:
+        """Queue the upload of a post marked ``posting``. Raises ``RuntimeError`` when the pool
+        has been shut down."""
+        brief_id = to_upload.post.brief_id
+        self._pool.submit(
+            executor,
+            lambda: post_to_youtube(
+                to_upload, session_factory=self._session_factory, http_client=http_client
+            ),
+            _QueuedJob(
+                brief_id,
+                when_cancelled=lambda: _record_upload_never_started(
+                    self._session_factory, brief_id
                 ),
             ),
         )
@@ -418,6 +548,38 @@ class _BackgroundJobs:
         self._queue_script_if_waiting(brief_id)
 
 
+class _PostJobQueue:
+    """Where the post routes queue draft jobs and uploads: the worker pool, through the
+    background jobs."""
+
+    def __init__(self, jobs: _BackgroundJobs, google_http_client: httpx2.Client) -> None:
+        self._jobs = jobs
+        self._google_http_client = google_http_client
+
+    def is_accepting(self) -> bool:
+        return self._jobs.executor is not None
+
+    def queue(self, brief_id: str) -> bool:
+        executor = self._jobs.executor
+        if executor is None:
+            return False
+        try:
+            self._jobs.submit_post_draft_job(executor, brief_id)
+        except RuntimeError:  # the pool was shut down meanwhile
+            return False
+        return True
+
+    def queue_upload(self, to_upload: PostToUpload) -> bool:
+        executor = self._jobs.executor
+        if executor is None:
+            return False
+        try:
+            self._jobs.submit_upload(executor, to_upload, self._google_http_client)
+        except RuntimeError:  # the pool was shut down meanwhile
+            return False
+        return True
+
+
 def _make_lifespan(
     *,
     settings: Settings,
@@ -436,6 +598,8 @@ def _make_lifespan(
         del app
         _interrupt_dead_runs(session_factory)  # before any run of this server can start
         _interrupt_dead_scripts(session_factory)
+        _interrupt_dead_post_drafts(session_factory)
+        _record_dead_uploads(session_factory)
         _interrupt_dead_videos(session_factory)
         pool.executor = ThreadPoolExecutor(
             max_workers=settings.max_concurrent_runs, thread_name_prefix="simone-run"
@@ -803,29 +967,42 @@ def _add_video_routes(
         )
 
 
+def _write_no_post_draft(brief_id: str) -> None:
+    """The draft writer of a server built without one: writes nothing."""
+    del brief_id
+
+
 def create_app(
     *,
     settings: Settings,
     session_factory: SessionFactory,
     runner: PipelineRunner,
     script_writer: BoardScriptWriter,
+    post_draft_writer: BoardPostDraftWriter | None = None,
     on_startup: Callable[[], None] | None = None,
     on_shutdown: Callable[[], None] | None = None,
     video_job: VideoJob | None = None,
     video_tools_problem: Callable[[], str | None] = lambda: None,
     reveal_in_folder: Callable[[Path], None] = reveal_in_finder,
     can_show_in_folder: bool | None = None,
+    connected_accounts: ConnectedAccountsDependencies | None = None,
 ) -> FastAPI:
     """The API. ``runner`` runs research for one brief; ``script_writer`` writes one board
-    brief's script. Both run on the one worker pool. ``video_job`` makes one brief's video, one
-    at a time in the video lane (``None``: this server can't make videos);
-    ``video_tools_problem`` says why the video tools aren't ready, or ``None``.
+    brief's script and ``post_draft_writer`` one video's post draft (``None``: this server writes
+    none, as in tests that never press Publish). All run on the one worker pool. ``video_job``
+    makes one brief's video, one at a time in the video lane (``None``: this server can't make
+    videos); ``video_tools_problem`` says why the video tools aren't ready, or ``None``.
     ``reveal_in_folder`` opens Finder at a made video (Show in folder), which only works when
-    ``can_show_in_folder`` (default: the server is on a Mac). ``on_startup``
-    runs once in the background after the startup sweeps (the scriptwriter prompt warning);
+    ``can_show_in_folder`` (default: the server is on a Mac). ``connected_accounts`` replaces the
+    Google client, clock and login attempts of the Connected accounts routes. ``on_startup``
+    runs once in the background after the startup sweeps (the scriptwriter and publisher prompt
+    warnings);
     ``on_shutdown`` runs after the pool has finished (sending Langfuse data)."""
     pool = _Pool()
-    jobs = _BackgroundJobs(pool, session_factory, runner, script_writer)
+    jobs = _BackgroundJobs(
+        pool, session_factory, runner, script_writer, post_draft_writer or _write_no_post_draft
+    )
+    google = connected_accounts or ConnectedAccountsDependencies()
     show_in_folder_works = (
         can_reveal_in_finder() if can_show_in_folder is None else can_show_in_folder
     )
@@ -864,6 +1041,16 @@ def create_app(
         video_tools_problem=video_tools_problem,
         reveal_in_folder=reveal_in_folder,
         show_in_folder_works=show_in_folder_works,
+    )
+    add_connected_accounts_routes(
+        app, settings=settings, session_factory=session_factory, dependencies=google
+    )
+    add_post_routes(
+        app,
+        settings=settings,
+        session_factory=session_factory,
+        google=google,
+        job_queue=_PostJobQueue(jobs, google.http_client),
     )
     return app
 
@@ -930,7 +1117,40 @@ def build_board_script_writer(settings: Settings, factory: SessionFactory) -> Bu
     return BuiltScriptWriter(
         write=lambda brief_id: write_board_script(brief_id, deps),
         flush=llm.flush,
-        warn_if_prompt_differs=lambda: warn_if_scriptwriter_prompt_differs(llm.langfuse),
+        warn_if_prompt_differs=lambda: warn_if_agent_prompt_differs(
+            llm.langfuse, SCRIPTWRITER_AGENT_NAME
+        ),
+        model=deps.model,
+    )
+
+
+@dataclass(frozen=True)
+class BuiltPostDraftWriter:
+    write: BoardPostDraftWriter
+    flush: Callable[[], None]
+    warn_if_prompt_differs: Callable[[], None]
+    model: str
+
+
+def build_board_post_draft_writer(
+    settings: Settings, factory: SessionFactory
+) -> BuiltPostDraftWriter:
+    """The board's post draft job, with a third LLM client on the publisher's pins and its own
+    Langfuse client for the prompt and the ``simone-write-post`` traces. No network calls."""
+    llm = LLMClient(settings, PUBLISHER_PINS, tracing_enabled=True)
+    deps = PostDraftJobDeps(
+        sessions=factory,
+        llm_client=llm,
+        prompts=LangfusePromptSource(llm.langfuse),  # production, fetched at every job
+        tracer=LangfusePostDraftTracer(llm.langfuse),
+        model=PUBLISHER_PINS.steps["write_post"].model,
+    )
+    return BuiltPostDraftWriter(
+        write=lambda brief_id: write_board_post_draft(brief_id, deps),
+        flush=llm.flush,
+        warn_if_prompt_differs=lambda: warn_if_agent_prompt_differs(
+            llm.langfuse, PUBLISHER_AGENT_NAME
+        ),
         model=deps.model,
     )
 
@@ -978,19 +1198,26 @@ def _build(settings: Settings) -> FastAPI:
     factory = session_factory(make_engine(settings.database_url))
     research = build_pipeline_runner(settings, factory)
     scripts = build_board_script_writer(settings, factory)
+    posts = build_board_post_draft_writer(settings, factory)
     videos = build_video_maker(settings, factory)
 
     def flush_all() -> None:
         research.flush()
         scripts.flush()
+        posts.flush()
         videos.flush()
+
+    def warn_if_any_prompt_differs() -> None:
+        scripts.warn_if_prompt_differs()
+        posts.warn_if_prompt_differs()
 
     return create_app(
         settings=settings,
         session_factory=factory,
         runner=research.run,
         script_writer=scripts.write,
-        on_startup=scripts.warn_if_prompt_differs,
+        post_draft_writer=posts.write,
+        on_startup=warn_if_any_prompt_differs,
         on_shutdown=flush_all,
         video_job=videos.make,
         video_tools_problem=videos.tools_problem,
@@ -1014,11 +1241,12 @@ def main() -> None:
     """Load settings (environment, then ``.env``) and serve on 127.0.0.1 only."""
     logging.basicConfig(level=logging.INFO)
     try:
-        port = load_settings_from_env().port
+        settings = load_settings_from_env()
         app = build_app()
     except ConfigError as error:
         raise SystemExit(f"configuration error: {error}") from None
-    uvicorn.run(app, host=HOST, port=port)
+    install_secret_free_logs(settings.pretend_youtube_url)
+    uvicorn.run(app, host=HOST, port=settings.port)
 
 
 if __name__ == "__main__":

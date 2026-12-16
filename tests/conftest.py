@@ -86,7 +86,10 @@ def session(migrated_engine: sa.Engine) -> Iterator[Session]:
     """Session on the migrated test database, with data tables emptied."""
     with migrated_engine.begin() as connection:
         connection.execute(
-            sa.text("TRUNCATE briefs, verdicts, brief_events RESTART IDENTITY CASCADE")
+            sa.text(
+                "TRUNCATE briefs, verdicts, brief_events, connected_accounts "
+                "RESTART IDENTITY CASCADE"
+            )
         )
     with Session(migrated_engine) as db_session:
         yield db_session

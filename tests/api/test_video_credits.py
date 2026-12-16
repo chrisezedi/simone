@@ -91,3 +91,23 @@ def test_a_link_that_isnt_http_is_dropped() -> None:
     assert credit_lines("3d", stored) == [
         CreditLineOut(text="Ada: “Ada”", source_url=None, licence_url=None)
     ]
+
+
+def test_a_credit_with_media_reads_as_the_same_line_as_one_without() -> None:
+    without_media: dict[str, str | None] = {
+        "kind": "commons_photo",
+        "subject": "Ada Lovelace",
+        "title": "Ada Lovelace portrait",
+        "creator": "Alfred Chalon",
+        "licence": "CC BY 4.0",
+        "licence_url": CC_BY,
+        "source_page": COMMONS_PAGE,
+    }
+    stored: list[object] = [
+        without_media,
+        {**without_media, "media": "photo"},
+        {**without_media, "media": "video"},
+    ]
+    lines = credit_lines("editorial", stored)
+    assert len(lines) == 3
+    assert lines[1] == lines[0] and lines[2] == lines[0]

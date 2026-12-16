@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 
 import type {
   BriefDocOut,
+  CardOut,
   ClaimOut,
   FactCheckCountsOut,
   RemovedFactOut,
@@ -34,21 +35,36 @@ export function isWebUrl(url: string): boolean {
 
 /**
  * Asks for the brief again whenever the brief on hand was read when its card was in another
- * state: the card changed while the panel was open (e.g. "Writing script…" → "Script ready"),
- * or the panel was closed and is reopened after it changed. So the panel never shows a script
- * the card has outgrown.
+ * state or showed another video cost: the card changed while the panel was open (e.g. "Writing
+ * script…" → "Script ready", or a post draft added to the cost), or the panel was closed and is
+ * reopened after it changed. So the panel never shows a script or a cost the card has outgrown.
  */
 function useRefetchWhenCardChanges(
   id: string,
-  cardState: string,
-  stateWhenBriefWasRead: string | undefined
+  card: CardOut,
+  cardWhenBriefWasRead: CardOut | undefined
 ) {
   const queryClient = useQueryClient()
+  // The video's cost grows when a post draft is written; the panel's cost line must agree with
+  // the card's.
+  const stateChanged =
+    cardWhenBriefWasRead !== undefined &&
+    cardWhenBriefWasRead.state !== card.state
+  const costChanged =
+    cardWhenBriefWasRead !== undefined &&
+    (cardWhenBriefWasRead.video_cost_usd ?? null) !==
+      (card.video_cost_usd ?? null)
   useEffect(() => {
-    if (stateWhenBriefWasRead === undefined) return
-    if (stateWhenBriefWasRead === cardState) return
+    if (!stateChanged && !costChanged) return
     void queryClient.invalidateQueries({ queryKey: briefQueryKey(id) })
-  }, [queryClient, id, cardState, stateWhenBriefWasRead])
+  }, [
+    queryClient,
+    id,
+    stateChanged,
+    costChanged,
+    card.state,
+    card.video_cost_usd,
+  ])
 }
 
 /**
@@ -57,14 +73,14 @@ function useRefetchWhenCardChanges(
  */
 export function BriefDetail({
   id,
-  cardState,
+  card,
 }: {
   id: string
-  /** The card's state on the board: the brief is refetched while active and when it changes. */
-  cardState: string
+  /** The card on the board: the brief is refetched while active and when its state or cost changes. */
+  card: CardOut
 }) {
-  const brief = useQuery(briefQueryOptions(id, isActiveState(cardState)))
-  useRefetchWhenCardChanges(id, cardState, brief.data?.card.state)
+  const brief = useQuery(briefQueryOptions(id, isActiveState(card.state)))
+  useRefetchWhenCardChanges(id, card, brief.data?.card)
 
   if (brief.data !== undefined) {
     const script = brief.data.script

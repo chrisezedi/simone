@@ -296,6 +296,7 @@ def test_the_outcome_carries_the_credits_as_data_and_the_cost_split(setup: Setup
     assert station == {
         "kind": "commons_photo",
         "subject": "Power station",
+        "media": "photo",
         "title": station["title"],
         "creator": "Jane Smith",
         "licence": "CC BY 4.0",

@@ -375,6 +375,10 @@ class TestStartupCleanup:
             "reason": "Interrupted", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
+            "is_writing_post": False,
+            "is_posting": False,
+            "youtube_address": None,
+            "posting_failure_reason": None,
         }  # fmt: skip
         assert exp["status"] == "running"
         with session_factory(migrated_engine)() as db:
@@ -909,6 +913,10 @@ class TestCards:
             "reason": None, "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
+            "is_writing_post": False,
+            "is_posting": False,
+            "youtube_address": None,
+            "posting_failure_reason": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -921,6 +929,10 @@ class TestCards:
             "column": "brief_ready", "state": "writing_script", "step": None, "reason": None,
             "fact_count": 8, "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
+            "is_writing_post": False,
+            "is_posting": False,
+            "youtube_address": None,
+            "posting_failure_reason": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -934,6 +946,10 @@ class TestCards:
             "reason": "Too few facts passed fact-checking (8 needed)", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
+            "is_writing_post": False,
+            "is_posting": False,
+            "youtube_address": None,
+            "posting_failure_reason": None,
         }  # fmt: skip
         assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
         assert self.list_card(client, brief_id) == expected
@@ -963,6 +979,10 @@ class TestCards:
             "reason": "Something went wrong", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
+            "is_writing_post": False,
+            "is_posting": False,
+            "youtube_address": None,
+            "posting_failure_reason": None,
         }  # fmt: skip
 
     def test_a_running_brief_shows_its_question_on_the_card_and_summary(

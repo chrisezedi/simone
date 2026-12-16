@@ -5,8 +5,9 @@ Values come from the process environment first, then a ``.env`` file in the work
 """
 
 import math
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -101,6 +102,15 @@ SCRIPTWRITER_PINS = Pins(
         "write_script": StepPin(
             model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
         ),
+    },
+)
+
+# The publisher (writes a video's title and description for its post): one step, ``write_post``,
+# on the same model as the scriptwriter. Kept apart from PINS like SCRIPTWRITER_PINS: PINS is
+# copied into briefs.pins on every Simone run, and the publisher's model never produced a brief.
+PUBLISHER_PINS = Pins(
+    steps={
+        "write_post": SCRIPTWRITER_PINS.steps["write_script"],
     },
 )
 
@@ -323,6 +333,16 @@ class Settings:
     video_cost_limit_usd: float = DEFAULT_VIDEO_COST_LIMIT_USD
     # Pexels (PEXELS_API_KEY, free): real video clips for cards. None skips them.
     pexels_api_key: str | None = None
+    # YouTube login (YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET): both optional; without them the
+    # Connected accounts page names what is missing. The secret never shows when printed.
+    youtube_client_id: str | None = None
+    youtube_client_secret: str | None = field(default=None, repr=False)
+    # Tests only (SIMONE_PRETEND_YOUTUBE_URL): the address of the pretend Google and YouTube.
+    pretend_youtube_url: str | None = None
+
+
+# The only shape a pretend Google address may have: this machine, a port, nothing after it.
+_PRETEND_ADDRESS_PATTERN = re.compile(r"http://(?:127\.0\.0\.1|localhost):([0-9]{1,5})/?")
 
 
 def _clean(raw: str) -> str:
@@ -383,6 +403,18 @@ def _origins(environ: Mapping[str, str], name: str, default: tuple[str, ...]) ->
     return origins
 
 
+def _pretend_address(environ: Mapping[str, str], name: str) -> str | None:
+    """A local pretend-server address like ``http://127.0.0.1:8002`` (a trailing slash is
+    trimmed); anything else, such as a path, query, user info or another host, is refused."""
+    raw = _optional(environ, name)
+    if raw is None:
+        return None
+    match = _PRETEND_ADDRESS_PATTERN.fullmatch(raw)
+    if match is None or not 1 <= int(match.group(1)) <= 65_535:
+        raise ConfigError(f"{name} must be http://127.0.0.1:<port> or http://localhost:<port>")
+    return raw.removesuffix("/")
+
+
 def _folder(environ: Mapping[str, str], name: str, default: Path) -> Path:
     raw = _optional(environ, name)
     return default if raw is None else Path(raw).expanduser()
@@ -425,6 +457,9 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
             most=MOST_VIDEO_COST_LIMIT_USD,
         ),
         pexels_api_key=_optional(environ, "PEXELS_API_KEY"),
+        youtube_client_id=_optional(environ, "YOUTUBE_CLIENT_ID"),
+        youtube_client_secret=_optional(environ, "YOUTUBE_CLIENT_SECRET"),
+        pretend_youtube_url=_pretend_address(environ, "SIMONE_PRETEND_YOUTUBE_URL"),
     )
 
 
@@ -448,6 +483,9 @@ EnvName = Literal[
     "SIMONE_RENDER_TIME_LIMIT_SECONDS",
     "SIMONE_VIDEO_COST_LIMIT_USD",
     "PEXELS_API_KEY",
+    "YOUTUBE_CLIENT_ID",
+    "YOUTUBE_CLIENT_SECRET",
+    "SIMONE_PRETEND_YOUTUBE_URL",
 ]
 
 
@@ -478,6 +516,9 @@ class _RawEnvironment(BaseSettings):
     simone_render_time_limit_seconds: str | None = None
     simone_video_cost_limit_usd: str | None = None
     pexels_api_key: str | None = None
+    youtube_client_id: str | None = None
+    youtube_client_secret: str | None = None
+    simone_pretend_youtube_url: str | None = None
 
     def as_environ(self) -> dict[str, str]:
         values = self.model_dump().items()

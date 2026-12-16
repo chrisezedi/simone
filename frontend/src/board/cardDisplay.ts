@@ -167,6 +167,22 @@ export function isActiveState(state: string): boolean {
   return ACTIVE_STATES.has(state)
 }
 
+/**
+ * Work is going on for the card: its state is active, or its finished video's post is being
+ * written or is on its way to YouTube (that card's state stays "Video ready"). The board polls these cards.
+ */
+export function hasWorkInProgress(card: {
+  state: string
+  is_writing_post?: boolean
+  is_posting?: boolean
+}): boolean {
+  return (
+    isActiveState(card.state) ||
+    card.is_writing_post === true ||
+    card.is_posting === true
+  )
+}
+
 /** The card is using one of the server's research and script slots (Add topic's "N running"). */
 export function takesAResearchSlot(state: string): boolean {
   return RESEARCH_SLOT_STATES.has(state)

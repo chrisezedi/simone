@@ -18,9 +18,11 @@ from core.tracing import (
     EXCERPT_CHARS,
     GuardedTracer,
     JsonValue,
+    LangfusePostDraftTracer,
     LangfuseScriptTracer,
     LangfuseTracer,
     LangfuseVideoTracer,
+    NoopPostDraftTracer,
     NoopScriptTracer,
     NoopTracer,
     NoopVideoTracer,
@@ -398,6 +400,38 @@ class TestScriptTracer:
             ran = True
             assert trace.trace_id is None
         assert ran
+
+
+class TestPostDraftTracer:
+    """One trace per post draft, named ``simone-write-post`` and tagged ``origin:api``."""
+
+    def test_noop_records_nothing(self) -> None:
+        with NoopPostDraftTracer().trace_post_draft(
+            brief_id="b_1", topic="t", prompt_version=3, model="m"
+        ) as trace:
+            assert trace.trace_id is None
+            trace.set_output({"status": "ready"})
+            trace.mark_error("x")
+
+    def test_langfuse_trace_has_its_own_name_tag_and_metadata(
+        self, script_spans: ScriptSpanFixture
+    ) -> None:
+        exporter, langfuse = script_spans
+        with LangfusePostDraftTracer(langfuse).trace_post_draft(
+            brief_id="b_1", topic="why cats", prompt_version=2, model="openai/gpt"
+        ) as trace:
+            assert trace.trace_id is not None
+            trace.set_output({"status": "ready"})
+        a = attrs(by_name(exporter)["simone-write-post"])
+        assert a["langfuse.trace.name"] == "simone-write-post"
+        assert json.loads(str(a["langfuse.observation.input"])) == {
+            "brief_id": "b_1",
+            "topic": "why cats",
+        }
+        tags = a["langfuse.trace.tags"]
+        assert isinstance(tags, tuple)
+        assert set(tags) == {"origin:api"}
+        assert json.loads(str(a["langfuse.trace.metadata.prompt_version"])) == "2"
 
 
 class TestVideoTracer:

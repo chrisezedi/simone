@@ -8,11 +8,13 @@ translated into plain words and never shown raw. A brief that came up short name
 """
 
 import re
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
+from agents.publisher.youtube_upload import youtube_address_of
 from agents.research.pipeline.gate import MIN_VERIFIED, NOT_ENOUGH
 from agents.research.pipeline.run import GATE_ERROR, NO_USABLE_SOURCES, SCAN_NO_USABLE_SOURCES
 from agents.research.pipeline.schemas import AngleSource
@@ -96,9 +98,13 @@ class CardOut(BaseModel):
     # by the run, never worked out here). None otherwise.
     first_angle_question: str | None
     first_angle_failure: str | None
-    # What the brief's video cost so far (every try), in dollars; None when it has no video or
-    # nothing was spent yet.
+    # Dollars spent so far on this brief's video: every try of the video PLUS every draft of its
+    # post. (``BriefSummary.video_cost_usd`` is the video alone.) None when nothing was spent.
     video_cost_usd: float | None = None
+    is_writing_post: bool = False  # a draft of the video's post is being written
+    is_posting: bool = False  # the video is on its way to YouTube
+    youtube_address: str | None = None  # the video on YouTube, once posted
+    posting_failure_reason: str | None = None  # why the last try to post failed, in plain words
 
 
 def card_state(summary: BriefSummary) -> CardState:
@@ -225,8 +231,28 @@ def card_for(summary: BriefSummary) -> CardOut:
         angle_attempt=summary.angle_attempt,
         first_angle_question=summary.first_angle_question,
         first_angle_failure=summary.first_angle_failure,
-        video_cost_usd=float(summary.video_cost_usd) if summary.video_cost_usd else None,
+        video_cost_usd=_cost_so_far(summary),
+        is_writing_post=summary.is_writing_post,
+        is_posting=summary.is_posting,
+        youtube_address=(
+            None
+            if summary.youtube_video_id is None
+            else youtube_address_of(summary.youtube_video_id)
+        ),
+        posting_failure_reason=summary.posting_failure_reason,
     )
+
+
+def dollars_as_shown(total: Decimal) -> float:
+    """A cost in dollars as the board gets it: rounded half up to four decimals, in one place so
+    the card and the video panel, which both add up the same money, show the same number."""
+    return float(total.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+
+
+def _cost_so_far(summary: BriefSummary) -> float | None:
+    """The video's cost plus its post drafts' cost; None when nothing was spent."""
+    total = (summary.video_cost_usd or Decimal(0)) + (summary.post_draft_cost_usd or Decimal(0))
+    return dollars_as_shown(total) if total else None
 
 
 def _video_step(summary: BriefSummary) -> CardStep | None:

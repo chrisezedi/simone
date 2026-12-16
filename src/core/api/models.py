@@ -1,6 +1,7 @@
 """Request and response bodies for the API; they match the contracts exactly."""
 
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -17,7 +18,7 @@ from agents.research.pipeline.schemas import (
     Source,
 )
 from agents.research.rulebook import check_name
-from core.api.card import CardOut, CardStep, card_for
+from core.api.card import CardOut, CardStep, card_for, dollars_as_shown
 from core.api.video_credits import CreditLineOut, credit_lines
 from core.db.briefs_repo import (
     BriefRecord,
@@ -517,10 +518,17 @@ class VideoOut(BaseModel):
 
     @classmethod
     def from_record(
-        cls, record: VideoRecord, card: CardOut, *, can_show_in_folder: bool
+        cls,
+        record: VideoRecord,
+        card: CardOut,
+        *,
+        can_show_in_folder: bool,
+        post_draft_cost_usd: Decimal | None = None,
     ) -> "VideoOut":
-        anthropic_usd = float(record.cost_anthropic_usd)
-        openrouter_usd = float(record.cost_openrouter_usd)
+        # The post's drafts are paid through OpenRouter, so they add to its part and the total,
+        # and the panel agrees with the card.
+        openrouter_dollars = record.cost_openrouter_usd + (post_draft_cost_usd or Decimal(0))
+        total_dollars = record.cost_anthropic_usd + openrouter_dollars
         return cls(
             status=record.status,
             style=record.style,
@@ -531,9 +539,9 @@ class VideoOut(BaseModel):
             reason=record.failure_reason,
             video_path=record.video_path,
             file_present=record.video_path is not None and Path(record.video_path).is_file(),
-            cost_usd=round(anthropic_usd + openrouter_usd, 4),
-            cost_anthropic_usd=anthropic_usd,
-            cost_openrouter_usd=openrouter_usd,
+            cost_usd=dollars_as_shown(total_dollars),
+            cost_anthropic_usd=float(record.cost_anthropic_usd),
+            cost_openrouter_usd=float(openrouter_dollars),
             cost_limit_usd=float(record.cost_limit_usd),
             notes=_strings(record.notes),
             part_names=_strings(record.part_names),
@@ -576,7 +584,12 @@ class BriefOut(BriefSummaryOut):
             fact_check_counts=fact_check_counts(record),
             script=ScriptOut.from_record(script) if script is not None else None,
             video=(
-                VideoOut.from_record(video, summary.card, can_show_in_folder=can_show_in_folder)
+                VideoOut.from_record(
+                    video,
+                    summary.card,
+                    can_show_in_folder=can_show_in_folder,
+                    post_draft_cost_usd=record.post_draft_cost_usd,
+                )
                 if video is not None
                 else None
             ),
