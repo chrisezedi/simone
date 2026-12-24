@@ -8,7 +8,8 @@ Who pays (ADR 0048):
   the Anthropic credit and OpenRouter's small fee (``usage.cost``) on the OpenRouter balance;
 - a Claude call OpenRouter served from its own credits (the key failed or ran out) is all
   OpenRouter, and adds a note so the owner sees it;
-- voice, transcription and pictures are always OpenRouter.
+- voice, transcription and pictures are always OpenRouter;
+- photo searches are paid to Exa.
 
 The ledger is kept across runs of the same video: each run starts with ``start_run`` and its
 entries carry its number, so the owner sees this run's spending and the total.
@@ -53,10 +54,11 @@ class CostLedgerEntry(BaseModel):
     """One paid call. ``is_byok`` is ``None`` for services that aren't Claude."""
 
     step: VideoStep
-    service: Literal["claude", "openrouter"]
+    service: Literal["claude", "openrouter", "exa"]
     model: str | None
     anthropic_usd: float
     openrouter_usd: float
+    exa_usd: float = 0.0  # (ledgers saved before Exa photo searches: 0)
     generation_id: str | None
     is_byok: bool | None
     run: int = 1  # which run of this video made the call (ledgers saved before runs: 1)
@@ -103,7 +105,7 @@ class CostLedger:
 
     def spent_before_this_run_usd(self) -> float:
         return sum(
-            entry.anthropic_usd + entry.openrouter_usd
+            entry.anthropic_usd + entry.openrouter_usd + entry.exa_usd
             for entry in self.entries()
             if entry.run < self._run
         )
@@ -167,14 +169,35 @@ class CostLedger:
             )
         )
 
+    def add_exa_spend(self, step: VideoStep, amount_usd: float) -> None:
+        """Record spending on Exa's photo searches."""
+        self._add(
+            CostLedgerEntry(
+                step=step,
+                service="exa",
+                model=None,
+                anthropic_usd=0.0,
+                openrouter_usd=0.0,
+                exa_usd=amount_usd,
+                generation_id=None,
+                is_byok=None,
+            )
+        )
+
     def anthropic_usd(self, *, this_run_only: bool = False) -> float:
         return sum(entry.anthropic_usd for entry in self._counted(this_run_only))
 
     def openrouter_usd(self, *, this_run_only: bool = False) -> float:
         return sum(entry.openrouter_usd for entry in self._counted(this_run_only))
 
+    def openrouter_and_exa_usd(self, *, this_run_only: bool = False) -> float:
+        """Everything not paid from the Anthropic credit: the board stores these two together."""
+        return self.openrouter_usd(this_run_only=this_run_only) + sum(
+            entry.exa_usd for entry in self._counted(this_run_only)
+        )
+
     def total_usd(self, *, this_run_only: bool = False) -> float:
-        return self.anthropic_usd(this_run_only=this_run_only) + self.openrouter_usd(
+        return self.anthropic_usd(this_run_only=this_run_only) + self.openrouter_and_exa_usd(
             this_run_only=this_run_only
         )
 

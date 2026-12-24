@@ -30,6 +30,7 @@ from core.db.briefs_repo import (
     StepPin,
     UngatedBrief,
     VerdictRow,
+    add_source_pages,
     complete_brief,
     create_running_brief,
     finish_brief,
@@ -886,6 +887,21 @@ class TestSourcePages:
         save_source_pages(session, brief_id, [SourcePage("S1", "https://e.com/a", "old")])
         save_source_pages(session, brief_id, [SourcePage("S2", "https://e.com/b", "new")])
         assert list(get_source_pages(session, brief_id)) == ["S2"]
+
+    def test_adding_pages_keeps_the_earlier_ones(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        first_research = SourcePage("S1", "https://e.com/a", "round one")
+        second_research = SourcePage("S2", "https://e.com/b", "round two")
+        save_source_pages(session, brief_id, [first_research])
+        add_source_pages(session, brief_id, [second_research])
+        assert get_source_pages(session, brief_id) == {"S1": first_research, "S2": second_research}
+
+    def test_adding_no_pages_changes_nothing(self, session: Session) -> None:
+        brief_id = new_brief(session)
+        first_research = SourcePage("S1", "https://e.com/a", "round one")
+        save_source_pages(session, brief_id, [first_research])
+        add_source_pages(session, brief_id, [])
+        assert get_source_pages(session, brief_id) == {"S1": first_research}
 
     def test_no_pages_saved_reads_as_empty(self, session: Session) -> None:
         assert get_source_pages(session, new_brief(session)) == {}

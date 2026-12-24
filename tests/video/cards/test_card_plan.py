@@ -92,9 +92,12 @@ def make_card(card_id: str, frames: list[int], **changes: object) -> PlannedCard
         "number": None,
         "unit": None,
         "photo_search": None,
+        "picture_subject": None,
+        "backup_photo_search": None,
         "arrow_part": None,
         "arrow_draw_word": None,
         "named_place_or_person": None,
+        "hidden_process": None,
         "shows_border_or_map": False,
         "caption_key_words": [],
         "emphasis_word": None,
@@ -741,6 +744,8 @@ def random_plan(chooser: random.Random, script: ScriptForm) -> CardPlan:
                 ],
                 emphasis_word=chooser.choice([None, random_text(chooser, lines)]),
                 key=chooser.random() < 0.6,
+                hidden_process=chooser.choice([None, "Water spins a wheel."]),
+                arrow_part=chooser.choice([None, "blades"]),
             )
         )
     parts = chooser.choice([[frame_numbers], [[number] for number in frame_numbers], []])
@@ -768,3 +773,42 @@ def test_a_repaired_plan_always_passes_the_checks() -> None:
 
 def test_a_good_plan_is_left_as_it_is() -> None:
     assert repaired(good_hydro_plan()) == good_hydro_plan()
+
+
+def test_a_hidden_process_is_only_for_a_photo_card_with_no_arrow_and_not_key() -> None:
+    plan = good_hydro_plan()
+    photo = next(i for i, card in enumerate(plan.cards) if card.kind == "photo")
+    words = next(i for i, card in enumerate(plan.cards) if card.kind != "photo")
+    unseen = "Water spins a wheel."
+    fine = with_card(
+        plan, photo, hidden_process=unseen, arrow_part=None, arrow_draw_word=None, key=False
+    )
+    assert problems_of(fine) == []
+    assert repaired(fine) == fine
+    pointing = with_card(plan, photo, hidden_process=unseen, arrow_part="blades")
+    assert mentions(problems_of(pointing), "hidden process", "arrow")
+    assert repaired(pointing).cards[photo].arrow_part is None
+    key = with_card(plan, photo, hidden_process=unseen, key=True)
+    assert mentions(problems_of(key), "hidden process", "key")
+    assert not repaired(key).cards[photo].key
+    on_words = with_card(plan, words, hidden_process=unseen)
+    assert mentions(problems_of(on_words), "hidden process", "only photo cards")
+    assert repaired(on_words).cards[words].hidden_process is None
+
+
+def test_at_most_three_cards_may_have_a_hidden_process() -> None:
+    script = make_script([f"The water turns wheel number {n} today." for n in range(1, 7)])
+    alignment = make_alignment(script)
+    cards = [
+        make_card(
+            f"wheel{n}", [n], headline="water turns", photo_search="water wheel",
+            caption_key_words=["water"], hidden_process="Water spins a wheel.",
+        )
+        for n in range(1, 7)
+    ]  # fmt: skip
+    plan = CardPlan(title="WATER WHEELS", parts=[[1, 2], [3, 4], [5, 6]], cards=cards)
+    total = total_seconds_of(alignment)
+    problems = find_card_plan_problems(plan, script, alignment, total, topic="Water wheels")
+    assert mentions(problems, "6 cards with a hidden process")
+    fixed = repair_card_plan(plan, script, alignment, total, topic="Water wheels")
+    assert [bool(card.hidden_process) for card in fixed.cards] == [True] * 3 + [False] * 3

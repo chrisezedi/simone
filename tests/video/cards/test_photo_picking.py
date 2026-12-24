@@ -16,8 +16,11 @@ from agents.video.cards.photo_picking import (
     PhotoPick,
     PhotoPickUnavailableError,
     card_photo_candidates,
+    fit_tall_photo_to_the_card,
     fits_an_editorial_card,
+    name_the_photo_must_show,
     pick_card_photo,
+    pick_request,
     shrink_to_candidate_width,
     simpler_photo_search,
 )
@@ -146,15 +149,15 @@ def candidate(number: int) -> CardPhotoCandidate:
 # --- which photos may be candidates ---------------------------------------------------------
 
 
-@pytest.mark.parametrize(("width", "height"), [(1100, 1000), (1900, 1000), (1500, 1000)])
-def test_photos_shaped_between_1_1_and_1_9_fit_a_card(width: int, height: int) -> None:
+@pytest.mark.parametrize(
+    ("width", "height"), [(1900, 1000), (1500, 1000), (1000, 1000), (1000, 1500), (1080, 2000)]
+)
+def test_wide_square_and_tall_photos_fit_a_card(width: int, height: int) -> None:
     assert fits_an_editorial_card(commons_photo(1, width=width, height=height))
 
 
-@pytest.mark.parametrize(
-    ("width", "height"), [(1000, 1000), (2000, 1000), (1000, 1500), (1080, 2000)]
-)
-def test_square_tall_and_panorama_photos_dont_fit_a_card(width: int, height: int) -> None:
+@pytest.mark.parametrize(("width", "height"), [(2000, 1000), (300, 1000)])
+def test_panoramas_and_thin_strips_dont_fit_a_card(width: int, height: int) -> None:
     assert not fits_an_editorial_card(commons_photo(1, width=width, height=height))
 
 
@@ -163,7 +166,7 @@ def test_only_jpeg_photos_fit_a_card() -> None:
 
 
 def test_a_photo_under_a_licence_the_rules_forbid_doesnt_fit_a_card() -> None:
-    assert not fits_an_editorial_card(commons_photo(1, licence_name="CC BY-SA 4.0"))
+    assert not fits_an_editorial_card(commons_photo(1, licence_name="CC BY-NC-SA 4.0"))
 
 
 def test_an_old_photo_doesnt_fit_a_card() -> None:
@@ -178,8 +181,8 @@ def test_candidates_are_the_fitting_search_results_downloaded_and_shrunk() -> No
         results={
             "hydroelectric dam": [
                 commons_photo(1),
-                commons_photo(2, licence_name="CC BY-SA 3.0"),
-                commons_photo(3, width=1080, height=1080),
+                commons_photo(2, licence_name="CC BY-NC 3.0"),
+                commons_photo(3, width=3000, height=1000),
                 commons_photo(4),
             ]
         }
@@ -195,11 +198,55 @@ def test_candidates_are_the_fitting_search_results_downloaded_and_shrunk() -> No
     assert found[0].small_jpeg == b"small photo of https://upload.wikimedia.org/dam-1.jpg"
 
 
-def test_at_most_six_candidates_are_downloaded() -> None:
-    commons = FakeCommons(results={"dam": [commons_photo(n) for n in range(1, 11)]})
+def test_at_most_ten_candidates_are_downloaded() -> None:
+    commons = FakeCommons(results={"dam": [commons_photo(n) for n in range(1, 21)]})
     found = card_photo_candidates(commons, "dam", shrink=fake_shrink)
-    assert len(found) == 6
-    assert len(commons.downloaded) == 6
+    assert len(found) == 10
+    assert len(commons.downloaded) == 10
+
+
+def test_only_a_tall_photo_is_made_card_shaped() -> None:
+    commons = FakeCommons(
+        results={"dam": [commons_photo(1), commons_photo(2, width=1080, height=1620)]}
+    )
+    found = card_photo_candidates(
+        commons, "dam", shrink=fake_shrink, fit_tall_photo=lambda photo: b"whole " + photo
+    )
+    assert [c.photo for c in found] == [
+        b"photo of https://upload.wikimedia.org/dam-1.jpg",
+        b"whole photo of https://upload.wikimedia.org/dam-2.jpg",
+    ]
+    assert found[1].small_jpeg.startswith(b"small whole ")
+
+
+def test_the_shortlist_chooses_which_fitting_photos_are_downloaded() -> None:
+    commons = FakeCommons(
+        results={"dam": [commons_photo(1), commons_photo(2, mime="image/png"), commons_photo(3)]}
+    )
+    found = card_photo_candidates(
+        commons, "dam", shrink=fake_shrink, shortlist=lambda files: list(reversed(files))
+    )
+    assert [c.file.title for c in found] == ["File:Dam 3.jpg", "File:Dam 1.jpg"]
+
+
+def test_ffmpeg_shows_a_tall_photo_whole_in_a_card_shaped_picture(tmp_path: Path) -> None:
+    tall = tmp_path / "tall.jpg"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:size=400x900", "-frames:v", "1",
+         str(tall)],
+        check=True,
+    )  # fmt: skip
+    fitted = fit_tall_photo_to_the_card(tall.read_bytes())
+    assert fitted is not None
+    shaped = tmp_path / "fitted.jpg"
+    shaped.write_bytes(fitted)
+    size = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0",
+         str(shaped)],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+    assert size == "1380,960"
+    assert fit_tall_photo_to_the_card(b"not a photo") is None
 
 
 def test_a_photo_that_wont_download_or_shrink_is_skipped_for_the_next() -> None:
@@ -292,6 +339,7 @@ def run_pick(
     named_place_or_person: str | None = None,
 ) -> PhotoPick:
     return pick_card_photo(
+        topic="Why cats purr",
         lines=["Water falls through the turbine.", "It spins the generator."],
         photo_search="hydroelectric turbine",
         named_place_or_person=named_place_or_person,
@@ -437,3 +485,32 @@ def test_there_is_no_simpler_search_when_it_would_be_the_same() -> None:
     assert simpler_photo_search("turbine", None) is None
     assert simpler_photo_search("Hoover Dam spillway", "Hoover Dam") is None
     assert simpler_photo_search("", None) is None
+
+
+# --- the name in the line, and the topic ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("search", "name", "must_show"),
+    [
+        ("Ada Byron mathematician", "Ada Lovelace", "Ada Lovelace"),
+        ("old brass gears", "Ada Lovelace", None),
+        ("market of spices", "Isle of Wight", None),
+        ("old brass gears", None, None),
+    ],
+)
+def test_the_photo_must_show_the_name_only_when_the_search_asks_for_it(
+    search: str, name: str | None, must_show: str | None
+) -> None:
+    assert name_the_photo_must_show(search, name) == must_show
+
+
+def test_the_pick_is_told_the_videos_topic() -> None:
+    request = pick_request(
+        topic="Why cats purr",
+        lines=["They do it at rest."],
+        photo_search="cat asleep",
+        named_place_or_person=None,
+        candidates=[],
+    )
+    assert request.startswith("<topic>\nWhy cats purr\n</topic>")

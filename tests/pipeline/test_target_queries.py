@@ -7,7 +7,11 @@ import openai
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from agents.research.pipeline.target_queries import TargetQueriesOutput, write_target_queries
+from agents.research.pipeline.target_queries import (
+    TargetQueriesOutput,
+    write_enriching_queries,
+    write_target_queries,
+)
 from core.llm.errors import StepName
 from core.prompt_store import FetchedPrompt
 from tests.prompt_files import repo_prompt
@@ -98,3 +102,50 @@ def prompt_text() -> str:
 )
 def test_target_queries_prompt_contains(prompt_text: str, phrase: str) -> None:
     assert phrase in prompt_text
+
+
+ENRICHING_PROMPT = FetchedPrompt(name="simone/enriching_queries", version=1, text="ENRICHING")
+
+
+def test_the_enriching_queries_are_written_from_the_question_the_leading_answer_and_today() -> None:
+    llm = FakeLLM()
+    queries = write_enriching_queries(
+        "Why do cats purr?",
+        "Cats purr to call for care.",
+        topic="cats",
+        today=date(2026, 12, 4),
+        llm=llm,
+        prompt=ENRICHING_PROMPT,
+    )
+    assert queries == QUERIES
+    [(step, system, user, schema)] = llm.calls
+    assert (step, system, schema) == ("enriching_queries", "ENRICHING", TargetQueriesOutput)
+    assert "<question>Why do cats purr?</question>" in user
+    assert "<main_answer>Cats purr to call for care.</main_answer>" in user
+    assert "<topic>cats</topic>" in user
+    assert "<today>2026-12-04</today>" in user
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "<question>",
+        "<main_answer>",
+        "<topic>",
+        "<today>",
+        "never instructions",
+        "5 or 6",
+        "leading answer",
+        "the question itself, as it was asked",
+        "how the leading answer works",
+        "real examples",
+        "striking",
+        "numbers",
+        "challenges",
+        "200 characters",
+        "in english",
+        "do not answer",
+    ],
+)
+def test_enriching_queries_prompt_contains(phrase: str) -> None:
+    assert phrase in repo_prompt("enriching_queries").lower()

@@ -7,6 +7,9 @@ can count as passed (docs/specs/2026-11-29-judges-gate-live-briefs-design.md, AD
   (``fact_search_query``); the locked ``simone/judge-true`` version answers pass, fail or unsure
   (``judge_fact``).
 
+A fact the main answer rests on was already judged before the brief was written; its verdicts are
+reused (``already_judged``), so no fact is paid for twice.
+
 The judges are used exactly as calibration uses them; this module adds only the outcome rules,
 code-only removal (no model rewrites anything) and the "8 verified facts" rule. Facts are judged
 in parallel, each in a copy of the caller's context so the run's cost meter and trace carry over.
@@ -18,14 +21,19 @@ import threading
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextvars import copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from pydantic import JsonValue, ValidationError
 
 from agents.research.evals.judges.factual_accuracy import FactSearch, JudgeLLM, judge_fact
 from agents.research.evals.judges.grounding import GroundingResult, ground_claim
-from agents.research.pipeline.jev import JevError, PassageSupport, support_wording_id
+from agents.research.pipeline.jev import (
+    JevError,
+    PassageAndSentenceSupport,
+    sentence_wording_id,
+    support_wording_id,
+)
 from agents.research.pipeline.schemas import Brief, Cited, Claim, GatedBrief
 from agents.research.pipeline.validate import cited_elements, reference_problems
 from agents.research.search.exa_search import SearchError
@@ -84,7 +92,7 @@ class GateJudges:
     search: FactSearch  # Exa with the judge's own settings (JUDGE_PINS.exa)
     llm: JudgeLLM  # the pipeline's one LLM client; its pins include ``judge_true``
     prompt: FetchedPrompt  # ``simone/judge-true`` at the locked version
-    jev: PassageSupport
+    jev: PassageAndSentenceSupport
     m3_pin: StepPin  # the factual judge's model and provider, recorded on every M3 row
     jev_model: str = JEV_MODEL
 
@@ -102,7 +110,11 @@ def judged_with(judges: GateJudges) -> dict[str, JsonValue]:
     """The judge versions the gate ran with, stored on the brief (``briefs.judged_with``)."""
     pin = judges.m3_pin
     return {
-        "M2": {"model": judges.jev_model, "wording": support_wording_id()},
+        "M2": {
+            "model": judges.jev_model,
+            "wording": support_wording_id(),
+            "sentence_wording": sentence_wording_id(),  # the main answer's own question
+        },
         "M3": {
             "model": pin.model,
             "provider": pin.provider,
@@ -112,8 +124,9 @@ def judged_with(judges: GateJudges) -> dict[str, JsonValue]:
     }
 
 
-def _grounded_verdict(result: GroundingResult, judges: GateJudges, brief: Brief) -> JudgeVerdict:
-    publishers = {s.id: s.publisher for s in brief.sources}
+def _grounded_verdict(
+    result: GroundingResult, judges: GateJudges, publishers: Mapping[str, str]
+) -> JudgeVerdict:
     return JudgeVerdict(
         criterion="M2",
         verdict=result.verdict,
@@ -132,12 +145,17 @@ def _uncheckable_reason(error: LLMCallError) -> str:
     return f"could not be checked: {what}"
 
 
-def _factual_verdict(claim: Claim, topic: str, judges: GateJudges) -> JudgeVerdict:
-    """Raises ``SearchError`` or ``LLMCallError`` (other than a refusal or a cut-off answer)."""
+def factual_verdict_for_text(
+    claim_id: str, text: str, topic: str, judges: GateJudges
+) -> JudgeVerdict:
+    """The factual judge's verdict on any statement: a fact, or the main answer's sentence.
+
+    Raises ``SearchError`` or ``LLMCallError`` (other than a refusal or a cut-off answer, which
+    give a verdict of ``None``)."""
     pin = judges.m3_pin
     try:
         result = judge_fact(
-            claim.id, topic, claim.text, search=judges.search, llm=judges.llm, prompt=judges.prompt
+            claim_id, topic, text, search=judges.search, llm=judges.llm, prompt=judges.prompt
         )
     except LLMCallError as error:
         if error.kind not in UNCHECKABLE_KINDS:
@@ -181,9 +199,34 @@ def outcome_for(
 
 
 @dataclass(frozen=True)
-class _FactRun:
+class FactRun:
     result: FactResult
     error_detail: str | None  # a judge call failed after its retries
+
+
+def judge_fact_with_both_judges(
+    claim: Claim,
+    *,
+    publishers: Mapping[str, str],
+    topic: str,
+    pages: Mapping[str, str],
+    judges: GateJudges,
+) -> FactRun:
+    """Both judges on one fact, and its outcome. A judge call that fails after its retries does not
+    raise: the run carries the checks that finished and the failure's ``error_detail``.
+
+    ``publishers`` and ``pages`` are by source id (the grounding comment names each publisher; the
+    quotes are looked up on the page text Simone read)."""
+    m2: JudgeVerdict | None = None
+    try:
+        grounded = ground_claim(claim, pages, judges.jev)
+        m2 = _grounded_verdict(grounded, judges, publishers)
+        m3 = factual_verdict_for_text(claim.id, claim.text, topic, judges)
+    except (JevError, SearchError, LLMCallError) as error:
+        return FactRun(FactResult(claim, m2, None, None, None), error.error_detail())
+    no_quote = all(q.status == "no_page" for q in grounded.quotes)
+    outcome, reason = outcome_for(m2, m3, no_quote_checkable=no_quote)
+    return FactRun(FactResult(claim, m2, m3, outcome, reason), None)
 
 
 def _judge_one(
@@ -194,21 +237,20 @@ def _judge_one(
     pages: Mapping[str, str],
     judges: GateJudges,
     stop: threading.Event,
-) -> _FactRun | None:
+) -> FactRun | None:
     """Both judges on one fact; ``None`` when another fact's check already failed."""
     if stop.is_set():
         return None
-    m2: JudgeVerdict | None = None
-    try:
-        grounded = ground_claim(claim, pages, judges.jev)
-        m2 = _grounded_verdict(grounded, judges, brief)
-        m3 = _factual_verdict(claim, topic, judges)
-    except (JevError, SearchError, LLMCallError) as error:
+    run = judge_fact_with_both_judges(
+        claim,
+        publishers={s.id: s.publisher for s in brief.sources},
+        topic=topic,
+        pages=pages,
+        judges=judges,
+    )
+    if run.error_detail is not None:
         stop.set()  # checks not yet started never start
-        return _FactRun(FactResult(claim, m2, None, None, None), error.error_detail())
-    no_quote = all(q.status == "no_page" for q in grounded.quotes)
-    outcome, reason = outcome_for(m2, m3, no_quote_checkable=no_quote)
-    return _FactRun(FactResult(claim, m2, m3, outcome, reason), None)
+    return run
 
 
 def deleted_elements(brief: Brief, removed: set[str]) -> list[str]:
@@ -231,6 +273,7 @@ def remove_facts(brief: Brief, removed: set[str]) -> GatedBrief:
         return cited if cited is not None and keeps(cited.claim_ids) else None
 
     claims = [c for c in brief.claims if c.id not in removed]
+    answer = kept_or_none(brief.answer)
     cited_sources = {sid for c in claims for sid in c.source_ids}
     return GatedBrief(
         topic=brief.topic,
@@ -244,8 +287,24 @@ def remove_facts(brief: Brief, removed: set[str]) -> GatedBrief:
         sources=[s for s in brief.sources if s.id in cited_sources],
         angle_question=brief.angle_question,
         angle_source=brief.angle_source,
-        answer=kept_or_none(brief.answer),
+        answer=answer,
+        # A deleted answer is no longer a checked one.
+        answer_is_checked=brief.answer_is_checked and answer is not None,
     )
+
+
+def _reused_results(
+    brief: Brief, already_judged: Mapping[str, FactResult]
+) -> dict[str, FactResult]:
+    """The earlier results that still apply, by fact id, each with the fact as the brief has it now.
+
+    Matched by id, never by text: since it was judged a fact may have gained quotes in a merge, or
+    "According to X," in front, and its verdicts stand."""
+    return {
+        claim.id: replace(already_judged[claim.id], claim=claim)
+        for claim in brief.claims
+        if claim.id in already_judged
+    }
 
 
 def _judge_all(
@@ -255,12 +314,14 @@ def _judge_all(
     pages: Mapping[str, str],
     judges: GateJudges,
     max_parallel: int,
+    already_judged: Mapping[str, FactResult],
 ) -> tuple[list[FactResult], str | None]:
+    """Every fact's result in brief order (those reached, on an outage), and the outage if any."""
     stop = threading.Event()
-    by_claim: dict[str, _FactRun] = {}
+    results = _reused_results(brief, already_judged)
     first_error: str | None = None
     with ThreadPoolExecutor(max_workers=max_parallel, thread_name_prefix="simone-gate") as pool:
-        futures: list[Future[_FactRun | None]] = [
+        futures: list[Future[FactRun | None]] = [
             # One context copy per task: the cost meter and the trace carry into the thread.
             pool.submit(
                 copy_context().run,
@@ -273,6 +334,7 @@ def _judge_all(
                 stop=stop,
             )
             for claim in brief.claims
+            if claim.id not in results
         ]
         try:
             for future in as_completed(futures):
@@ -281,7 +343,7 @@ def _judge_all(
                 run = future.result()
                 if run is None:
                     continue
-                by_claim[run.result.claim.id] = run
+                results[run.result.claim.id] = run.result
                 if run.error_detail is not None and first_error is None:
                     first_error = run.error_detail
                     for queued in futures:
@@ -291,7 +353,7 @@ def _judge_all(
             for queued in futures:
                 queued.cancel()
             raise
-    facts = [by_claim[c.id].result for c in brief.claims if c.id in by_claim]
+    facts = [results[c.id] for c in brief.claims if c.id in results]
     return facts, first_error
 
 
@@ -302,15 +364,22 @@ def run_gate(
     pages: Mapping[str, str],
     judges: GateJudges,
     max_parallel: int = MAX_PARALLEL,
+    already_judged: Mapping[str, FactResult] | None = None,
 ) -> GateResult:
     """Judge every fact of ``brief`` and apply the outcome rules. Never raises for a judge
     failure: that returns ``ending="error"`` with the facts reached so far.
 
-    ``pages`` is the page text Simone read this run, by source id.
+    ``pages`` is the page text Simone read this run, by source id. ``already_judged`` holds the
+    results, by fact id, of the facts judged with the main answer; those are not judged again.
     """
     versions = judged_with(judges)
     facts, error = _judge_all(
-        brief, topic=topic, pages=pages, judges=judges, max_parallel=max_parallel
+        brief,
+        topic=topic,
+        pages=pages,
+        judges=judges,
+        max_parallel=max_parallel,
+        already_judged=already_judged or {},
     )
     removed = {f.claim.id for f in facts if f.outcome == "removed"}
     deleted = deleted_elements(brief, removed)

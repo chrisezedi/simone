@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { useEffect, useRef, type ReactNode } from "react"
 
 import type { BriefSummaryOut } from "@/api/generated"
@@ -11,13 +12,18 @@ import {
 } from "@/components/ui/sheet"
 
 import { useBoardSnapshot } from "./boardQuery"
+import { briefQueryOptions } from "./briefQuery"
 import { BriefDetail, FailedFactsDetail } from "./BriefDetail"
+import { OwnerNoteBox } from "./OwnerNoteBox"
 import {
   angleShown,
   displayFor,
   firstAngleLine,
   hasPassedBrief,
+  isActiveState,
+  offersMoveToIssues,
 } from "./cardDisplay"
+import { MoveToIssuesButton } from "./MoveToIssuesButton"
 import type { PublishNotice } from "@/publishing/PublishFlowContext"
 import { PublishNoticeLine } from "@/publishing/PublishNoticeLine"
 import { ReviewPanel, type LeaveGuard } from "@/publishing/ReviewPanel"
@@ -112,7 +118,17 @@ export function SummaryPanel({
                   : null
               }
             />
-            {passed && <BriefDetail id={item.id} card={item.card} />}
+            {/* Under the script when there is a brief, else under the summary (owner,
+                2026-12-24). Keyed by the card, so unsaved typing never carries over. */}
+            {passed ? (
+              <BriefDetail
+                id={item.id}
+                card={item.card}
+                belowScript={<NoteBoxFor key={item.id} item={item} />}
+              />
+            ) : (
+              <NoteBoxFor key={item.id} item={item} />
+            )}
             {item.card.state === "failed_checks" && (
               <FailedFactsDetail id={item.id} />
             )}
@@ -121,6 +137,38 @@ export function SummaryPanel({
       </SheetContent>
     </Sheet>
   )
+}
+
+function NoteBoxFor({ item }: { item: BriefSummaryOut }) {
+  return (
+    <OwnerNoteBox
+      briefId={item.id}
+      savedNote={item.card.note ?? null}
+      savedAddressed={item.card.note_addressed ?? false}
+    />
+  )
+}
+
+/**
+ * A passed brief's answer to its question, for the summary: read from the same cached
+ * `GET /briefs/{id}` as the brief below it, so it costs no extra request. `null` until it loads,
+ * and for a brief with no answer (made before angle first).
+ */
+function useMainAnswer(
+  item: BriefSummaryOut
+): { label: string; text: string } | null {
+  const passed = hasPassedBrief(item.card.state)
+  const brief = useQuery({
+    ...briefQueryOptions(item.id, isActiveState(item.card.state)),
+    enabled: passed,
+  })
+  const doc = brief.data?.brief
+  if (!passed || doc === undefined || doc === null || doc.answer === null)
+    return null
+  return {
+    label: doc.answer_is_checked ? "Main answer" : "Answer",
+    text: doc.answer.text,
+  }
 }
 
 /** Back from the review to the topic: focus goes to Publish, the button that opened it. */
@@ -174,6 +222,7 @@ function Summary({
     card.first_angle_question,
     card.first_angle_failure
   )
+  const mainAnswer = useMainAnswer(item)
 
   return (
     <>
@@ -185,6 +234,11 @@ function Summary({
           Summary of this topic: {display.word}
         </SheetDescription>
         <StateBadge card={card} />
+        {offersMoveToIssues(card) && (
+          <div className="self-start">
+            <MoveToIssuesButton briefId={item.id} />
+          </div>
+        )}
       </SheetHeader>
       {notice !== null && (
         <div className="px-4 pb-4">
@@ -199,6 +253,9 @@ function Summary({
               <span className="mt-1 block text-ink-soft">{firstAngle}</span>
             )}
           </Row>
+        )}
+        {mainAnswer !== null && (
+          <Row term={mainAnswer.label}>{mainAnswer.text}</Row>
         )}
         {running && <Row term="Status">{display.word}</Row>}
         {card.reason !== null && <Row term="Reason">{card.reason}</Row>}

@@ -26,6 +26,11 @@ GATED_QUESTION_SCHEMA_VERSION = 4  # a gated brief that answers a question
 AngleSource = Literal["owner", "simone"]
 
 
+# What a fact does for the brief's main answer: says how or why it is true, is evidence for it,
+# makes it vivid, or shows where it is wrong or limited.
+FactJob = Literal["explains", "proves", "enriches", "challenges"]
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -48,6 +53,7 @@ class Claim(_Model):
     support: Literal["corroborated", "single_source"]
     disputed: bool
     hook_potential: bool
+    job: FactJob | None = None  # only a brief built around a main answer gives its facts jobs
 
 
 class KeyPoint(_Model):
@@ -79,6 +85,9 @@ class Brief(_Model):
     angle_question: str | None = None
     angle_source: AngleSource | None = None
     answer: Cited | None = None  # one plain sentence citing its facts
+    # True when ``answer`` is the main answer the judges checked. An old brief, and one made for
+    # an experiment (which skips the judges), keeps False: its answer is never sent on.
+    answer_is_checked: bool = False
 
 
 class GatedBrief(_Model):
@@ -97,3 +106,4 @@ class GatedBrief(_Model):
     angle_question: str | None = None
     angle_source: AngleSource | None = None
     answer: Cited | None = None
+    answer_is_checked: bool = False

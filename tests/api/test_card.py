@@ -1,17 +1,19 @@
 """The board card: state rules, plain-words reasons and the current step (no database)."""
 
-from datetime import UTC, datetime
+import os
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 from pydantic import JsonValue
 
+from agents.research.pipeline.check_main_answer import MAIN_ANSWER_FAILED, MainAnswerCheckError
 from agents.research.pipeline.gate import INVALID_BRIEF, NOT_ENOUGH
 from agents.research.pipeline.run import GATE_ERROR, ORIGIN_UNREADABLE, SCAN_NO_USABLE_SOURCES
 from agents.research.pipeline.schemas import AngleSource
 from agents.research.pipeline.steps import BOARD_STEPS, BoardStep
-from core.api.card import CardOut, CardStep, card_for, card_reason
+from core.api.card import CardOut, CardStep, CardTimes, card_for, card_reason
 from core.db.briefs_repo import INTERRUPTED, BriefSummary, Status
 from core.db.scripts_repo import ScriptStatus
 from core.db.videos_repo import VideoStatus, VideoStep
@@ -81,14 +83,14 @@ def summary(
         (summary("running"), "running", "researching"),
         (summary("complete", passed=True), "ready", "brief_ready"),
         (summary("complete", passed=True, judged=True), "ready", "brief_ready"),
-        (summary("complete", passed=False), "failed_checks", "researching"),
+        (summary("complete", passed=False), "failed_checks", "issues"),
         (summary("insufficient", error_detail=NOT_ENOUGH, judged=True), "failed_checks",
-         "researching"),
+         "issues"),
         (summary("insufficient", error_detail="no usable sources"), "couldnt_finish",
-         "researching"),
-        (summary("error", error_detail="exa: http 500"), "couldnt_finish", "researching"),
+         "issues"),
+        (summary("error", error_detail="exa: http 500"), "couldnt_finish", "issues"),
         (summary("error", error_detail=f"{GATE_ERROR}: jev down", judged=True), "couldnt_finish",
-         "researching"),
+         "issues"),
     ],
 )  # fmt: skip
 def test_state_and_column_follow_the_rules(brief: BriefSummary, state: str, column: str) -> None:
@@ -139,7 +141,7 @@ def test_the_strings_matched_are_the_ones_the_pipeline_writes() -> None:
 def test_a_brief_that_failed_the_format_check_says_so() -> None:
     card = card_for(summary("complete", passed=False, fact_count=8))
     assert card == CardOut(
-        column="researching",
+        column="issues",
         state="failed_checks",
         step=None,
         reason="Failed the format check",
@@ -149,6 +151,7 @@ def test_a_brief_that_failed_the_format_check_says_so() -> None:
         angle_attempt=None,
         first_angle_question=None,
         first_angle_failure=None,
+        in_issues=True,
     )
 
 
@@ -172,10 +175,10 @@ def test_running_and_ready_cards_have_no_reason() -> None:
 @pytest.mark.parametrize("step", BOARD_STEPS, ids=lambda s: s.key)
 def test_a_running_card_shows_its_step(step: BoardStep) -> None:
     card = card_for(summary("running", current_step=step.key))
-    assert card.step == CardStep(number=step.number, total=8, label=step.label)
+    assert card.step == CardStep(number=step.number, total=10, label=step.label)
 
 
-def test_the_board_steps_are_the_eight_in_the_table() -> None:
+def test_the_board_steps_are_the_ten_in_the_table() -> None:
     assert [(s.number, s.label, s.stages) for s in BOARD_STEPS] == [
         (1, "Planning", ("plan-topic", "quick-scan", "choose-angle", "target-queries")),
         # Simone's second angle is chosen, and its searches written, in step 2.
@@ -185,11 +188,27 @@ def test_the_board_steps_are_the_eight_in_the_table() -> None:
             ("choose-second-angle", "second-target-queries", "search-sources"),
         ),
         (3, "Extracting claims", ("extract-claims", "widen-quotes")),
-        (4, "Cross-checking", ("cross-check-claims",)),
-        (5, "Writing brief", ("synthesize-brief",)),
-        (6, "Reviewing draft", ("reflect-draft", "revise-draft")),
-        (7, "Checking format", ("validate-brief",)),
-        (8, "Judging facts", ("judge-facts",)),
+        (
+            4,
+            "Researching the answer",
+            (
+                "pick-leading-answer",
+                "enriching-queries",
+                "search-enriching-sources",
+                "extract-enriching-claims",
+                "widen-enriching-quotes",
+            ),
+        ),
+        (
+            5,
+            "Choosing the main answer",
+            ("choose-main-answer", "check-main-answer", "drop-facts-that-did-not-pass"),
+        ),
+        (6, "Cross-checking", ("cross-check-claims",)),
+        (7, "Writing brief", ("synthesize-brief",)),
+        (8, "Reviewing draft", ("reflect-draft", "revise-draft")),
+        (9, "Checking format", ("validate-brief",)),
+        (10, "Judging facts", ("judge-facts",)),
     ]
 
 
@@ -248,7 +267,7 @@ def test_writing_and_ready_scripts_have_no_reason() -> None:
 
 def test_a_script_never_changes_a_card_whose_brief_did_not_pass() -> None:
     card = card_for(summary("complete", passed=False, script_status="ready"))
-    assert (card.state, card.column) == ("failed_checks", "researching")
+    assert (card.state, card.column) == ("failed_checks", "issues")
 
 
 # --- the question a brief answers (angle first) ------------------------------------------------
@@ -278,6 +297,27 @@ def test_a_shortfall_names_the_question_and_other_reasons_are_unchanged(
         "insufficient", error_detail=error_detail, angle_question=QUESTION, angle_source="simone"
     )
     assert card_for(brief).reason == reason
+
+
+def test_a_main_answer_that_failed_its_check_names_the_question() -> None:
+    card = card_for(
+        summary(
+            "insufficient",
+            error_detail=MAIN_ANSWER_FAILED,
+            judged=True,
+            angle_question=QUESTION,
+            angle_source="simone",
+        )
+    )
+    assert (card.state, card.column) == ("failed_checks", "issues")
+    assert card.reason == f"The main answer didn't hold up: {QUESTION}"
+    assert MAIN_ANSWER_FAILED == "main answer did not hold up"
+
+
+def test_a_judge_outage_during_the_main_answers_check_reads_like_one_in_the_gate() -> None:
+    detail = MainAnswerCheckError("jev: http 503").error_detail()
+    card = card_for(summary("error", error_detail=detail, angle_question=QUESTION))
+    assert (card.state, card.reason) == ("couldnt_finish", "Fact-checking was unavailable")
 
 
 def test_a_quick_scan_with_no_usable_pages_names_the_topic() -> None:
@@ -404,6 +444,19 @@ def test_a_ready_video_moves_to_video_ready(tmp_path: Path) -> None:
     assert (card.state, card.column, card.reason) == ("video_ready", "video_ready", None)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open any file")
+def test_a_ready_video_whose_file_cannot_be_opened_is_missing(tmp_path: Path) -> None:
+    # macOS can block the server from a file that is there: is_file() alone would say ready.
+    video = tmp_path / "pistons.mp4"
+    video.write_bytes(b"mp4")
+    video.chmod(0o000)
+    try:
+        card = card_for(with_video(video_status="ready", video_path=str(video)))
+    finally:
+        video.chmod(0o644)
+    assert (card.state, card.column) == ("video_missing", "video_ready")
+
+
 def test_a_ready_video_whose_file_is_gone_is_missing(tmp_path: Path) -> None:
     card = card_for(with_video(video_status="ready", video_path=str(tmp_path / "gone.mp4")))
     assert (card.state, card.column) == ("video_missing", "video_ready")
@@ -441,3 +494,103 @@ def test_a_card_with_a_post_but_no_video_cost_shows_the_drafts_cost() -> None:
 def test_a_card_says_when_its_post_is_being_written() -> None:
     assert card_for(with_video(is_writing_post=True)).is_writing_post is True
     assert card_for(with_video()).is_writing_post is False
+
+
+def test_the_card_adds_up_how_long_each_finished_stage_took() -> None:
+    worked = summary("complete", passed=True, script_status="ready").model_copy(
+        update={
+            "finished_at": WHEN + timedelta(minutes=6),
+            "script_started_at": WHEN + timedelta(hours=2),  # the wait before it isn't counted
+            "script_finished_at": WHEN + timedelta(hours=2, seconds=50),
+            "video_started_at": WHEN + timedelta(hours=5),
+            "video_finished_at": WHEN + timedelta(hours=5, minutes=20),
+            "video_earlier_tries_seconds": 480.0,
+        }
+    )
+    assert card_for(worked).times == CardTimes(
+        research_seconds=360.0, script_seconds=50.0, video_seconds=1680.0, total_seconds=2090.0
+    )
+
+
+def test_a_stage_still_running_has_no_time_yet() -> None:
+    assert card_for(summary("running")).times is None
+
+
+# --- Published and Issues columns, and the owner's note ---------------------------------------
+
+POSTED = {"youtube_video_id": "dQw4w9WgXcQ"}
+IN_ISSUES = {"moved_to_issues_at": WHEN}
+
+
+def test_a_posted_video_moves_to_published(tmp_path: Path) -> None:
+    video = tmp_path / "pistons.mp4"
+    video.write_bytes(b"mp4")
+    card = card_for(with_video(video_status="ready", video_path=str(video), **POSTED))
+    assert (card.state, card.column) == ("video_ready", "published")
+    assert card.youtube_address is not None
+
+
+def test_a_posted_video_whose_file_is_gone_stays_in_published(tmp_path: Path) -> None:
+    card = card_for(
+        with_video(video_status="ready", video_path=str(tmp_path / "gone.mp4"), **POSTED)
+    )
+    assert (card.state, card.column) == ("video_missing", "published")
+
+
+@pytest.mark.parametrize(
+    "post",
+    [
+        {},  # ready, not posted
+        {"is_posting": True},  # on its way to YouTube
+        {"posting_failure_reason": "YouTube said no"},  # the last try failed
+    ],
+)
+def test_a_video_not_on_youtube_yet_stays_in_video_ready(
+    tmp_path: Path, post: dict[str, object]
+) -> None:
+    video = tmp_path / "pistons.mp4"
+    video.write_bytes(b"mp4")
+    card = card_for(with_video(video_status="ready", video_path=str(video), **post))
+    assert card.column == "video_ready"
+
+
+@pytest.mark.parametrize(
+    "brief",
+    [
+        summary("running"),
+        summary("complete", passed=False),
+        summary("error", error_detail="exa: http 500"),
+        summary("complete", passed=True),
+        with_video(),
+        with_video(video_status="ready", video_path="/nowhere.mp4", **POSTED),
+    ],
+)
+def test_a_card_moved_to_issues_shows_only_under_issues(brief: BriefSummary) -> None:
+    """Issues wins over every other column, and the card keeps its own state (and buttons)."""
+    in_issues = brief.model_copy(update=IN_ISSUES)
+    card = card_for(in_issues)
+    assert (card.column, card.in_issues) == ("issues", True)
+    assert card.state == card_for(brief).state
+
+
+def test_a_research_failure_goes_to_issues_by_itself() -> None:
+    """No button needed: a card whose research failed is in Issues, and says so."""
+    card = card_for(summary("error", error_detail="exa: http 500"))
+    assert (card.column, card.in_issues) == ("issues", True)
+
+
+def test_a_card_not_in_issues_says_so() -> None:
+    assert card_for(summary("running")).in_issues is False
+
+
+def test_the_card_carries_the_owners_note_and_whether_it_was_addressed() -> None:
+    noted = summary("complete", passed=False).model_copy(
+        update={"owner_note": "The facts are about the wrong river", "owner_note_addressed": True}
+    )
+    card = card_for(noted)
+    assert (card.note, card.note_addressed) == ("The facts are about the wrong river", True)
+
+
+def test_a_card_with_no_note_has_none() -> None:
+    card = card_for(summary("running"))
+    assert (card.note, card.note_addressed) == (None, False)

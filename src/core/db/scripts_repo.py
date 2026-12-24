@@ -18,12 +18,11 @@ from typing import Literal
 import sqlalchemy as sa
 from sqlmodel import Session, col, insert, select, update
 
-from agents.scriptwriter.write_script import WRITE_SCRIPT_PROMPT_NAME
+from agents.scriptwriter.script_prompt import SCRIPT_RULES_PROMPT_NAME
 from core.db.models import BriefRow, ScriptRow
 
 __all__ = [
     "SCRIPT_INTERRUPTED_REASON",
-    "WRITE_SCRIPT_PROMPT_NAME",
     "ScriptRecord",
     "ScriptRequestOutcome",
     "ScriptStatus",
@@ -81,19 +80,24 @@ def insert_writing_script_without_commit(session: Session, brief_id: str) -> Non
     """Add a ``writing`` script for a brief to the caller's open transaction (no commit)."""
     session.execute(
         insert(ScriptRow).values(
-            brief_id=brief_id, status="writing", prompt_name=WRITE_SCRIPT_PROMPT_NAME
+            brief_id=brief_id, status="writing", prompt_name=SCRIPT_RULES_PROMPT_NAME
         )
     )
 
 
 def record_script_prompt_and_model(
-    session: Session, brief_id: str, *, prompt_version: int, model: str
+    session: Session, brief_id: str, *, prompt_name: str, prompt_version: int, model: str
 ) -> bool:
-    """Record the prompt version and model the job writes with; ``False`` when not writing."""
+    """Record the prompt and model the job writes with; ``False`` when not writing."""
     statement = (
         update(ScriptRow)
         .where(*_is_writing(brief_id))
-        .values(prompt_version=prompt_version, model=model, updated_at=sa.func.now())
+        .values(
+            prompt_name=prompt_name,
+            prompt_version=prompt_version,
+            model=model,
+            updated_at=sa.func.now(),
+        )
     )
     return _run_guarded_update(session, statement)
 
@@ -285,7 +289,7 @@ def _reset_failed_script_to_writing(brief_id: str) -> sa.Update:
             status="writing",
             script=None,
             storyboard_markdown=None,
-            prompt_name=WRITE_SCRIPT_PROMPT_NAME,
+            prompt_name=SCRIPT_RULES_PROMPT_NAME,
             prompt_version=None,
             model=None,
             failure_reason=None,

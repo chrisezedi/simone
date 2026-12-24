@@ -133,7 +133,9 @@ def _seed_brief_and_script(session: Session, seed: SeedTopic) -> str:
         judged=judged,
     )
     assert completed, "the seeded brief was not running"
-    record_script_prompt_and_model(session, brief_id, prompt_version=1, model="seeded")
+    record_script_prompt_and_model(
+        session, brief_id, prompt_name="scriptwriter/why_story", prompt_version=1, model="seeded"
+    )
     finished = finish_script(
         session,
         brief_id,

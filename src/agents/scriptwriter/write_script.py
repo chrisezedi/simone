@@ -21,8 +21,6 @@ from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
 from core.llm.errors import StepName
 from core.prompt_store import FetchedPrompt
 
-WRITE_SCRIPT_PROMPT_NAME = "scriptwriter/write_script"
-
 
 class ScriptwriterLLMClient(Protocol):
     """The one method of Simone's ``LLMClient`` the scriptwriter uses (tests pass a fake)."""
@@ -55,6 +53,8 @@ def write_script_for_brief(
     unvalidated_brief: UnvalidatedBrief, *, llm_client: ScriptwriterLLMClient, prompt: FetchedPrompt
 ) -> ScriptOutput:
     """Write the script for one dataset item's brief, straight from Langfuse.
+
+    ``prompt`` is the brief's own instructions, from ``script_prompt.build_script_prompt``.
 
     Raises ``InvalidBriefError`` for a brief it can't read, before any model call, and lets
     the client's ``LLMCallError`` through when the model call fails.

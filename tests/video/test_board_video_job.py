@@ -51,7 +51,9 @@ class Board:
     def brief_with_ready_script(self, script: dict[str, object] | None = None) -> str:
         with self.sessions() as session:
             brief_id = make_finished_brief(session, topic=TOPIC)
-            record_script_prompt_and_model(session, brief_id, prompt_version=4, model="m")
+            record_script_prompt_and_model(
+                session, brief_id, prompt_name="scriptwriter/why_story", prompt_version=4, model="m"
+            )
             finish_script(
                 session,
                 brief_id,

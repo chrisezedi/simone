@@ -94,6 +94,7 @@ def find(
     stills: StillTaker | None = None,
 ) -> FoundRealClip | NoRealClip:
     return find_real_clip(
+        topic="Why cats purr",
         searches=["cat relaxing on sofa", "cat sofa"],
         lines=["A cat purrs when it is relaxed."],
         photo_search="cat relaxing on sofa",

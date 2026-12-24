@@ -9,19 +9,21 @@ Four calls, all free, keyless and read-only:
 - Commons ``imageinfo`` with ``extmetadata``: each file's licence, artist, restrictions,
   categories and date taken, and a URL scaled to about 1080 px wide.
 
-Every request sends a generic User-Agent (Wikimedia asks automated clients for one) with no
-personal details. Requests are polite (Wikimedia's API etiquette): one at a time, at least a
-second apart, through one limiter shared by every call, downloads included; API calls send
-``maxlag=5``, so a lagging server answers "maxlag" instead of working harder. A 429 or a maxlag
-answer waits as long as its Retry-After says (or backs off) and is tried again; a "search is too
-busy" answer (Commons overloaded by everyone at once) waits 20 seconds unless Commons says
-otherwise, then is tried again. These follow the retry rules of Simone's other clients; after 3
-tries the frame gives up on Wikimedia. A download answered 429 or 503 is retried the same way
-(``download_photo`` then says Commons is unavailable; ``download`` returns ``None``); any other
-failed download isn't retried.
+Every request sends a User-Agent with the owner's public YouTube channel as the contact
+(Wikimedia asks automated clients for one) and no personal details. Requests are polite
+(Wikimedia's API etiquette): one at a time, at least a second apart, through one limiter shared
+by every call, downloads included; API calls send ``maxlag=5``, so a lagging server answers
+"maxlag" instead of working harder. A 429 or a maxlag answer waits as long as its Retry-After
+says (or backs off) and is tried again; a "search is too busy" answer (Commons overloaded by
+everyone at once) comes at random, about half the time on a bad day, so the search is asked again
+every few seconds, up to ``SEARCH_TOO_BUSY_TRIES`` times. The other failures follow the retry rules
+of Simone's other clients: 3 tries.
+A download answered 429 or 503 is retried the same way (``download_photo`` then says Commons is
+unavailable; ``download`` returns ``None``); any other failed download isn't retried.
 
 ``commons_file_problem`` holds the rules a file must pass before it is used:
-only CC0, public domain and CC BY (owner decision: no BY-SA, NC, ND, GFDL or fair use); no
+only CC0, public domain, CC BY and CC BY-SA 2.0 or later (owner decision, 2026-12-16: BY-SA is
+fine, as the owner doesn't mind others reusing the videos; no NC, ND, GFDL or fair use); no
 restriction except the "personality" warning (owner, 2026-12-04: it is on almost every photo of
 a living person); no satire, caricature, montage or retouched categories; and no photo taken
 before 2000 on a line about now.
@@ -51,7 +53,11 @@ logger = logging.getLogger(__name__)
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
-USER_AGENT = "Simone-video/0.1 (personal research project)"
+# Wikimedia asks automated clients to say how to reach their owner, and allows 200 requests a minute
+# instead of 10 when they do. The link is the owner's public channel (their choice, 2026-12-16).
+USER_AGENT = (
+    f"SimoneVideoBot/0.1 (https://www.youtube.com/@example_channel) httpx2/{httpx2.__version__}"
+)
 MAX_DOWNLOAD_BYTES = 25_000_000  # a photo bigger than this is skipped
 MAX_VIDEO_DOWNLOAD_BYTES = 80_000_000  # a card's video, in its 720p or 1080p version
 # A card's video must be at least 720p: the card is 920 px wide, a 480p video looks soft.
@@ -70,15 +76,20 @@ class DownloadedFile:
 TIMEOUT_SECONDS = 30.0
 MIN_SECONDS_BETWEEN_REQUESTS = 1.0
 MAXLAG_SECONDS = "5"  # Wikimedia's recommended value for automated clients
-# Commons' search answers "too busy" when it has too much work from everyone at once; it is
-# usually free again within a minute, so wait this long before each of the next tries.
-SEARCH_TOO_BUSY_WAIT_SECONDS = 20.0
+# Commons' search turns requests away at once, at random, when it has too much work from everyone.
+# Asking again soon works far better than waiting long: on 2026-12-17, 14 searches asked every 3
+# seconds all got an answer, the slowest on its 10th try.
+SEARCH_TOO_BUSY_WAIT_SECONDS = 3.0
+SEARCH_TOO_BUSY_TRIES = 15
 ENTITY_SEARCH_RESULTS = 7
 DEPICTS_SEARCH_RESULTS = 5  # a few: the first that passes the rules and downloads is used
-GENERIC_PHOTO_RESULTS = 20  # more: a search for something generic finds more that don't fit
-# Commons' licence categories for CC BY, CC0 and public domain, "|" meaning any of them.
+GENERIC_PHOTO_RESULTS = 50  # a good photo can be far down the results; the titles are scanned
+VIDEO_RESULTS = 20
+# Commons' licence categories for CC BY, CC BY-SA, CC0 and public domain, "|" meaning any.
 ALLOWED_LICENCE_CATEGORIES = (
-    "CC-BY-4.0|CC-BY-3.0|CC-BY-2.5|CC-BY-2.0|CC-Zero|PD-self|PD-user|PD-author|PD-USGov"
+    "CC-BY-4.0|CC-BY-3.0|CC-BY-2.5|CC-BY-2.0"
+    "|CC-BY-SA-4.0|CC-BY-SA-3.0|CC-BY-SA-2.5|CC-BY-SA-2.0"
+    "|CC-Zero|PD-self|PD-user|PD-author|PD-USGov"
 )
 SCALED_WIDTH_PX = 1080
 MIN_SHORT_SIDE_PX = 600
@@ -239,6 +250,9 @@ EDITED_OR_SATIRE_CATEGORY = re.compile(
     re.IGNORECASE,
 )
 CC_BY_LICENCE = re.compile(r"cc[ -]by(?:[ -]\d(?:\.\d)?)?(?: [a-z]{2,3})?")
+# From 2.0 on, BY-SA lets a work made from it be shared under a later version (the credits line
+# uses 4.0); 1.0 doesn't, and a name with no version can't be told apart from it.
+CC_BY_SA_LICENCE = re.compile(r"cc[ -]by-sa[ -][2-4]\.\d(?: [a-z]{2,3})?")
 
 
 class _Lenient(BaseModel):
@@ -365,6 +379,14 @@ class CommonsVideo:
         return self.still_url_pattern.replace("{second}", str(max(int(second), 0)))
 
 
+@dataclass(frozen=True)
+class _SearchTooBusy:
+    """Commons' search turned the request away; asking again soon usually works."""
+
+    detail: str
+    wait_seconds: float
+
+
 class WikimediaUnavailableError(Exception):
     """Wikidata or Commons couldn't be reached, or kept failing, after the retries."""
 
@@ -414,7 +436,7 @@ def _is_allowed_licence(licence_name: str) -> bool:
         return False
     if name.startswith("cc0") or name in {"pdm", "pd"} or name.startswith("public domain"):
         return True
-    return CC_BY_LICENCE.fullmatch(name) is not None  # "cc by-sa" and the like don't match
+    return any(licence.fullmatch(name) for licence in (CC_BY_LICENCE, CC_BY_SA_LICENCE))
 
 
 def _year_taken(date_taken: str | None) -> int | None:
@@ -564,8 +586,8 @@ class WikimediaClient:
 
     def photos_of(self, search_words: str, limit: int = GENERIC_PHOTO_RESULTS) -> list[CommonsFile]:
         """Bitmap files on Commons that a search for something generic finds ("hydroelectric
-        dam"), in search order, only among files under a licence the rules allow (most good
-        Commons photos are CC BY-SA, which the owner ruled out): the rules still check each."""
+        dam"), in search order, only among files under a licence the rules allow (the rules
+        still check each)."""
         params = {
             "action": "query",
             "generator": "search",
@@ -577,9 +599,7 @@ class WikimediaClient:
         pages = sorted(self._get(COMMONS_API, params, _QueryAnswer).query.pages, key=_index)
         return _commons_files(pages, is_logo=False)
 
-    def videos_of(
-        self, search_words: str, limit: int = GENERIC_PHOTO_RESULTS
-    ) -> list[CommonsVideo]:
+    def videos_of(self, search_words: str, limit: int = VIDEO_RESULTS) -> list[CommonsVideo]:
         """Video files on Commons that a search finds, in search order, only among files under a
         licence the rules allow, and only those with a version 720p to 1080p wide (the rules
         still check each)."""
@@ -652,17 +672,26 @@ class WikimediaClient:
         )
 
     def _get[T: BaseModel](self, url: str, params: dict[str, str], schema: type[T]) -> T:
-        outcome = call_with_retry_rules(
-            lambda: self._get_once(url, params, schema), sleep=self._sleep
-        )
-        if isinstance(outcome, CallFailure):
-            logger.error("Wikimedia %s failed: %s", params.get("action"), outcome.detail)
-            raise WikimediaUnavailableError(outcome.detail)
-        return outcome
+        """The answer. A too-busy search is asked again every few seconds. Raises
+        ``WikimediaUnavailableError`` when the search stays too busy or the request fails."""
+        detail = ""
+        for tries_made in range(1, SEARCH_TOO_BUSY_TRIES + 1):
+            outcome: T | CallFailure | _SearchTooBusy = call_with_retry_rules(
+                lambda: self._get_once(url, params, schema), sleep=self._sleep
+            )
+            if not isinstance(outcome, CallFailure | _SearchTooBusy):
+                return outcome
+            detail = outcome.detail
+            if isinstance(outcome, CallFailure):
+                break
+            if tries_made < SEARCH_TOO_BUSY_TRIES:
+                self._sleep(outcome.wait_seconds)
+        logger.error("Wikimedia %s failed: %s", params.get("action"), detail)
+        raise WikimediaUnavailableError(detail)
 
     def _get_once[T: BaseModel](
         self, url: str, params: dict[str, str], schema: type[T]
-    ) -> T | CallFailure:
+    ) -> T | CallFailure | _SearchTooBusy:
         try:
             response = self._paced_get(url, params={**params, "maxlag": MAXLAG_SECONDS})
         except httpx2.TransportError as error:
@@ -701,14 +730,16 @@ class WikimediaClient:
                 self._last_request_at = self._clock()
 
 
-def _api_error_failure(api_error: _ApiErrorBody, wait: float | None) -> CallFailure:
+def _api_error_failure(
+    api_error: _ApiErrorBody, wait: float | None
+) -> CallFailure | _SearchTooBusy:
     """A lagging server ("maxlag") or a too-busy search is waited for and tried again; any
     other error isn't."""
     detail = f"API error {api_error.code}: {api_error.info}"[:200]
     if api_error.code == "maxlag":
         return CallFailure("http", detail, 200, "transient", wait)
     if _is_search_too_busy(api_error.code):
-        return CallFailure("http", detail, 200, "transient", wait or SEARCH_TOO_BUSY_WAIT_SECONDS)
+        return _SearchTooBusy(detail, wait or SEARCH_TOO_BUSY_WAIT_SECONDS)
     return CallFailure("bad_request", detail, 200, "never")
 
 

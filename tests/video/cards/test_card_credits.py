@@ -40,7 +40,7 @@ def text_card(card_id: str) -> CardPicture:
         file=None,
         credit_line=None,
         place_label="",
-        note="No fitting free photo of pipe; shown as a text card",
+        note="No fitting free photo of pipe; shown with another card's photo",
         credit=None,
     )
 
@@ -81,6 +81,12 @@ def test_the_board_data_names_each_photo_by_its_cards_headline() -> None:
     assert [entry.get("subject") for entry in entries] == ["Power station", "Steep pipe", None]
     assert entries[1]["source_page"] == "https://commons.wikimedia.org/wiki/File:Dam_2.jpg"
     assert "music" not in [entry["kind"] for entry in entries]
+
+
+def test_the_board_names_a_stand_in_photo_by_what_it_really_shows() -> None:
+    stand_in = shown_photo("pipe", 1, "Lake Mead, Nevada").model_copy(update={"stand_in": True})
+    [entry, _] = card_credit_entries(PLAN, [stand_in], voice_name="Sarah")
+    assert entry["subject"] == "Lake Mead, Nevada"
 
 
 def ai_image(card_id: str) -> CardPicture:

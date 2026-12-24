@@ -10,7 +10,7 @@ Where it sits in the flow: card plan → finding pictures (Commons search → si
    forgot to name the place, a likely name anywhere on the card blocks it too: a capitalised
    word in the photo search, or one that doesn't start a sentence in the headline or the
    spoken lines ("dam spillway Nigeria", "Why Aswan?"), and so does a search the plan repair
-   copied from the headline. Such a card stays a text card, with a note: a text card is the
+   copied from the headline. Such a card gets a stand-in photo instead, the
    safe outcome.
 2. ``card_image_prompt`` writes the Seedream prompt in code, only from content words with no
    capital letter (what the card should show, then the line's), so no name ever reaches the
@@ -20,8 +20,8 @@ Where it sits in the flow: card plan → finding pictures (Commons search → si
 3. ``make_checked_ai_image`` makes the image (Seedream 5.5, 3:2) and has Opus check it
    (``video/check_ai_image``): does it clearly show the subject, with no text, no recognisable
    real person, no map or flag, nothing that looks like a specific real place or landmark, and
-   no obvious AI mistakes? On a "no" one more image is made; on a second "no" the card stays a
-   text card. An image that couldn't be made or checked this time fails the step (Retry).
+   no obvious AI mistakes? On a "no" one more image is made; on a second "no" the card gets a
+   stand-in photo. An image that couldn't be made or checked this time fails the step (Retry).
 
 An AI image never gets an arrow (``arrow_placing``): an AI picture's parts may be wrong. Its
 credit line under the card is "AI image".
@@ -142,7 +142,7 @@ def why_no_ai_image(
 
     Besides the plan's named place or person, its border or map flag and the picker's label, a
     likely name anywhere on the card blocks it (``likely_name_on_card``): the plan may forget to
-    name a place, and a text card is the safe outcome. So does a search the plan repair made:
+    name a place, and a stand-in photo is the safe outcome. So does a search the plan repair made:
     both repairs that give a photo card a search (a text card turned into a photo card, a photo
     card with no search) copy its headline word for word, so a search exactly equal to the
     headline was never chosen as a picture."""

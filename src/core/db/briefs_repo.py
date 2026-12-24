@@ -102,7 +102,8 @@ Outcome = Literal["kept", "unsure", "removed"]
 
 
 class VerdictRow(BaseModel):
-    """One verdict: the M1 format check (code), or one judge's verdict on one fact (M2, M3)."""
+    """One verdict: the M1 format check (code), or one judge's verdict on one fact (M2, M3) or on
+    the main answer's sentence (``claim_id`` "answer", which is never counted as a fact)."""
 
     criterion: Literal["M1", "M2", "M3"]
     source: Literal["code", "judge"]
@@ -115,7 +116,7 @@ class VerdictRow(BaseModel):
     judge_provider: str | None = None  # None for Jev
     prompt_version: str | None = None  # e.g. "simone/judge-true@1"; None for Jev
     judge_sources: JsonValue | None = None
-    outcome: Outcome | None = None  # None only on an error brief
+    outcome: Outcome | None = None  # None only on an error brief, or on the answer's own rows
     fact: JsonValue | None = None  # snapshot of the fact as judged
 
 
@@ -137,6 +138,8 @@ class BriefSummary(BaseModel):
     fact_count: int | None = None  # facts in the stored brief; None when there is none
     script_status: ScriptStatus | None = None  # None: the brief has no script
     script_failure_reason: str | None = None  # plain words, when the script failed
+    script_started_at: datetime | None = None
+    script_finished_at: datetime | None = None  # None while it is being written
     # The brief's video, when it has one (``videos_repo``); all None otherwise.
     video_status: VideoStatus | None = None
     video_step: VideoStep | None = None  # the step it is on, while making
@@ -145,6 +148,9 @@ class BriefSummary(BaseModel):
     video_failure_reason: str | None = None  # plain words, when it failed
     video_path: str | None = None  # the saved file, once ready
     video_stop_requested: bool | None = None  # the owner pressed Stop while it was being made
+    video_started_at: datetime | None = None  # the latest try's
+    video_finished_at: datetime | None = None  # None while it waits or is being made
+    video_earlier_tries_seconds: float | None = None
     video_cost_usd: Decimal | None = None  # every try of the video alone, in dollars; no drafts
     # The video's post (``posts_repo``): what its drafts cost so far (None: no post), and
     # whether a draft is being written right now.
@@ -159,6 +165,11 @@ class BriefSummary(BaseModel):
     angle_attempt: int | None = None  # 1, or 2 for Simone's second angle
     first_angle_question: str | None = None  # set when a second angle was tried
     first_angle_failure: str | None = None  # plain words: why the first angle didn't work
+    # The board's Issues column and the owner's note (``move_brief_to_issues``,
+    # ``save_owner_note``): None when the card is not in Issues, or has no note.
+    moved_to_issues_at: datetime | None = None
+    owner_note: str | None = None
+    owner_note_addressed: bool = False
 
 
 class BriefRecord(BriefSummary):
@@ -171,7 +182,7 @@ class BriefRecord(BriefSummary):
 class Judged:
     """What the judges gate adds to a final save, written in the same transaction."""
 
-    verdicts: list[VerdictRow]  # one judge row per fact per judge
+    verdicts: list[VerdictRow]  # one judge row per fact per judge, then the main answer's own
     event: dict[str, JsonValue]  # the ``judged`` event's detail
     judged_with: dict[str, JsonValue]  # the judge versions, stored on the brief
 
@@ -260,13 +271,25 @@ def retry_failed_research(session: Session, failed_brief_id: str) -> RetryResear
                 col(BriefRow.status),
                 col(BriefRow.passed),
                 col(BriefRow.retried_as_brief_id),
+                col(BriefRow.moved_to_issues_at),
+                col(BriefRow.owner_note),
+                col(BriefRow.owner_note_addressed),
             )
             .where(col(BriefRow.id) == failed_brief_id)
             .with_for_update()
         ).first()
         if failed_brief_row is None:
             return RetryResearchResult("no_such_brief")
-        topic, origin, status, passed, already_retried_as = failed_brief_row
+        (
+            topic,
+            origin,
+            status,
+            passed,
+            already_retried_as,
+            moved_to_issues_at,
+            owner_note,
+            owner_note_addressed,
+        ) = failed_brief_row
         if origin != "api":
             return RetryResearchResult("experiment_brief")
         if status == "running":
@@ -276,12 +299,79 @@ def retry_failed_research(session: Session, failed_brief_id: str) -> RetryResear
         if already_retried_as is not None:
             return RetryResearchResult("already_retried")
         new_brief_id = insert_running_brief_without_commit(session, topic=topic, origin="api")
+        _carry_issues_flag_and_note_to_retried_brief(
+            session,
+            new_brief_id,
+            moved_to_issues_at=moved_to_issues_at,
+            owner_note=owner_note,
+            owner_note_addressed=owner_note_addressed,
+        )
         session.execute(
             update(BriefRow)
             .where(col(BriefRow.id) == failed_brief_id)
             .values(retried_as_brief_id=new_brief_id, updated_at=sa.func.now())
         )
     return RetryResearchResult("started", new_brief_id=new_brief_id, topic=topic)
+
+
+def _carry_issues_flag_and_note_to_retried_brief(
+    session: Session,
+    new_brief_id: str,
+    *,
+    moved_to_issues_at: datetime | None,
+    owner_note: str | None,
+    owner_note_addressed: bool,
+) -> None:
+    """Give the new run's brief the failed brief's Issues flag and owner's note. The new card
+    takes the failed card's place, so without this Retry would lose the note and take the card
+    out of Issues. Runs inside the caller's transaction."""
+    session.execute(
+        update(BriefRow)
+        .where(col(BriefRow.id) == new_brief_id)
+        .values(
+            moved_to_issues_at=moved_to_issues_at,
+            owner_note=owner_note,
+            owner_note_addressed=owner_note_addressed,
+        )
+    )
+
+
+def move_brief_to_issues(session: Session, brief_id: str) -> bool:
+    """The board's Move to Issues: put the brief's card in the Issues column, where it stays.
+    Pressing it again keeps the first time it was moved. ``False`` when there is no such
+    brief."""
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id)
+        .values(
+            moved_to_issues_at=sa.func.coalesce(col(BriefRow.moved_to_issues_at), sa.func.now()),
+            updated_at=sa.func.now(),
+        )
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        moved: str | None = session.execute(stmt).scalar_one_or_none()
+    return moved is not None
+
+
+def save_owner_note(session: Session, brief_id: str, *, text: str, addressed: bool) -> bool:
+    """Save the owner's one note on a brief's card and whether it was addressed. The text is
+    trimmed; an empty note clears the note, and a cleared note can't be addressed. ``False``
+    when there is no such brief."""
+    note = text.strip() or None
+    stmt = (
+        update(BriefRow)
+        .where(col(BriefRow.id) == brief_id)
+        .values(
+            owner_note=note,
+            owner_note_addressed=addressed and note is not None,
+            updated_at=sa.func.now(),
+        )
+        .returning(col(BriefRow.id))
+    )
+    with _unit_of_work(session):
+        saved: str | None = session.execute(stmt).scalar_one_or_none()
+    return saved is not None
 
 
 def set_topic_type(session: Session, brief_id: str, topic_type: TopicType) -> bool:
@@ -380,11 +470,13 @@ def finish_brief(
     rulebook_version: int | None,
     pins: Pins,
     judged: Judged | None = None,
+    verdicts: Sequence[VerdictRow] = (),
 ) -> bool:
     """Finish a running brief and write its ``status_changed`` event in one transaction.
 
     With ``judged`` (the gate ran), its judge rows, ``judged`` event and ``judged_with`` go in the
-    same transaction. Returns ``False`` (writing nothing) when the brief is not running. A
+    same transaction. ``verdicts`` are rows saved without that: the facts were not judged, but the
+    main answer was. Returns ``False`` (writing nothing) when the brief is not running. A
     database CHECK violation (e.g. ``complete`` without ``passed``/``brief``) raises
     ``IntegrityError`` and rolls everything back.
     """
@@ -410,6 +502,7 @@ def finish_brief(
         updated: str | None = session.execute(stmt).scalar_one_or_none()
         if updated is None:
             return False
+        _insert_verdict_rows(session, brief_id, list(verdicts))
         _insert_judged(session, brief_id, judged)
         session.execute(
             insert(BriefEventRow).values(
@@ -594,13 +687,10 @@ def get_brief(session: Session, brief_id: str) -> BriefRecord | None:
     ).all()
     record.verdicts = [VerdictRow.model_validate(v, from_attributes=True) for v in verdict_rows]
     script = session.execute(
-        sa.select(col(ScriptRow.status), col(ScriptRow.failure_reason)).where(
-            col(ScriptRow.brief_id) == brief_id
-        )
+        sa.select(*_script_columns()).where(col(ScriptRow.brief_id) == brief_id)
     ).first()
     if script is not None:
-        record.script_status = script[0]
-        record.script_failure_reason = script[1]
+        record = record.model_copy(update=dict(script._mapping))
     video = session.execute(
         sa.select(*_video_columns()).where(col(VideoRow.brief_id) == brief_id)
     ).first()
@@ -631,6 +721,16 @@ def _post_columns() -> tuple[
     )
 
 
+def _script_columns() -> list[sa.Label[object]]:
+    """The script's columns a brief's card needs, named as ``BriefSummary``'s fields."""
+    return [
+        col(ScriptRow.status).label("script_status"),
+        col(ScriptRow.failure_reason).label("script_failure_reason"),
+        col(ScriptRow.started_at).label("script_started_at"),
+        col(ScriptRow.finished_at).label("script_finished_at"),
+    ]
+
+
 def _video_columns() -> list[sa.Label[object]]:
     """The video's columns a brief's card needs, named as ``BriefSummary``'s fields."""
     return [
@@ -642,6 +742,9 @@ def _video_columns() -> list[sa.Label[object]]:
         col(VideoRow.video_path).label("video_path"),
         col(VideoRow.stop_requested).label("video_stop_requested"),
         col(VideoRow.cost_usd).label("video_cost_usd"),
+        col(VideoRow.started_at).label("video_started_at"),
+        col(VideoRow.finished_at).label("video_finished_at"),
+        col(VideoRow.earlier_tries_seconds).label("video_earlier_tries_seconds"),
     ]
 
 
@@ -691,6 +794,22 @@ def save_source_pages(session: Session, brief_id: str, pages: list[SourcePage]) 
                     ]
                 )
             )
+
+
+def add_source_pages(session: Session, brief_id: str, pages: list[SourcePage]) -> None:
+    """Add more sources' page text to a run, keeping the pages already saved (the second
+    research continues the first research's source numbers, so no id clashes)."""
+    if not pages:
+        return
+    with _unit_of_work(session):
+        session.execute(
+            insert(SourcePageRow).values(
+                [
+                    {"brief_id": brief_id, "source_id": p.source_id, "url": p.url, "text": p.text}
+                    for p in pages
+                ]
+            )
+        )
 
 
 def get_source_pages(session: Session, brief_id: str) -> dict[str, SourcePage]:
@@ -772,9 +891,11 @@ def list_briefs(
         col(BriefRow.angle_attempt),
         col(BriefRow.first_angle_question),
         col(BriefRow.first_angle_failure),
+        col(BriefRow.moved_to_issues_at),
+        col(BriefRow.owner_note),
+        col(BriefRow.owner_note_addressed),
         fact_count,
-        col(ScriptRow.status).label("script_status"),
-        col(ScriptRow.failure_reason).label("script_failure_reason"),
+        *_script_columns(),
         *_video_columns(),
         *_post_columns(),
     )

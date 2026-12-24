@@ -17,6 +17,7 @@ import {
   scriptReadyCard,
   writingScriptCard,
 } from "@/mocks/fixtures"
+import { panelHeadingsWithoutNoteBox } from "@/test/panelHeadings"
 import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
 
@@ -251,9 +252,7 @@ describe("the panel of a card with a script", () => {
     expect(
       await within(panel).findByText(/^Octopuses have two hearts/)
     ).toBeTruthy()
-    const headings = within(panel)
-      .getAllByRole("heading", { level: 3 })
-      .map((heading) => heading.textContent)
+    const headings = panelHeadingsWithoutNoteBox(panel)
     expect(headings[0]).toBe("Script")
     // Read: the words alone, the frames' lines joined into one paragraph.
     expect(

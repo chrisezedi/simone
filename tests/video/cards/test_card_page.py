@@ -1,6 +1,7 @@
 """The editorial-stack page: what ``build_card_project`` writes for a small hydro script whose
 every word takes 0.5 s."""
 
+import json
 import re
 from pathlib import Path
 
@@ -21,6 +22,8 @@ from agents.video.cards.card_page import (
     takeaway_layout,
 )
 from agents.video.cards.card_plan import CardPlan, PlannedCard, card_times
+from agents.video.cards.diagram_page import DiagramDrawing
+from agents.video.cards.headline_widths import headline_text_width_px
 from agents.video.word_timing import TimedScriptWord, WordAlignment, script_words_of
 
 HYDRO_LINES = [
@@ -88,6 +91,9 @@ def make_card(card_id: str, frames: list[int], **changes: object) -> PlannedCard
         "number": None,
         "unit": None,
         "photo_search": "dam",
+        "picture_subject": None,
+        "hidden_process": None,
+        "backup_photo_search": None,
         "arrow_part": None,
         "arrow_draw_word": None,
         "named_place_or_person": None,
@@ -143,6 +149,7 @@ def build(
     pictures: dict[str, CardPhoto | None] | None = None,
     lines: list[str] | None = None,
     arrow_tips: dict[str, ArrowTip] | None = None,
+    diagrams: dict[str, DiagramDrawing] | None = None,
 ) -> tuple[str, ScriptForm, WordAlignment, float]:
     script = make_script(lines or HYDRO_LINES)
     alignment = make_alignment(script)
@@ -170,6 +177,7 @@ def build(
         pictures_dir=pictures_dir,
         audio_path=audio_path,
         arrow_tips=arrow_tips,
+        diagrams=diagrams,
     )
     return (project_dir / "index.html").read_text(), script, alignment, total_seconds
 
@@ -217,6 +225,98 @@ def test_a_photo_card_without_a_photo_becomes_a_text_card(tmp_path: Path) -> Non
     assert kinds == ["photo", "text", "text", "number", "photo", "photo"]
     assert "lake.jpg" not in page
     assert page.count('class="pile-card"') == 3
+
+
+# --- cards without their own photo keep one on screen ----------------------------------------
+
+
+def scene_markup(page: str, index: int) -> str:
+    """Everything inside one card's scene, up to the next scene or the pile."""
+    after = page.split(f'<div id="scene-{index}" class="scene clip"', 1)[1]
+    return re.split(r'<div id="(?:scene-\d+|stack)" class="scene', after)[0]
+
+
+def test_the_photos_are_never_hidden_while_a_text_or_number_card_shows(tmp_path: Path) -> None:
+    page, *_ = build(tmp_path)
+
+    assert 'tl.set("#stack"' not in page
+
+
+def test_a_text_card_sits_under_the_photo_before_it_with_that_photos_credit(
+    tmp_path: Path,
+) -> None:
+    page, *_ = build(tmp_path)
+
+    question = scene_markup(page, 1)
+    assert "Photo: dam maker · CC BY 4.0" in question
+    assert 'id="headline-1"' in question and "top: 960px" in question
+    assert "big-question" not in question  # it would cover the photo
+
+
+def test_a_number_card_sits_under_the_photo_before_it(tmp_path: Path) -> None:
+    page, *_ = build(tmp_path)
+
+    power = scene_markup(page, 3)
+    assert "Photo: lake maker · CC BY 4.0" in power
+    number_top = re.search(r'id="number-3"[^>]*top: (\d+)px', power)
+    unit_top = re.search(r'id="unit-3"[^>]*top: (\d+)px', power)
+    assert number_top is not None and int(number_top.group(1)) >= 940
+    assert unit_top is not None and int(unit_top.group(1)) > int(number_top.group(1))
+
+
+def test_a_photo_card_that_found_no_photo_keeps_the_one_before_it(tmp_path: Path) -> None:
+    pictures = photos_for("dam", "pipe", "blades")
+    pictures["lake"] = None
+
+    page, *_ = build(tmp_path, pictures=pictures)
+
+    assert "Photo: dam maker · CC BY 4.0" in scene_markup(page, 2)
+
+
+def test_a_first_card_without_a_photo_shows_the_first_photo_to_come(tmp_path: Path) -> None:
+    pictures = photos_for("lake", "pipe", "blades")
+    pictures["dam"] = None
+
+    page, *_ = build(tmp_path, pictures=pictures)
+
+    assert "Photo: lake maker · CC BY 4.0" in scene_markup(page, 0)
+    landing = re.search(r'tl\.fromTo\("#pile-card-2", .*\}, ([\d.]+)\);', page)
+    assert landing is not None and float(landing.group(1)) < 0.5
+
+
+def test_a_kept_photo_keeps_moving_slowly(tmp_path: Path) -> None:
+    page, *_ = build(tmp_path)
+
+    # in on its own card, then back out under the question
+    assert re.search(r'tl\.fromTo\("#pile-card-0 \.photo > \*", .*scale: 1\.14', page)
+    assert re.search(r'tl\.to\("#pile-card-0 \.photo > \*", \{scale: 1\.0', page)
+
+
+def test_an_arrow_goes_when_its_photo_is_kept_for_the_next_card(tmp_path: Path) -> None:
+    page, *_ = build(tmp_path, arrow_tips={"lake": ArrowTip(x=400, y=300)})
+
+    assert re.search(r'tl\.to\("#pile-card-2 \.arrow", \{opacity: 0', page)
+
+
+def test_a_video_with_no_photo_at_all_shows_its_words_alone(tmp_path: Path) -> None:
+    pictures: dict[str, CardPhoto | None] = dict.fromkeys(("dam", "lake", "pipe", "blades"))
+
+    page, *_ = build(tmp_path, pictures=pictures)
+
+    assert 'class="pile-card"' not in page
+    assert 'id="scene-1-question"' in page and "top: 420px" in page
+
+
+def test_a_stand_in_photo_says_on_the_photo_what_it_really_shows(tmp_path: Path) -> None:
+    pictures = photos_for("dam", "lake", "pipe", "blades")
+    pictures["lake"] = CardPhoto(
+        file="lake.jpg", credit="Photo: A · CC0", stand_in_label="Lake Powell, Utah"
+    )
+
+    page, *_ = build(tmp_path, pictures=pictures)
+
+    assert page.count('class="stand-in-label"') == 1
+    assert "Shown: Lake Powell, Utah</div>" in page
 
 
 def test_the_video_runs_three_seconds_past_the_voice(tmp_path: Path) -> None:
@@ -371,12 +471,9 @@ def test_the_page_uses_the_shrunk_takeaway_size(tmp_path: Path) -> None:
     assert f'class="takeaway" style="font-size: {expected}px"' in page
 
 
-def test_a_question_text_card_gets_a_question_mark_and_its_emphasis_word(
-    tmp_path: Path,
-) -> None:
+def test_a_text_card_shows_its_emphasis_word(tmp_path: Path) -> None:
     page, *_ = build(tmp_path)
 
-    assert 'id="scene-1-question"' in page
     assert "<em>get?</em>" in page or "<em>get</em>?" in page
 
 
@@ -411,7 +508,9 @@ def test_a_year_or_money_shows_without_counting(tmp_path: Path, number: str) -> 
     page, *_ = build(tmp_path, plan=plan, lines=lines)
 
     assert 'countUp("#number-3"' not in page
-    assert re.search(rf'class="number" style="font-size: \d+px">{re.escape(number)}</div>', page)
+    assert re.search(
+        rf'class="number" style="font-size: \d+px; top: \d+px">{re.escape(number)}</div>', page
+    )
 
 
 def test_a_plain_quantity_counts_up_from_zero(tmp_path: Path) -> None:
@@ -432,8 +531,20 @@ def test_long_headlines_are_set_smaller_and_on_at_most_two_lines() -> None:
     assert short.lines == ["Blades"]
     assert long.font_px < 132
     assert len(long.lines) == 2
-    # it fits the 940 px column at about half an em per character
-    assert all(len(line) * 0.5 * long.font_px <= 940 for line in long.lines)
+    assert all(headline_text_width_px(line, long.font_px) <= 940 for line in long.lines)
+
+
+@pytest.mark.parametrize(
+    "headline", ["Natural History Museum", "Journal Nature", "DNA Leads Back", "WWW MMM WWW"]
+)
+def test_a_headline_of_wide_letters_stays_inside_the_column(headline: str) -> None:
+    # "History Museum" ran off the right edge when every letter counted as half an em (2026-12-17).
+    layout = headline_layout(headline)
+    assert all(headline_text_width_px(line, layout.font_px) <= 940 for line in layout.lines)
+
+
+def test_an_accented_letter_is_as_wide_as_its_plain_one() -> None:
+    assert headline_text_width_px("\u00f1", 100) == headline_text_width_px("n", 100)
 
 
 def test_a_headline_starting_lower_case_is_shown_capitalised(tmp_path: Path) -> None:
@@ -571,7 +682,7 @@ def test_captions_break_at_a_card_change(tmp_path: Path) -> None:
     assert not any("water." in words and "So" in words for words in words_per_group)
 
 
-def test_cards_left_out_of_the_fan_do_not_flash_after_a_text_card(tmp_path: Path) -> None:
+def test_cards_left_out_of_the_fan_fade_after_a_text_card(tmp_path: Path) -> None:
     lines = [*HYDRO_LINES, "So why build more dams?"]
     plan = hydro_plan(dam={"key": False})
     plan = plan.model_copy(
@@ -586,7 +697,7 @@ def test_cards_left_out_of_the_fan_do_not_flash_after_a_text_card(tmp_path: Path
 
     page, *_ = build(tmp_path, plan=plan, lines=lines)
 
-    assert re.search(r'tl\.set\("#pile-card-0", \{opacity: 0\}', page)
+    assert re.search(r'tl\.to\("#pile-card-0", \{opacity: 0, duration: 0\.4\}', page)
     assert fan_scales(page) == ["0.36"] * 3
 
 
@@ -775,6 +886,15 @@ def test_a_card_with_a_clip_plays_it_over_its_still_from_the_card_start(tmp_path
     assert (tmp_path / "project" / "assets" / "clips" / "lake.mp4").exists()
 
 
+def test_a_first_clip_shown_early_plays_from_the_videos_start(tmp_path: Path) -> None:
+    pictures = with_clip("lake", 6.0)
+    pictures["dam"] = None
+
+    page, *_ = build(tmp_path, pictures=pictures)
+
+    assert attribute(clip_tag(page), "data-start") == "0.00"
+
+
 def test_a_long_clip_stops_when_its_card_ends(tmp_path: Path) -> None:
     page, *_ = build(tmp_path, pictures=with_clip("lake", 8.0))
     tag = clip_tag(page)
@@ -795,3 +915,29 @@ def test_the_pile_is_untimed_so_the_clip_can_time_itself(tmp_path: Path) -> None
     page, *_ = build(tmp_path, pictures=with_clip("lake", 4.0))
     stack = re.search(r'<div id="stack"[^>]*>', page)
     assert stack is not None and "data-start" not in stack.group(0)
+
+
+# --- animated diagrams ------------------------------------------------------------------------
+
+
+def test_a_diagram_covers_the_pile_while_its_card_lasts(tmp_path: Path) -> None:
+    falling = DiagramDrawing(
+        problems=[],
+        one_idea="Water speeds up.",
+        steps=[],
+        svg='<circle id="drop" r="20"/>',
+        timeline='show("drop", 0.5);',
+    )
+    pictures = photos_for("dam", "lake", "blades")
+    page, _, alignment, total_seconds = build(
+        tmp_path, pictures={**pictures, "pipe": None}, diagrams={"pipe": falling}
+    )
+    start = card_times(hydro_plan(), alignment, total_seconds)[4].start
+    scene = re.search(r'<div id="diagram-4-scene"[^>]*>', page)
+    assert scene is not None
+    assert float(attribute(scene.group(0), "data-start")) == pytest.approx(start, abs=0.011)
+    assert '<circle id="drop" r="20"/>' in page
+    motion = json.dumps('show("drop", 0.5);')
+    assert f'drawDiagram("diagram-4", {start:.2f}, {motion});' in page
+    assert "A large pipe" not in page  # no headline: the diagram has its own labels
+    assert "pile-card-4" not in page

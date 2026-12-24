@@ -41,4 +41,4 @@ def test_the_prompt_states_the_rule(phrase: str) -> None:
 
 
 def test_the_prompt_is_much_shorter_than_the_scriptwriters() -> None:
-    assert len(prompt_text()) < len(repo_prompt("scriptwriter/write_script"))
+    assert len(prompt_text()) < len(repo_prompt("scriptwriter/script_rules"))

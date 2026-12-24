@@ -86,7 +86,7 @@ describe("polling only what runs", { timeout: 30_000 }, () => {
     ])
     renderWithQuery(<Board />)
     await advance(0)
-    expect(screen.getByText("Step 2 of 8: Searching sources")).toBeTruthy()
+    expect(screen.getByText("Step 2 of 10: Searching sources")).toBeTruthy()
     expect(gets).toEqual([FULL])
 
     step = 3
@@ -94,7 +94,7 @@ describe("polling only what runs", { timeout: 30_000 }, () => {
     expect(gets).toEqual([FULL])
     await advance(SLACK_MS)
     expect(gets).toEqual([FULL, RUNNING])
-    expect(screen.getByText("Step 3 of 8: Extracting claims")).toBeTruthy()
+    expect(screen.getByText("Step 3 of 10: Extracting claims")).toBeTruthy()
     // The finished cards stay as the full list left them.
     expect(screen.getByText("Honey bees")).toBeTruthy()
     expect(screen.getByText("El nino")).toBeTruthy()
@@ -272,7 +272,12 @@ describe("Add topic and the running poll", () => {
       await screen.findByText("Honey bees")
       expect(gets).toEqual([FULL])
 
-      await user.click(screen.getByRole("button", { name: "Add topic" }))
+      // Researching is empty here, so its own Add topic button shows too; use the header's.
+      const [headerButton] = screen.getAllByRole("button", {
+        name: "Add topic",
+      })
+      if (headerButton === undefined) throw new Error("no Add topic button")
+      await user.click(headerButton)
       const box = await screen.findByRole("dialog", { name: "Add a topic" })
       await user.type(
         within(box).getByRole("textbox", { name: "Topic" }),

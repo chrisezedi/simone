@@ -3,9 +3,13 @@
 The reflector sees the draft's text, the full text of every cited claim, each claim's quotes and
 its sources' title, publisher and author. It never sees page text. Its problems are feedback for
 the next revision, not stored verdicts.
+
+The main answer is locked before the draft is written, so a problem no revision could fix without
+changing the answer or its facts is set aside (``set_aside_problems_with_locked_answer``).
 """
 
 import re
+from collections.abc import Collection, Sequence
 from html import escape
 from typing import Literal
 
@@ -48,6 +52,30 @@ class ReflectOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     problems: list[ReflectorProblem] = Field(max_length=MAX_PROBLEMS)
+
+
+def _needs_the_locked_answer_changed(
+    problem: ReflectorProblem, answer_fact_ids: Collection[str]
+) -> bool:
+    """Whether fixing ``problem`` would mean rewording the answer, or dropping or rewording a fact
+    it rests on. A missing credit (M5) on such a fact is fixable: naming the source changes
+    neither the fact's own words nor whether it is in the brief."""
+    if problem.target == "answer":
+        return True
+    return problem.target in answer_fact_ids and problem.criterion != "M5"
+
+
+def set_aside_problems_with_locked_answer(
+    problems: Sequence[ReflectorProblem], answer_fact_ids: Collection[str]
+) -> tuple[list[ReflectorProblem], list[ReflectorProblem]]:
+    """``(problems a revision can fix, problems set aside)``. The ones set aside are about the
+    locked answer or its facts, so they must not start a revision or keep one going."""
+    fixable: list[ReflectorProblem] = []
+    set_aside: list[ReflectorProblem] = []
+    for problem in problems:
+        is_locked = _needs_the_locked_answer_changed(problem, answer_fact_ids)
+        (set_aside if is_locked else fixable).append(problem)
+    return fixable, set_aside
 
 
 def _system_prompt(prompt: FetchedPrompt) -> str:

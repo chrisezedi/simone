@@ -14,7 +14,10 @@ The look is ported from the sample the owner approved,
 pile offsets and tilts, wipe timings, push-in, captions, sound cues and arrows. A photo card
 with an arrow tip (``arrow_placing``) gets the sample's saffron arrow drawn onto the tip as its
 ``arrow_draw_word`` is said, and its photo pushes in toward the tip; without one the push-in
-goes to the photo's centre. The number card, the text card's layout, the one-row fan, the
+goes to the photo's centre. A card without its own photo (a text or number card, or a photo card
+that found none) is never blank: the photo before it stays on the pile, its words under it, and
+drifts slowly back out or in. A stand-in photo (not what the line names, only close to it) says
+on the photo what it really shows. The number card, the text card's layout, the one-row fan, the
 takeaway and the headline sizes follow the spec's council changes 2 and 11; a long takeaway
 shrinks from 72 px toward 48 px so it ends above the bottom of the page (``takeaway_layout``).
 
@@ -27,7 +30,7 @@ import math
 import re
 import shutil
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote
 
@@ -41,6 +44,13 @@ from agents.video.cards.card_plan import (
     card_times,
     matching_words_of,
 )
+from agents.video.cards.diagram_page import (
+    DIAGRAM_CAPTIONS_TOP_PX,
+    DiagramDrawing,
+    diagram_markup,
+    diagram_timeline,
+)
+from agents.video.cards.headline_widths import headline_text_width_px
 from agents.video.video_working_folder import copy_file_in_one_piece, save_text_in_one_piece
 from agents.video.word_timing import TimedScriptWord, WordAlignment
 
@@ -55,6 +65,7 @@ __all__ = [
     "TakeawayLayout",
     "arrow_shape",
     "build_card_project",
+    "build_diagram_project",
     "card_video_seconds",
     "headline_layout",
     "is_plain_quantity",
@@ -115,9 +126,6 @@ ARROW_NEEDS_SECONDS = 0.7  # the draw and the head pop, finished before the card
 # --- headlines and numbers (council changes 2 and 11) ----------------------------------------
 COLUMN_PX = 940
 HEADLINE_SIZES_PX = (132, 120, 108, 96)
-# Playfair Display 900 italic runs about half an em per character (measured on rendered
-# headlines at 0.45-0.50), so a line of that many characters fits the column.
-HEADLINE_EM_PER_CHARACTER = 0.5
 # A headline too long for two lines even at 96 px shrinks to fit rather than run off the page.
 SMALLEST_SHRUNK_HEADLINE_PX = 72
 PHOTO_HEADLINE_TOP_PX = 960
@@ -127,6 +135,14 @@ SUB_LINE_HEIGHT_PX = 48
 CAPTION_GAP_PX = 32
 NUMBER_LARGEST_PX = 330
 NUMBER_SMALLEST_PX = 120
+NUMBER_TOP_PX = 360
+UNIT_TOP_PX = 760
+# Under a kept photo the number is smaller, so it, its unit and the captions all fit.
+NUMBER_UNDER_PHOTO_LARGEST_PX = 200
+NUMBER_UNDER_PHOTO_TOP_PX = 950
+UNIT_FONT_PX = 72
+UNIT_LINE_HEIGHT = 1.05
+UNIT_GAP_PX = 14
 NUMBER_EM_PER_CHARACTER = 0.66  # digits measured about 0.64 em on the page
 COUNT_UP_SECONDS = 0.9
 COUNTED_NUMBER_READ_SECONDS = 0.4  # the counted number stays still this long before the cut
@@ -158,12 +174,14 @@ _EDGE_PUNCTUATION = "\"'.,;:!?()[]{}-\u2013\u2014\u2026\u201c\u201d\u2018\u2019"
 class CardPhoto:
     """A card's picture: the file in the pictures folder and the credit line shown under it.
     A card with an AI clip also has the clip's file and seconds: the clip plays from the card's
-    start, and ``file`` (its last frame) shows once it has played."""
+    start, and ``file`` (its last frame) shows once it has played. ``stand_in_label`` says what
+    a stand-in photo really shows; None for a photo of what the line names."""
 
     file: str
     credit: str
     clip_file: str | None = None
     clip_seconds: float | None = None
+    stand_in_label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -239,8 +257,8 @@ def card_video_seconds(total_seconds: float) -> float:
 # --- text fitting ----------------------------------------------------------------------------
 
 
-def _fits(line: str, font_px: int, em_per_character: float) -> bool:
-    return len(line) * em_per_character * font_px <= COLUMN_PX
+def _fits(line: str, font_px: int) -> bool:
+    return headline_text_width_px(line, font_px) <= COLUMN_PX
 
 
 def _best_two_lines(words: Sequence[str]) -> list[str]:
@@ -248,7 +266,11 @@ def _best_two_lines(words: Sequence[str]) -> list[str]:
     if len(words) < 2:
         return [" ".join(words)]
     splits = [[" ".join(words[:cut]), " ".join(words[cut:])] for cut in range(1, len(words))]
-    return min(splits, key=lambda lines: max(len(line) for line in lines))
+    return min(splits, key=_widest_line_px)
+
+
+def _widest_line_px(lines: Sequence[str], font_px: int = 100) -> float:
+    return max(headline_text_width_px(line, font_px) for line in lines)
 
 
 def headline_layout(headline: str) -> HeadlineLayout:
@@ -259,13 +281,12 @@ def headline_layout(headline: str) -> HeadlineLayout:
     one_line = " ".join(words)
     two_lines = _best_two_lines(words)
     for font_px in HEADLINE_SIZES_PX:
-        if _fits(one_line, font_px, HEADLINE_EM_PER_CHARACTER):
+        if _fits(one_line, font_px):
             return HeadlineLayout(font_px=font_px, lines=[one_line])
     for font_px in HEADLINE_SIZES_PX:
-        if all(_fits(line, font_px, HEADLINE_EM_PER_CHARACTER) for line in two_lines):
+        if all(_fits(line, font_px) for line in two_lines):
             return HeadlineLayout(font_px=font_px, lines=two_lines)
-    longest = max(len(line) for line in two_lines)
-    fitting_px = int(COLUMN_PX / (longest * HEADLINE_EM_PER_CHARACTER))
+    fitting_px = int(COLUMN_PX / _widest_line_px(two_lines, font_px=1))
     return HeadlineLayout(font_px=max(SMALLEST_SHRUNK_HEADLINE_PX, fitting_px), lines=two_lines)
 
 
@@ -277,17 +298,18 @@ class TakeawayLayout:
     line_count: int
 
 
-def _wrapped_line_count(text: str, characters_per_line: int) -> int:
-    """How many lines the words take when each line holds at most that many characters (a
-    longer word gets a line of its own)."""
+def _wrapped_line_count(text: str, font_px: int) -> int:
+    """How many lines the words take in the column at that size (a word wider than the column
+    gets a line of its own)."""
     lines = 0
-    length = 0
+    line = ""
     for word in text.split():
-        if length and length + 1 + len(word) <= characters_per_line:
-            length += 1 + len(word)
+        longer_line = f"{line} {word}"
+        if line and _fits(longer_line, font_px):
+            line = longer_line
         else:
             lines += 1
-            length = len(word)
+            line = word
     return lines
 
 
@@ -296,21 +318,19 @@ def takeaway_layout(text: str) -> TakeawayLayout:
     column, ends above the page's bottom margin; 48 px when even that doesn't fit."""
     room_px = TAKEAWAY_BOTTOM_PX - TAKEAWAY_TOP_PX
     for font_px in range(TAKEAWAY_LARGEST_PX, TAKEAWAY_SMALLEST_PX - 1, -1):
-        characters_per_line = int(COLUMN_PX / (font_px * HEADLINE_EM_PER_CHARACTER))
-        line_count = _wrapped_line_count(text, characters_per_line)
+        line_count = _wrapped_line_count(text, font_px)
         if line_count * font_px * TAKEAWAY_LINE_HEIGHT <= room_px:
             return TakeawayLayout(font_px=font_px, line_count=line_count)
-    characters_per_line = int(COLUMN_PX / (TAKEAWAY_SMALLEST_PX * HEADLINE_EM_PER_CHARACTER))
     return TakeawayLayout(
         font_px=TAKEAWAY_SMALLEST_PX,
-        line_count=_wrapped_line_count(text, characters_per_line),
+        line_count=_wrapped_line_count(text, TAKEAWAY_SMALLEST_PX),
     )
 
 
-def _number_font_px(number: str) -> int:
-    """330 px, smaller for a long number so it stays inside the column."""
+def _number_font_px(number: str, largest_px: int) -> int:
+    """``largest_px``, smaller for a long number so it stays inside the column."""
     fitting = int(COLUMN_PX / (max(len(number), 1) * NUMBER_EM_PER_CHARACTER))
-    return max(NUMBER_SMALLEST_PX, min(NUMBER_LARGEST_PX, fitting))
+    return max(NUMBER_SMALLEST_PX, min(largest_px, fitting))
 
 
 def is_plain_quantity(number: str) -> bool:
@@ -363,6 +383,13 @@ class _ShownCard:
     end: float
     photo: CardPhoto | None
     arrow_tip: ArrowTip | None  # only on a photo card with a photo
+    # Another card's photo that stays on screen over a card without its own.
+    kept_photo: CardPhoto | None = None
+    # An animated diagram that covers the pile while the card lasts, in place of a photo and words.
+    diagram: DiagramDrawing | None = None
+
+    def photo_on_screen(self) -> CardPhoto | None:
+        return self.photo or self.kept_photo
 
 
 def _shown_cards(
@@ -370,6 +397,7 @@ def _shown_cards(
     times: Sequence[CardTime],
     pictures: Mapping[str, CardPhoto | None],
     arrow_tips: Mapping[str, ArrowTip],
+    diagrams: Mapping[str, DiagramDrawing],
 ) -> list[_ShownCard]:
     shown: list[_ShownCard] = []
     for index, (card, time) in enumerate(zip(plan.cards, times, strict=True)):
@@ -387,9 +415,24 @@ def _shown_cards(
                 end=end,
                 photo=photo,
                 arrow_tip=arrow_tips.get(card.id) if kind == "photo" else None,
+                diagram=diagrams.get(card.id),
             )
         )
-    return shown
+    return _with_kept_photos(shown)
+
+
+def _with_kept_photos(shown_cards: Sequence[_ShownCard]) -> list[_ShownCard]:
+    """Each card without its own photo keeps the photo before it; the cards before the first
+    photo show that first photo early. With no photo in the video, nothing is kept."""
+    latest = next((shown.photo for shown in shown_cards if shown.photo is not None), None)
+    with_kept: list[_ShownCard] = []
+    for shown in shown_cards:
+        if shown.photo is not None:
+            latest = shown.photo
+            with_kept.append(shown)
+        else:
+            with_kept.append(replace(shown, kept_photo=latest))
+    return with_kept
 
 
 def _card_words(card: PlannedCard, alignment: WordAlignment) -> list[TimedScriptWord]:
@@ -468,21 +511,33 @@ def _displayed_headline(headline: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def _photo_card_page(shown: _ShownCard, alignment: WordAlignment) -> _CardPage:
+def _credit_markup(shown: _ShownCard) -> str:
+    photo = shown.photo_on_screen()
+    credit = _escaped(photo.credit) if photo else ""
+    return f'<div id="credit-{shown.index}" class="credit">{credit}</div>'
+
+
+def _credit_timeline(shown: _ShownCard) -> str:
+    return (
+        f'tl.fromTo("#credit-{shown.index}", {{opacity: 0}}, {{opacity: 1, duration: 0.3}}, '
+        f"{_seconds(shown.start + 0.4)});"
+    )
+
+
+def _words_under_photo_page(shown: _ShownCard, alignment: WordAlignment) -> _CardPage:
+    """A photo card's words, or a text card's under the photo kept on screen."""
     layout = headline_layout(_displayed_headline(shown.card.headline))
     headline_bottom = PHOTO_HEADLINE_TOP_PX + layout.font_px * len(layout.lines)
     sub_top = headline_bottom + SUB_LINE_GAP_PX
     words_bottom = sub_top + SUB_LINE_HEIGHT_PX if shown.card.sub_line else headline_bottom
-    credit = shown.photo.credit if shown.photo else ""
     i, start = shown.index, shown.start
     markup = (
-        f'<div id="credit-{i}" class="credit">{_escaped(credit)}</div>'
+        f"{_credit_markup(shown)}"
         f"{_headline_markup(shown, layout, PHOTO_HEADLINE_TOP_PX)}"
         f"{_sub_line_markup(shown, sub_top)}"
     )
     timeline = [
-        f'tl.fromTo("#credit-{i}", {{opacity: 0}}, {{opacity: 1, duration: 0.3}}, '
-        f"{_seconds(start + 0.4)});",
+        _credit_timeline(shown),
         f'tl.fromTo("#headline-{i}", {{opacity: 0, x: -40}}, '
         f'{{opacity: 1, x: 0, duration: 0.28, ease: "power3.out"}}, {_seconds(start + 0.45)});',
     ]
@@ -500,6 +555,7 @@ def _photo_card_page(shown: _ShownCard, alignment: WordAlignment) -> _CardPage:
 
 
 def _text_card_page(shown: _ShownCard, script: ScriptForm) -> _CardPage:
+    """Words alone on the page: only in a video with no photo at all."""
     layout = headline_layout(_displayed_headline(shown.card.headline))
     sub_top = TEXT_HEADLINE_TOP_PX + layout.font_px * len(layout.lines) + SUB_LINE_GAP_PX
     lines = [
@@ -537,16 +593,24 @@ def _number_card_page(shown: _ShownCard, alignment: WordAlignment) -> _CardPage:
     number = (shown.card.number or shown.card.headline).strip()
     unit = shown.card.unit or ""
     i, start = shown.index, shown.start
+    under_photo = shown.kept_photo is not None
+    number_px = _number_font_px(
+        number, NUMBER_UNDER_PHOTO_LARGEST_PX if under_photo else NUMBER_LARGEST_PX
+    )
+    number_top = NUMBER_UNDER_PHOTO_TOP_PX if under_photo else NUMBER_TOP_PX
+    unit_top = number_top + number_px + UNIT_GAP_PX if under_photo else UNIT_TOP_PX
     latest_count_start = shown.end - COUNT_UP_SECONDS - COUNTED_NUMBER_READ_SECONDS
     # On a card too short to finish counting, the number shows as it is.
     count_up = _count_up_of(number) if latest_count_start >= start + 0.2 else None
     shown_first = count_up.shown_at_zero() if count_up else number
     markup = (
-        f'<div id="number-{i}" class="number" style="font-size: {_number_font_px(number)}px">'
-        f"{_escaped(shown_first)}</div>"
-        f'<div id="unit-{i}" class="unit">{_escaped(unit)}</div>'
+        f"{_credit_markup(shown) if under_photo else ''}"
+        f'<div id="number-{i}" class="number" '
+        f'style="font-size: {number_px}px; top: {number_top}px">{_escaped(shown_first)}</div>'
+        f'<div id="unit-{i}" class="unit" style="top: {unit_top}px">{_escaped(unit)}</div>'
     )
     timeline = [
+        *([_credit_timeline(shown)] if under_photo else []),
         f'tl.fromTo("#number-{i}", {{opacity: 0, y: 40}}, '
         f'{{opacity: 1, y: 0, duration: 0.3, ease: "power3.out"}}, {_seconds(start + 0.2)});',
         f'tl.fromTo("#unit-{i}", {{opacity: 0, x: -40}}, '
@@ -560,7 +624,51 @@ def _number_card_page(shown: _ShownCard, alignment: WordAlignment) -> _CardPage:
             f'countUp("#number-{i}", {count_up.target_digits}, {count_up.decimals}, {commas}, '
             f'"{count_up.suffix}", {_seconds(count_from)});'
         )
-    return _CardPage(markup=markup, timeline=timeline, sounds=[], captions_top_px=CAPTIONS_TOP_PX)
+    unit_lines = _wrapped_line_count(unit, UNIT_FONT_PX)
+    unit_bottom = unit_top + math.ceil(unit_lines * UNIT_FONT_PX * UNIT_LINE_HEIGHT)
+    captions_top = max(CAPTIONS_TOP_PX, unit_bottom + CAPTION_GAP_PX)
+    return _CardPage(markup=markup, timeline=timeline, sounds=[], captions_top_px=captions_top)
+
+
+def _diagram_card_page() -> _CardPage:
+    """A diagram's card has no words of its own: its labels and the captions say it all. The
+    diagram itself lies over the pile (``_diagrams``)."""
+    return _CardPage(markup="", timeline=[], sounds=[], captions_top_px=DIAGRAM_CAPTIONS_TOP_PX)
+
+
+def _diagram_id(shown: _ShownCard) -> str:
+    return f"diagram-{shown.index}"
+
+
+def _diagrams_markup(shown_cards: Sequence[_ShownCard]) -> str:
+    """Each diagram over the pile, for as long as its card lasts."""
+    return "\n".join(
+        f'<div id="{_diagram_id(shown)}-scene" class="scene clip" '
+        f'data-start="{_seconds(shown.start)}" '
+        f'data-duration="{_seconds(shown.end - shown.start)}" data-track-index="7">'
+        f"{diagram_markup(_diagram_id(shown), shown.diagram)}</div>"
+        for shown in shown_cards
+        if shown.diagram is not None
+    )
+
+
+def _diagrams_timeline(
+    shown_cards: Sequence[_ShownCard],
+) -> tuple[list[str], list[tuple[str, float]]]:
+    """Each diagram lands like a photo card, then plays its own motion."""
+    timeline: list[str] = []
+    sounds: list[tuple[str, float]] = []
+    for shown in shown_cards:
+        if shown.diagram is None:
+            continue
+        timeline.append(
+            f'tl.fromTo("#{_diagram_id(shown)}", {{opacity: 0, y: 90}}, '
+            f'{{opacity: 1, y: 0, duration: 0.45, ease: "back.out(1.4)"}}, '
+            f"{_seconds(shown.start + 0.12)});"
+        )
+        timeline.append(diagram_timeline(_diagram_id(shown), shown.diagram, shown.start))
+        sounds.append(("paper", shown.start + 0.12))
+    return timeline, sounds
 
 
 def _card_scene(shown: _ShownCard, page: _CardPage) -> str:
@@ -592,32 +700,52 @@ def _arrow_markup(shown: _ShownCard) -> str:
     )
 
 
-def _pile_card_markup(shown: _ShownCard) -> str:
+def _pile_card_markup(shown: _ShownCard, lands_at: float) -> str:
+    """A photo card on the pile; ``lands_at`` is when it lands (the first photo may land before
+    its own card starts)."""
     file = shown.photo.file if shown.photo else ""
     source = _escaped(f"{ASSETS_FOLDER_NAME}/photos/{quote(file)}")
     return (
         f'<div id="pile-card-{shown.index}" class="pile-card">'
         f'<div class="block"></div><div class="photo"><img src="{source}" alt=""/>'
-        f"{_clip_markup(shown)}</div>"
-        f"{_arrow_markup(shown)}</div>"
+        f"{_clip_markup(shown, lands_at)}</div>"
+        f"{_arrow_markup(shown)}{_stand_in_label_markup(shown)}</div>"
     )
 
 
-def _clip_markup(shown: _ShownCard) -> str:
-    """The card's AI clip over its still: from the card's start, a little slower when the card
+def _pile_markup(photo_cards: Sequence[_ShownCard], first_card: _ShownCard | None) -> str:
+    """Every photo card, the first one landing with the video's first card."""
+    return "".join(
+        _pile_card_markup(
+            shown, first_card.start if place == 0 and first_card is not None else shown.start
+        )
+        for place, shown in enumerate(photo_cards)
+    )
+
+
+def _stand_in_label_markup(shown: _ShownCard) -> str:
+    """What a stand-in photo really shows, on the photo, so nobody takes it for what the
+    headline names."""
+    if shown.photo is None or not shown.photo.stand_in_label:
+        return ""
+    return f'<div class="stand-in-label">Shown: {_escaped(shown.photo.stand_in_label)}</div>'
+
+
+def _clip_markup(shown: _ShownCard, lands_at: float) -> str:
+    """The card's AI clip over its still: from when the card lands, a little slower when the card
     is longer than the clip (never slower than ``SLOWEST_CLIP_RATE``), and gone once played or
     when the card ends, whichever is first. HyperFrames times a video itself, so it sits in the
     untimed ``#stack``."""
     photo = shown.photo
     if photo is None or photo.clip_file is None or not photo.clip_seconds:
         return ""
-    card_seconds = shown.end - shown.start
+    card_seconds = shown.end - lands_at
     rate = max(SLOWEST_CLIP_RATE, min(1.0, photo.clip_seconds / card_seconds))
     duration = min(photo.clip_seconds / rate, card_seconds)
     source = _escaped(f"{ASSETS_FOLDER_NAME}/clips/{quote(photo.clip_file)}")
     return (
         f'<video id="pile-clip-{shown.index}" class="clip" src="{source}" muted playsinline '
-        f'data-start="{_seconds(shown.start)}" data-duration="{_seconds(duration)}" '
+        f'data-start="{_seconds(lands_at)}" data-duration="{_seconds(duration)}" '
         f'data-playback-rate="{rate:.2f}" data-track-index="{CLIP_TRACK_INDEX}"></video>'
     )
 
@@ -668,16 +796,18 @@ def _arrow_timeline(
 
 
 def _pile_timeline(
-    photo_cards: Sequence[_ShownCard], alignment: WordAlignment
+    photo_cards: Sequence[_ShownCard], first_card: _ShownCard | None, alignment: WordAlignment
 ) -> tuple[list[str], list[tuple[str, float]]]:
     """Each photo card lands on top; the older ones step up, shrink and tilt, and the fourth
     one down is hidden. The photo pushes in slowly toward its arrow's tip (or its centre), and
-    the arrow draws on."""
+    the arrow draws on. The first photo lands with the video's first card, even one without its
+    own photo."""
     timeline: list[str] = []
     sounds: list[tuple[str, float]] = []
     arrived: list[_ShownCard] = []
     for shown in photo_cards:
-        start = shown.start
+        lands_with = first_card if first_card is not None and not arrived else shown
+        start = lands_with.start
         for depth, older in enumerate(reversed(arrived), start=1):
             if depth < len(PILE_TILT_DEGREES):
                 timeline.append(
@@ -700,8 +830,8 @@ def _pile_timeline(
         timeline.append(
             f'tl.fromTo("#pile-card-{shown.index} .photo > *", '
             f'{{scale: 1.0, transformOrigin: "{_push_in_origin(shown)}"}}, '
-            f'{{scale: {PUSH_IN_SCALE}, duration: {PUSH_IN_SECONDS}, ease: "sine.inOut"}}, '
-            f"{_seconds(start)});"
+            f"{{scale: {PUSH_IN_SCALE}, duration: {_seconds(_drift_seconds(lands_with))}, "
+            f'ease: "sine.inOut"}}, {_seconds(start)});'
         )
         sounds.append(("paper", start + 0.12))
         arrow_lines, arrow_sounds = _arrow_timeline(shown, alignment)
@@ -709,6 +839,40 @@ def _pile_timeline(
         sounds.extend(arrow_sounds)
         arrived.append(shown)
     return timeline, sounds
+
+
+def _drift_seconds(shown: _ShownCard) -> float:
+    """How long the photo moves on a card: done by the card's end, so the next move of the same
+    photo starts where this one stopped."""
+    return min(PUSH_IN_SECONDS, shown.end - shown.start)
+
+
+def _kept_photo_timeline(shown_cards: Sequence[_ShownCard]) -> list[str]:
+    """While a card keeps another card's photo, the photo drifts back out, then in again on the
+    next such card, and its arrow goes (it points at what the card before it said)."""
+    timeline: list[str] = []
+    on_screen: _ShownCard | None = None
+    is_pushed_in = False
+    for shown in shown_cards:
+        if shown.photo is not None:
+            on_screen, is_pushed_in = shown, True
+            continue
+        if on_screen is None:
+            continue  # before the first photo card: its photo is pushing in already
+        scale = 1.0 if is_pushed_in else PUSH_IN_SCALE
+        is_pushed_in = not is_pushed_in
+        pile_card = f"#pile-card-{on_screen.index}"
+        timeline.append(
+            f'tl.to("{pile_card} .photo > *", {{scale: {scale}, '
+            f'duration: {_seconds(_drift_seconds(shown))}, ease: "sine.inOut"}}, '
+            f"{_seconds(shown.start)});"
+        )
+        if on_screen.arrow_tip is not None:
+            timeline.append(
+                f'tl.to("{pile_card} .arrow", {{opacity: 0, duration: 0.2}}, '
+                f"{_seconds(shown.start)});"
+            )
+    return timeline
 
 
 def _fan_places(count: int) -> list[tuple[float, float, float, float]]:
@@ -723,12 +887,10 @@ def _fan_places(count: int) -> list[tuple[float, float, float, float]]:
 
 
 def _fan_timeline(
-    photo_cards: Sequence[_ShownCard], fan_at: float, pile_is_showing: bool
+    photo_cards: Sequence[_ShownCard], fan_at: float
 ) -> tuple[list[str], list[tuple[str, float]]]:
     """At voice end the key photo cards fan out (4 in a grid, 2-3 in a row); every other card
-    fades, or is hidden at once when the pile was hidden (the last card was a text or number
-    card), so it never flashes up as the pile comes back. Fewer than 2 key photo cards: no fan,
-    and all the cards go."""
+    fades. Fewer than 2 key photo cards: no fan, and all the cards go."""
     key_cards = [shown for shown in photo_cards if shown.card.key][: len(GRID_FAN)]
     if len(key_cards) < FEWEST_FAN_CARDS:
         key_cards = []
@@ -736,15 +898,9 @@ def _fan_timeline(
     for shown in photo_cards:
         if shown in key_cards:
             continue
-        if pile_is_showing:
-            timeline.append(
-                f'tl.to("#pile-card-{shown.index}", {{opacity: 0, duration: 0.4}}, '
-                f"{_seconds(fan_at)});"
-            )
-        else:
-            timeline.append(
-                f'tl.set("#pile-card-{shown.index}", {{opacity: 0}}, {_seconds(fan_at)});'
-            )
+        timeline.append(
+            f'tl.to("#pile-card-{shown.index}", {{opacity: 0, duration: 0.4}}, {_seconds(fan_at)});'
+        )
     for shown, (x, y, scale, tilt) in zip(key_cards, _fan_places(len(key_cards)), strict=True):
         timeline.append(
             f'tl.to("#pile-card-{shown.index}", {{x: {x:g}, y: {y:g}, scale: {scale}, '
@@ -753,7 +909,6 @@ def _fan_timeline(
         )
     if not key_cards:
         return timeline, []
-    timeline.append(f'tl.set("#stack", {{opacity: 1}}, {_seconds(fan_at)});')
     return timeline, [("paper", fan_at)]
 
 
@@ -775,15 +930,6 @@ def _wipe_timeline(shown_cards: Sequence[_ShownCard]) -> tuple[list[str], list[t
             f"immediateRender: false}}, {_seconds(boundary)});"
         )
     return timeline, sounds
-
-
-def _stack_shown_timeline(shown_cards: Sequence[_ShownCard]) -> list[str]:
-    """The pile shows during photo cards and hides during text and number cards."""
-    return [
-        f'tl.set("#stack", {{opacity: {1 if shown.kind == "photo" else 0}}}, '
-        f"{_seconds(shown.start)});"
-        for shown in shown_cards
-    ]
 
 
 # --- the topic tag ---------------------------------------------------------------------------
@@ -959,11 +1105,13 @@ def build_card_page(
     pictures: Mapping[str, CardPhoto | None],
     audio_file_name: str,
     arrow_tips: Mapping[str, ArrowTip] | None = None,
+    diagrams: Mapping[str, DiagramDrawing] | None = None,
 ) -> str:
-    """The filled-in ``index.html``. ``arrow_tips`` are the cards' arrow tips by card id."""
+    """The filled-in ``index.html``. ``arrow_tips`` are the cards' arrow tips and
+    ``diagrams`` their animated diagrams, by card id."""
     video_seconds = card_video_seconds(total_seconds)
     times = card_times(plan, alignment, total_seconds)
-    shown_cards = _shown_cards(plan, times, pictures, arrow_tips or {})
+    shown_cards = _shown_cards(plan, times, pictures, arrow_tips or {}, diagrams or {})
     photo_cards = [shown for shown in shown_cards if shown.kind == "photo"]
 
     scenes: list[str] = []
@@ -971,10 +1119,12 @@ def build_card_page(
     sounds: list[tuple[str, float]] = []
     captions_top_by_card: dict[int, int] = {}
     for shown in shown_cards:
-        if shown.kind == "photo":
-            card_page = _photo_card_page(shown, alignment)
+        if shown.diagram is not None:
+            card_page = _diagram_card_page()
         elif shown.kind == "number":
             card_page = _number_card_page(shown, alignment)
+        elif shown.photo_on_screen() is not None:
+            card_page = _words_under_photo_page(shown, alignment)
         else:
             card_page = _text_card_page(shown, script)
         scenes.append(_card_scene(shown, card_page))
@@ -984,11 +1134,13 @@ def build_card_page(
     part_starts = _part_starts(plan, shown_cards, alignment)
     timeline.extend(_tag_timeline(part_starts))
     wipe_lines, wipe_sounds = _wipe_timeline(shown_cards)
-    pile_lines, pile_sounds = _pile_timeline(photo_cards, alignment)
-    pile_is_showing = bool(shown_cards) and shown_cards[-1].kind == "photo"
-    fan_lines, fan_sounds = _fan_timeline(photo_cards, total_seconds, pile_is_showing)
-    timeline.extend([*wipe_lines, *_stack_shown_timeline(shown_cards), *pile_lines, *fan_lines])
-    sounds.extend([*wipe_sounds, *pile_sounds, *fan_sounds])
+    first_card = shown_cards[0] if shown_cards else None
+    pile_lines, pile_sounds = _pile_timeline(photo_cards, first_card, alignment)
+    fan_lines, fan_sounds = _fan_timeline(photo_cards, total_seconds)
+    kept_lines = _kept_photo_timeline(shown_cards)
+    diagram_lines, diagram_sounds = _diagrams_timeline(shown_cards)
+    timeline.extend([*wipe_lines, *pile_lines, *kept_lines, *fan_lines, *diagram_lines])
+    sounds.extend([*wipe_sounds, *pile_sounds, *fan_sounds, *diagram_sounds])
 
     takeaway_text = _last_sentence(script.frames[-1].voiceover) if script.frames else ""
     timeline.append(
@@ -1008,7 +1160,8 @@ def build_card_page(
             *scenes,
             # Untimed: a clip's <video> can't sit in a timed element (HyperFrames times it).
             f'<div id="stack" class="scene" data-layout-allow-overlap>'
-            f"{''.join(_pile_card_markup(shown) for shown in photo_cards)}</div>",
+            f"{_pile_markup(photo_cards, first_card)}</div>",
+            _diagrams_markup(shown_cards),
             f'<div id="ending" class="scene clip" data-start="{_seconds(total_seconds)}" '
             f'data-duration="{after_voice}" data-track-index="5">'
             f'<div id="takeaway" class="takeaway" '
@@ -1025,10 +1178,14 @@ def build_card_page(
             _sound_markup(sounds),
         ]
     )
+    return _filled_template(plan.title, video, body, timeline)
+
+
+def _filled_template(title: str, video_seconds: str, body: str, timeline: Sequence[str]) -> str:
     replacements = {
-        "{{TITLE}}": _escaped(plan.title),
+        "{{TITLE}}": _escaped(title),
         "{{GSAP_URL}}": GSAP_URL,
-        "{{VIDEO_SECONDS}}": video,
+        "{{VIDEO_SECONDS}}": video_seconds,
         "{{BODY}}": body,
         "{{TIMELINE}}": "\n".join(timeline),
     }
@@ -1036,6 +1193,27 @@ def build_card_page(
     for placeholder, value in replacements.items():
         page = page.replace(placeholder, value)
     return page
+
+
+def build_diagram_project(project_dir: Path, drawing: DiagramDrawing, seconds: float) -> None:
+    """A page with one diagram alone, for looking at it before it is used."""
+    length = _seconds(seconds)
+    body = (
+        f'<div id="paper" class="scene clip" data-start="0" data-duration="{length}" '
+        f'data-track-index="0">{diagram_markup("diagram-0", drawing)}</div>'
+    )
+    timeline = [
+        'tl.set("#diagram-0", {opacity: 1}, 0);',
+        diagram_timeline("diagram-0", drawing, 0.0),
+    ]
+    _copy_the_fonts(project_dir / ASSETS_FOLDER_NAME)
+    page = _filled_template("Diagram", length, body, timeline)
+    save_text_in_one_piece(project_dir / "index.html", page)
+
+
+def _copy_the_fonts(assets_dir: Path) -> None:
+    for font_file_name in FONT_FILE_NAMES:
+        copy_file_in_one_piece(FONTS_DIR / font_file_name, assets_dir / "fonts" / font_file_name)
 
 
 def build_card_project(
@@ -1049,11 +1227,12 @@ def build_card_project(
     pictures_dir: Path,
     audio_path: Path,
     arrow_tips: Mapping[str, ArrowTip] | None = None,
+    diagrams: Mapping[str, DiagramDrawing] | None = None,
 ) -> None:
     """Write ``index.html`` and copy the fonts, sounds, photos and voice into ``assets/``.
     ``total_seconds`` is when the voice ends; the video runs 3 s longer. ``arrow_tips`` are the
-    cards' arrow tips by card id (none: no arrows). The assets folder is replaced on every
-    build; nothing else in ``project_dir`` is touched."""
+    cards' arrow tips by card id (none: no arrows), and ``diagrams`` their diagrams. The
+    assets folder is replaced on every build; nothing else in ``project_dir`` is touched."""
     audio_file_name = f"{AUDIO_FILE_STEM}{audio_path.suffix}"
     page = build_card_page(
         plan=plan,
@@ -1063,11 +1242,11 @@ def build_card_project(
         pictures=pictures,
         audio_file_name=audio_file_name,
         arrow_tips=arrow_tips,
+        diagrams=diagrams,
     )
     assets_dir = project_dir / ASSETS_FOLDER_NAME
     shutil.rmtree(assets_dir, ignore_errors=True)
-    for font_file_name in FONT_FILE_NAMES:
-        copy_file_in_one_piece(FONTS_DIR / font_file_name, assets_dir / "fonts" / font_file_name)
+    _copy_the_fonts(assets_dir)
     for sound_name in SOUND_SECONDS:
         copy_file_in_one_piece(
             SOUNDS_DIR / f"{sound_name}.mp3", assets_dir / "sounds" / f"{sound_name}.mp3"

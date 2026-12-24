@@ -158,3 +158,36 @@ def test_zero_usable_sources_is_an_empty_result() -> None:
 def test_fewer_than_five_is_fine() -> None:
     search = fake({"a": [hit("https://a.com/1", 1)]})
     assert len(run_search(["a"], search).sources) == 1
+
+
+def test_source_numbers_can_continue_after_an_earlier_round() -> None:
+    search = fake({"a": [hit("https://a.com/1", 1), hit("https://a.com/2", 2)]})
+    result = run_search(["a"], search, first_source_number=9)
+    assert [s.id for s in result.sources] == ["S9", "S10"]
+
+
+def test_pages_already_read_are_skipped_by_address() -> None:
+    already_read = [hit("https://a.com/1", 1)]
+    search = fake(
+        {"a": [hit("https://a.com/1/", 1), hit("https://A.com/2", 2), hit("https://a.com/3", 3)]}
+    )
+    first_research = run_search(["a"], fake({"a": already_read}))
+    result = run_search(["a"], search, first_source_number=2, already_read=first_research.sources)
+    assert urls(result) == ["https://A.com/2", "https://a.com/3"]
+    assert [s.id for s in result.sources] == ["S2", "S3"]
+
+
+def test_pages_already_read_are_skipped_by_title_too() -> None:
+    first_research = run_search(
+        ["a"], fake({"a": [hit("https://a.com/1", 1, title="The  Pyramids")]})
+    )
+    search = fake({"a": [hit("https://mirror.com/x", 1, title="the pyramids")]})
+    result = run_search(["a"], search, already_read=first_research.sources)
+    assert result.sources == []
+
+
+def test_the_cap_of_eight_does_not_count_pages_already_read() -> None:
+    first_research = run_search(["a"], fake({"a": [hit("https://a.com/0", 1)]}))
+    search = fake({"a": [hit(f"https://a.com/{n}", n + 1) for n in range(1, 12)]})
+    result = run_search(["a"], search, already_read=first_research.sources)
+    assert len(result.sources) == 8

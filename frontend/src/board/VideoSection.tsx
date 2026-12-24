@@ -1,9 +1,13 @@
-import { FolderOpen, LoaderCircle } from "lucide-react"
+import { Download, FolderOpen, LoaderCircle } from "lucide-react"
 import { useRef, useState } from "react"
 
 import type { CreditLineOut, VideoOut } from "@/api/generated"
-import { postShowInFolder, videoFileUrl } from "@/api/madeVideo"
-import { Button } from "@/components/ui/button"
+import {
+  postShowInFolder,
+  videoDownloadUrl,
+  videoFileUrl,
+} from "@/api/madeVideo"
+import { Button, buttonVariants } from "@/components/ui/button"
 
 import { isWebUrl } from "./BriefDetail"
 import { PublishButton } from "@/publishing/PublishButton"
@@ -26,9 +30,16 @@ export function costLine(video: VideoOut, soFar = false): string {
   return `${label} ${dollars(video.cost_usd)} (Anthropic credit ${anthropic}, OpenRouter ${openRouter})`
 }
 
+/** Why the panel can't play the video, followed by where its file is. */
+const FILE_PROBLEM: Record<Exclude<VideoOut["file_state"], "ready">, string> = {
+  missing: "The video file was moved or deleted",
+  cannot_open: "Simone isn't allowed to open the video file",
+}
+
 /**
- * A made video at the top of the panel: the player (or, when the file was moved or deleted, where
- * it was), Show in folder, what it cost, the part-name labels to check, notes and credits.
+ * A made video at the top of the panel: the player with Download and Show in folder (or, when
+ * the file can't be played, why and where it is), what it cost, the part-name labels to check,
+ * notes and credits.
  */
 export function VideoSection({
   briefId,
@@ -42,7 +53,7 @@ export function VideoSection({
   return (
     <div className="flex flex-col gap-5 border-t border-hairline px-4 pt-5 pb-8">
       <Section title="Video">
-        {video.file_present ? (
+        {video.file_state === "ready" ? (
           <>
             <video
               aria-label={`Video: ${topic}`}
@@ -51,13 +62,24 @@ export function VideoSection({
               preload="metadata"
               className="aspect-[9/16] max-h-[70vh] w-auto self-start rounded-lg bg-ink"
             />
-            {video.can_show_in_folder && (
-              <ShowInFolderButton briefId={briefId} />
-            )}
+            <div className="flex flex-wrap items-start gap-2">
+              {/* The API names the file after the topic (Content-Disposition). */}
+              <a
+                href={videoDownloadUrl(briefId)}
+                download
+                className={buttonVariants({ variant: "outline", size: "sm" })}
+              >
+                <Download aria-hidden="true" />
+                Download
+              </a>
+              {video.can_show_in_folder && (
+                <ShowInFolderButton briefId={briefId} />
+              )}
+            </div>
           </>
         ) : (
           <p className="text-sm break-words text-ink">
-            The video file was moved or deleted: {video.video_path}
+            {FILE_PROBLEM[video.file_state]}: {video.video_path}
           </p>
         )}
         <p className="text-sm text-ink-soft">{costLine(video)}</p>

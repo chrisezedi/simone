@@ -6,6 +6,7 @@ Start it (localhost only)::
 """
 
 import logging
+import re
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -34,13 +35,16 @@ from agents.publisher.post_to_youtube_job import (
 )
 from agents.research.pipeline.gate import GateFactory, GateJudges
 from agents.research.pipeline.jev import JevClient
-from agents.research.pipeline.run import PipelineDeps, PipelineRunner, make_runner
+from agents.research.pipeline.run import PipelineRunner, make_runner
+from agents.research.pipeline.run_context import PipelineDeps
 from agents.research.search.exa_search import ExaSearch
 from agents.video.board_video_job import BoardVideoJobDeps, make_board_video
 from agents.video.cards.card_video_services import connect_card_services
 from agents.video.cards.make_card_video_job import CARD_FOLDER_NAME
 from agents.video.video_tools_check import check_tools_for
 from core.agent_prompt_warning import warn_if_agent_prompt_differs
+from core.api.board_only_requests import board_only_guard
+from core.api.card import CardOut, card_for
 from core.api.connected_accounts_routes import (
     BOARD_ADDRESS_NEEDED,
     LOGIN_PATH,
@@ -48,6 +52,8 @@ from core.api.connected_accounts_routes import (
     add_connected_accounts_routes,
 )
 from core.api.models import (
+    INVALID_NOTE_REQUEST,
+    NOTE_TOO_LONG,
     RETRY_RESEARCH_REFUSALS,
     SCRIPT_REFUSALS,
     TOPIC_ERROR,
@@ -60,12 +66,14 @@ from core.api.models import (
     CreateBriefResponse,
     ErrorOut,
     MakeVideoResponse,
+    OwnerNoteRequest,
     StopVideoResponse,
     WriteScriptResponse,
 )
 from core.api.post_routes import add_post_routes, plain_sentence_for_unreadable_post_request
 from core.api.secret_free_logs import install_secret_free_logs
 from core.api.show_in_folder import (
+    CANNOT_OPEN_VIDEO_FILE,
     FINDER_FAILED,
     MOVED_OR_DELETED,
     NOT_ON_A_MAC,
@@ -95,7 +103,9 @@ from core.db.briefs_repo import (
     get_source_urls,
     interrupt_running_api_briefs,
     list_briefs,
+    move_brief_to_issues,
     retry_failed_research,
+    save_owner_note,
 )
 from core.db.connection import SessionFactory, make_engine, session_factory
 from core.db.posts_repo import (
@@ -120,6 +130,11 @@ from core.db.videos_repo import (
     interrupt_unfinished_videos,
     request_video_stop,
     start_video_on_request,
+)
+from core.finished_video_store import (
+    FinishedVideoStore,
+    LocalFolderVideoStore,
+    VideoFileUnavailableError,
 )
 from core.llm.client import LLMClient
 from core.model_error_reasons import WENT_WRONG_REASON
@@ -151,10 +166,22 @@ def _validation_message(exc: RequestValidationError) -> str:
     return "invalid request"
 
 
+_NOTE_PATH = re.compile(r"^/briefs/[^/]+/note$")
+
+
+def _plain_sentence_for_unreadable_note(exc: RequestValidationError) -> str:
+    """Why a card's note couldn't be saved: too long, or the body wasn't a note at all."""
+    if any(detail["type"] == "string_too_long" for detail in exc.errors()):
+        return NOTE_TOO_LONG
+    return INVALID_NOTE_REQUEST
+
+
 async def _on_validation_error(request: Request, exc: Exception) -> JSONResponse:
     if isinstance(exc, RequestValidationError):
         if request.url.path == LOGIN_PATH:
             return _error(400, BOARD_ADDRESS_NEEDED)
+        if _NOTE_PATH.match(request.url.path):
+            return _error(400, _plain_sentence_for_unreadable_note(exc))
         post_button_sentence = plain_sentence_for_unreadable_post_request(request.url.path)
         if post_button_sentence is not None:
             return _error(400, post_button_sentence)
@@ -784,6 +811,66 @@ def _add_brief_routes(
         )
 
 
+def _card_of_brief(session_factory: SessionFactory, brief_id: str) -> CardOut:
+    """A brief's card as the board shows it, or a 404."""
+    with session_factory() as session:
+        record = get_brief(session, brief_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="not found")
+    return card_for(record)
+
+
+def _move_card_to_issues(session_factory: SessionFactory, brief_id: str) -> CardOut:
+    """Put a brief's card in the Issues column and return the card, or a 404."""
+    with session_factory() as session:
+        found = move_brief_to_issues(session, brief_id)
+    if not found:
+        raise HTTPException(status_code=404, detail="not found")
+    return _card_of_brief(session_factory, brief_id)
+
+
+def _save_owner_note_on_card(
+    session_factory: SessionFactory, brief_id: str, note: OwnerNoteRequest
+) -> CardOut:
+    """Save the owner's note on a brief's card and return the card, or a 404."""
+    with session_factory() as session:
+        found = save_owner_note(session, brief_id, text=note.text, addressed=note.addressed)
+    if not found:
+        raise HTTPException(status_code=404, detail="not found")
+    return _card_of_brief(session_factory, brief_id)
+
+
+def _add_issues_and_note_routes(
+    app: FastAPI, *, settings: Settings, session_factory: SessionFactory
+) -> None:
+    """The routes behind a card's Move to Issues button and its note box: POST
+    /briefs/{brief_id}/move-to-issues and PUT /briefs/{brief_id}/note. Both answer with the
+    card as it is now, so the board can show it at once."""
+    foreign_websites_refused = board_only_guard(settings)
+
+    @app.post(
+        "/briefs/{brief_id}/move-to-issues",
+        dependencies=foreign_websites_refused,
+        response_model=CardOut,
+        responses={403: {"model": ErrorOut}, 404: {"model": ErrorOut}},
+    )
+    def post_move_to_issues(brief_id: str) -> CardOut:
+        """Move a card to the Issues column, where it stays (there is no way back yet). It
+        keeps its state and buttons. Pressing it again changes nothing."""
+        return _move_card_to_issues(session_factory, brief_id)
+
+    @app.put(
+        "/briefs/{brief_id}/note",
+        dependencies=foreign_websites_refused,
+        response_model=CardOut,
+        responses={400: {"model": ErrorOut}, 403: {"model": ErrorOut}, 404: {"model": ErrorOut}},
+    )
+    def put_owner_note(brief_id: str, note: OwnerNoteRequest) -> CardOut:
+        """Save the owner's one note on a card and whether it was addressed. Empty text
+        clears the note."""
+        return _save_owner_note_on_card(session_factory, brief_id, note)
+
+
 def _start_script_job(
     jobs: _BackgroundJobs, session_factory: SessionFactory, brief_id: str
 ) -> WriteScriptResponse:
@@ -871,20 +958,28 @@ def _stop_video_job(session_factory: SessionFactory, brief_id: str) -> StopVideo
     raise HTTPException(status_code=status_code, detail=message)
 
 
-def _made_video_file(session_factory: SessionFactory, brief_id: str) -> Path:
-    """The made video's file, from the path recorded on its row only (ADR 0038)."""
+def _made_video_file(
+    session_factory: SessionFactory, video_store: FinishedVideoStore, brief_id: str
+) -> Path:
+    """The made video's file, from the path recorded on its row only (ADR 0038), once the store
+    has opened it: a file this computer won't let the server read is a plain 409, not a crash
+    halfway through sending it."""
     with session_factory() as session:
         video = get_video_for_brief(session, brief_id)
     if video is None or video.status != "ready" or video.video_path is None:
         raise HTTPException(status_code=404, detail=MOVED_OR_DELETED)
-    path = Path(video.video_path)
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail=MOVED_OR_DELETED)
-    return path
+    try:
+        return video_store.readable_video_file(video.video_path)
+    except VideoFileUnavailableError as unavailable:
+        if unavailable.state == "cannot_open":
+            logger.warning("The video file can't be opened: %s", video.video_path)
+            raise HTTPException(status_code=409, detail=CANNOT_OPEN_VIDEO_FILE) from None
+        raise HTTPException(status_code=404, detail=MOVED_OR_DELETED) from None
 
 
 def _show_video_in_folder(
     session_factory: SessionFactory,
+    video_store: FinishedVideoStore,
     reveal_in_folder: Callable[[Path], None],
     brief_id: str,
     *,
@@ -893,7 +988,7 @@ def _show_video_in_folder(
     """Open Finder with the made video selected."""
     if not show_in_folder_works:
         raise HTTPException(status_code=409, detail=NOT_ON_A_MAC)
-    path = _made_video_file(session_factory, brief_id)
+    path = _made_video_file(session_factory, video_store, brief_id)
     try:
         reveal_in_folder(path)
     except RevealFailedError:
@@ -914,6 +1009,7 @@ def _add_video_routes(
 ) -> None:
     """The routes that make, stop and show a brief's video: POST /briefs/{brief_id}/video,
     .../video/stop, .../video/file and .../video/show-in-folder."""
+    video_store = LocalFolderVideoStore(settings.videos_dir)
 
     @app.post(
         "/briefs/{brief_id}/video",
@@ -946,11 +1042,16 @@ def _add_video_routes(
             200: {"content": {"video/mp4": {}}},
             206: {"content": {"video/mp4": {}}},
             404: {"model": ErrorOut},
+            409: {"model": ErrorOut},
         },
     )
-    def get_video_file(brief_id: str) -> FileResponse:
-        """The made video, for the panel's player (Range requests let it seek)."""
-        return FileResponse(_made_video_file(session_factory, brief_id), media_type="video/mp4")
+    def get_video_file(brief_id: str, download: bool = False) -> FileResponse:
+        """The made video, for the panel's player (Range requests let it seek), or with
+        ``download=true`` as a file the browser saves, named after the topic."""
+        path = _made_video_file(session_factory, video_store, brief_id)
+        if download:
+            return FileResponse(path, media_type="video/mp4", filename=path.name)
+        return FileResponse(path, media_type="video/mp4")
 
     @app.post(
         "/briefs/{brief_id}/video/show-in-folder",
@@ -961,6 +1062,7 @@ def _add_video_routes(
         """Open Finder with the made video selected (the panel's Show in folder button)."""
         return _show_video_in_folder(
             session_factory,
+            video_store,
             reveal_in_folder,
             brief_id,
             show_in_folder_works=show_in_folder_works,
@@ -1024,7 +1126,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PUT"],  # PUT: saving a card's note
         allow_headers=["Content-Type"],
     )
     app.add_exception_handler(RequestValidationError, _on_validation_error)
@@ -1032,6 +1134,7 @@ def create_app(
     app.add_exception_handler(Exception, _on_unexpected_error)
 
     _add_brief_routes(app, jobs, session_factory, show_in_folder_works=show_in_folder_works)
+    _add_issues_and_note_routes(app, settings=settings, session_factory=session_factory)
     _add_script_routes(app, jobs, session_factory)
     _add_video_routes(
         app,

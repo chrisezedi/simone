@@ -1,9 +1,8 @@
-"""AI video clips for editorial-stack photo cards: a card plays a short clip when it may have one,
-and falls back to a photo when it may not or when no clip passed (owner, 2026-12-10: "prioritise
-videos for the cards and use pictures as a fallback").
+"""AI video clips for editorial-stack photo cards with no real clip or photo (owner, 2026-12-17:
+real photos before AI videos; before that, clips came first).
 
-Where it sits in the flow: card plan → finding pictures (**AI clips first**, then for every card
-without one: Commons search → simpler search → place name alone → AI image) → arrows → page.
+Where it sits in the flow: card plan → finding pictures (real clips → real photos → **AI clips**
+for the cards still without a picture → AI images → stand-ins) → arrows → page.
 
 1. ``why_no_ai_clip`` says which cards may not have a clip: every card the no-AI rule keeps from
    an AI image (a named person or place, a border or map, a likely name on the card), and a card
@@ -16,7 +15,7 @@ without one: Commons search → simpler search → place name alone → AI image
    make, so ten one after another would take half an hour), waits for them all, and has Opus
    check three frames of each (``video/check_ai_clip``). A clip the check turns down is made once
    more; a second "no", a clip that couldn't be made, or a clip that didn't arrive in time leaves
-   the card to the photo search. OpenRouter refusing the key or being out of credit fails the
+   the card to an AI image. OpenRouter refusing the key or being out of credit fails the
    step.
 
 Each started clip's job is saved (``<card id>.clip-job.json``) before waiting, so a stopped or
@@ -25,7 +24,7 @@ is saved as ``<card id>.mp4`` with its last frame as ``<card id>.jpg``: the card
 on the pile and in the closing fan once the clip has played.
 
 Each clip is checked against the cost limit at its exact price before it is started (a clip the
-limit has no room for is skipped, and the card gets a photo), and each check at its Opus worst
+limit has no room for is skipped), and each check at its Opus worst
 case. What they cost goes on the ledger under "making_pictures" (shown as "Finding pictures").
 """
 
@@ -186,11 +185,14 @@ class _SavedClipJob(BaseModel):
 # --- the rules -------------------------------------------------------------------------------
 
 
-def why_no_ai_clip(card: PlannedCard, lines: Sequence[str]) -> str | None:
-    """Why the card may not have an AI clip, or ``None`` when it may."""
+def why_no_ai_clip(
+    card: PlannedCard, lines: Sequence[str], *, picker_place_label: str = ""
+) -> str | None:
+    """Why the card may not have an AI clip, or ``None`` when it may. ``picker_place_label`` is
+    the real place its failed photo searches were about ("" when none)."""
     if card.arrow_part:
         return "an arrow points at a part of its picture"
-    return why_no_ai_image(card, picker_place_label="", lines=lines)
+    return why_no_ai_image(card, picker_place_label=picker_place_label, lines=lines)
 
 
 def clip_seconds_for(card_seconds: float) -> int:
@@ -289,15 +291,18 @@ def make_checked_ai_clips(
     cost_limit_usd: float,
     pictures_dir: Path,
     progress: ClipProgress,
+    keep_outcome: Callable[[str, MadeClip | NoClip], None],
     should_stop: Callable[[], bool],
     sleep: Callable[[float], None],
     clock: Callable[[], float],
 ) -> dict[str, MadeClip | NoClip]:
-    """A clip for each requested card, or why it has none. Clips are started together and
-    waited for together; a clip the check turns down is made once more, with the other
-    remakes. Raises ``VideoStepError`` when OpenRouter refuses the key or is out of credit.
-    A stop ends the wait early: the cards still waiting are left out of the result, their jobs
-    saved for Retry (the caller then stops the step)."""
+    """A clip for each requested card, or why it has none. Clips are started together and waited
+    for together; a clip the check turns down is made once more, with the other remakes.
+    ``keep_outcome`` is told a card's id and outcome as soon as its clip is checked, so closing
+    the server while others are remade doesn't lose a paid clip. Raises ``VideoStepError`` when
+    OpenRouter refuses the key or is out of credit. A stop ends the wait early: the cards still
+    waiting are left out of the result, their jobs saved for Retry (the caller then stops the
+    step)."""
     if not requests:
         return {}
     check_prompt = fetch_prompt(CHECK_AI_CLIP_PROMPT_NAME)
@@ -319,7 +324,7 @@ def make_checked_ai_clips(
                 one, maker, checker, take_frames, check_prompt, ledger, cost_limit_usd,
                 pictures_dir,
             )  # fmt: skip
-            if isinstance(made, _TurnedDown) and try_number < MOST_AI_CLIP_TRIES:
+            if isinstance(made, _TurnedDown) and one.job.try_number < MOST_AI_CLIP_TRIES:
                 progress.picture_made(
                     f"The AI clip of {one.request.photo_search} didn't pass; making another"
                 )
@@ -330,6 +335,7 @@ def make_checked_ai_clips(
                 outcomes[one.request.card_id] = made
             else:
                 outcomes[one.request.card_id] = NoClip(made.why)
+            keep_outcome(one.request.card_id, outcomes[one.request.card_id])
         if should_stop():
             break
     return outcomes
@@ -375,7 +381,9 @@ def _start_clips(
 ) -> list[_Waiting]:
     """Start each card's clip (or, on a first try, pick up the job a stopped run saved), saving
     each job as soon as it is started. A clip the clip budget or the cost limit has no room for,
-    or that OpenRouter wouldn't start, is a ``NoClip``."""
+    or that OpenRouter wouldn't start, is a ``NoClip``. No room for a first clip is worth trying
+    later; no room for a remake isn't, or every Retry would pay for a first clip again."""
+    nothing_paid_yet = try_number == 1
     waiting: list[_Waiting] = []
     reserved_usd = 0.0  # clips started but not yet on the ledger
     for request in requests:
@@ -390,7 +398,7 @@ def _start_clips(
         price = seconds * AI_CLIP_USD_PER_SECOND
         if price > budget.left_usd + 1e-9:
             outcomes[request.card_id] = NoClip(
-                "the clip budget is used up", worth_trying_later=True
+                "the clip budget is used up", worth_trying_later=nothing_paid_yet
             )
             continue
         try:
@@ -399,7 +407,7 @@ def _start_clips(
             )
         except CostLimitReachedError:
             outcomes[request.card_id] = NoClip(
-                "the cost limit has no room for another clip", worth_trying_later=True
+                "the cost limit has no room for another clip", worth_trying_later=nothing_paid_yet
             )
             continue
         try:
@@ -415,7 +423,7 @@ def _start_clips(
                 logger.warning("OpenRouter is out of credit for more clips; using photos")
                 budget.left_usd = 0.0
                 outcomes[request.card_id] = NoClip(
-                    "OpenRouter is out of credit for clips", worth_trying_later=True
+                    "OpenRouter is out of credit for clips", worth_trying_later=nothing_paid_yet
                 )
                 continue
             logger.warning("couldn't start a clip for %s: %s", request.card_id, error.detail)

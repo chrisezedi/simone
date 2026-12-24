@@ -38,7 +38,7 @@ class AngleQuestion:
     source: AngleSource
 
 
-# Why a research round came up short: no usable page, or fewer facts than a brief needs.
+# Why the research for an angle came up short: no usable page, or fewer facts than a brief needs.
 ShortfallKind = Literal["no_usable_sources", "too_few_facts"]
 
 # What the board shows (and the brief stores, in ``first_angle_failure``) about why Simone's
@@ -69,6 +69,21 @@ def is_owner_question_by_mark(topic: str) -> bool:
     return topic.strip().endswith(QUESTION_MARK)
 
 
+def check_question_text(value: str) -> str:
+    """Simone's question, trimmed, if it is one line, at most ``MAX_QUESTION_CHARS`` characters and
+    ends with a question mark. Raises ``ValueError`` saying which rule it broke."""
+    question = value.strip()
+    if not question:
+        raise ValueError("question must not be empty")
+    if len(question) > MAX_QUESTION_CHARS:
+        raise ValueError(f"question longer than {MAX_QUESTION_CHARS} characters")
+    if "\n" in question:
+        raise ValueError("question must be one line")
+    if not question.endswith(QUESTION_MARK):
+        raise ValueError("question must end with a question mark")
+    return question
+
+
 class ChooseAngleOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -78,16 +93,7 @@ class ChooseAngleOutput(BaseModel):
     @field_validator("question")
     @classmethod
     def _check_question(cls, value: str) -> str:
-        question = value.strip()
-        if not question:
-            raise ValueError("question must not be empty")
-        if len(question) > MAX_QUESTION_CHARS:
-            raise ValueError(f"question longer than {MAX_QUESTION_CHARS} characters")
-        if "\n" in question:
-            raise ValueError("question must be one line")
-        if not question.endswith(QUESTION_MARK):
-            raise ValueError("question must end with a question mark")
-        return question
+        return check_question_text(value)
 
 
 def scan_excerpts_block(scan_pages: list[SourceDoc]) -> str:

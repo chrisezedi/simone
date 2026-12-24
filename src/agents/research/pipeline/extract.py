@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agents.research.pipeline.llm_protocol import StructuredLLM
 from agents.research.pipeline.search_stage import SourceDoc
-from agents.research.pipeline.untrusted import question_block, source_block
+from agents.research.pipeline.untrusted import main_answer_block, question_block, source_block
 from core.llm.errors import ErrorKind, LLMCallError
 from core.prompt_store import FetchedPrompt
 from core.tracing import NoopSpan, Span
@@ -108,13 +108,28 @@ class AllSourcesFailedError(Exception):
 
 
 def extract(
-    source: SourceDoc, topic: str, llm: StructuredLLM, *, prompt: FetchedPrompt, question: str
+    source: SourceDoc,
+    topic: str,
+    llm: StructuredLLM,
+    *,
+    prompt: FetchedPrompt,
+    question: str,
+    leading_answer_sentence: str | None = None,
 ) -> list[ClaimCandidate]:
-    """``prompt`` is the fetched ``simone/extract_for_question`` text."""
+    """``prompt`` is the fetched ``simone/extract_for_question`` text; for the second research it
+    is ``simone/extract_for_main_answer`` and ``leading_answer_sentence`` is given too, so the model
+    also keeps what explains, proves, enriches or challenges that answer. Without it the message is
+    exactly the first research's."""
+    answer_part = (
+        "" if leading_answer_sentence is None else f"{main_answer_block(leading_answer_sentence)}\n"
+    )
     output = llm.structured(
         "extract",
         system=prompt.text,
-        user=f"<topic>{topic}</topic>\n{question_block(question)}\n{source_block(source)}",
+        user=(
+            f"<topic>{topic}</topic>\n{question_block(question)}\n{answer_part}"
+            f"{source_block(source)}"
+        ),
         schema=ExtractOutput,
     )
     return [ClaimCandidate(source.id, c.text, c.quote, c.hedged) for c in output.claims]
@@ -127,9 +142,15 @@ def extract_all(
     *,
     prompt: FetchedPrompt,
     question: str,
+    leading_answer_sentence: str | None = None,
+    first_claim_number: int = 1,
     observe: Callable[[SourceDoc], AbstractContextManager[Span]] | None = None,
 ) -> ExtractStageResult:
     """``observe`` opens a tracing observation around each source's extract call.
+
+    The second research passes ``leading_answer_sentence`` (see ``extract``) and
+    ``first_claim_number`` (24 when the first research found 23), so its claims carry on from the
+    first research's ids.
 
     A failed source is dropped and the stage goes on, except for a ``credits`` or ``auth`` error,
     which is re-raised at once.
@@ -140,7 +161,14 @@ def extract_all(
     for source in sources:
         with observe(source) if observe is not None else nullcontext(NoopSpan()) as span:
             try:
-                candidates = extract(source, topic, llm, prompt=prompt, question=question)
+                candidates = extract(
+                    source,
+                    topic,
+                    llm,
+                    prompt=prompt,
+                    question=question,
+                    leading_answer_sentence=leading_answer_sentence,
+                )
             except LLMCallError as error:
                 logger.warning("extract failed for %s: %s", source.id, error.error_detail())
                 if error.kind in ABORTING_KINDS:
@@ -157,7 +185,7 @@ def extract_all(
         for candidate in candidates:
             claims.append(
                 IdentifiedCandidate(
-                    f"C{len(claims) + 1}",
+                    f"C{first_claim_number + len(claims)}",
                     candidate.source_id,
                     candidate.text,
                     candidate.quote,

@@ -26,6 +26,8 @@ export const REASONS = {
   NOT_ENOUGH_SOURCES_FOR: "Not enough usable sources for: ",
   /** Followed by the question. */
   NOT_ENOUGH_FACTS_TO_ANSWER: "Not enough facts to answer: ",
+  /** Followed by ": " and the question. */
+  MAIN_ANSWER_FAILED: "The main answer didn't hold up",
   FACTS_FAILED: "Too few facts passed fact-checking (8 needed)",
   FACT_CHECK_UNAVAILABLE: "Fact-checking was unavailable",
   SHOWN_INTERRUPTED: "Interrupted",
@@ -45,11 +47,13 @@ export const API_ERRORS = {
   SHUTTING_DOWN: "server is shutting down",
 }
 
-/** The 8 board steps, from `src/simone/pipeline/steps.py` (BOARD_STEPS). */
+/** The 10 board steps, from `src/agents/research/pipeline/steps.py` (BOARD_STEPS). */
 export const STEP_LABELS: readonly string[] = [
   "Planning",
   "Searching sources",
   "Extracting claims",
+  "Researching the answer",
+  "Choosing the main answer",
   "Cross-checking",
   "Writing brief",
   "Reviewing draft",
@@ -209,7 +213,8 @@ export function failedChecksCard(
   angle: AngleOnCard = NO_ANGLE
 ): CardOut {
   return {
-    column: "researching",
+    column: "issues",
+    in_issues: true,
     state: "failed_checks",
     step: null,
     reason,
@@ -223,7 +228,8 @@ export function couldntFinishCard(
   angle: AngleOnCard = NO_ANGLE
 ): CardOut {
   return {
-    column: "researching",
+    column: "issues",
+    in_issues: true,
     state: "couldnt_finish",
     step: null,
     reason,
@@ -274,11 +280,50 @@ export function videoReadyCard(
   }
 }
 
+/** The YouTube address of a posted sample video. */
+export const SAMPLE_YOUTUBE_ADDRESS =
+  "https://www.youtube.com/watch?v=sample12345"
+
+/**
+ * A card whose video was posted to YouTube: it shows under Published, with its link. Its state
+ * stays `video_ready` (or `video_missing` once the file was moved or deleted).
+ */
+export function publishedCard(
+  factCount: number,
+  state: "video_ready" | "video_missing" = "video_ready"
+): CardOut {
+  return {
+    ...videoReadyCard(factCount, state),
+    column: "published",
+    youtube_address: SAMPLE_YOUTUBE_ADDRESS,
+  }
+}
+
+/** The same card after Move to Issues: the server puts it under Issues, whatever its state. */
+export function movedToIssues(card: CardOut): CardOut {
+  return { ...card, column: "issues", in_issues: true }
+}
+
+/** The same card carrying the owner's note, ticked Addressed or not. */
+export function withOwnerNote(
+  card: CardOut,
+  note: string,
+  addressed: boolean = false
+): CardOut {
+  return { ...card, note, note_addressed: addressed }
+}
+
 /** A made video (an old 3D row) as `GET /briefs/{id}` serves it; `filePresent: false` once moved or deleted. */
 export function madeVideo({
   filePresent = true,
+  fileState = filePresent ? "ready" : "missing",
   canShowInFolder = true,
-}: { filePresent?: boolean; canShowInFolder?: boolean } = {}): VideoOut {
+}: {
+  filePresent?: boolean
+  /** Wins over `filePresent`: "cannot_open" is a file the server isn't allowed to read. */
+  fileState?: VideoOut["file_state"]
+  canShowInFolder?: boolean
+} = {}): VideoOut {
   return {
     status: "ready",
     style: "3d",
@@ -288,8 +333,9 @@ export function madeVideo({
     failed_step: null,
     reason: null,
     video_path:
-      "/Users/owner/Downloads/Simone Videos/2026-12-06 How a piston engine works/How a piston engine works.mp4",
-    file_present: filePresent,
+      "/Users/owner/Library/Application Support/Simone/videos/2026-12-06 How a piston engine works/How a piston engine works.mp4",
+    file_present: fileState === "ready",
+    file_state: fileState,
     cost_usd: 1.3,
     cost_anthropic_usd: 1.2,
     cost_openrouter_usd: 0.1,
@@ -457,7 +503,8 @@ export function sampleScript(promptVersion: number): ScriptOut {
  */
 export function questionBrief(
   topic: string,
-  angle: QuestionOnBrief
+  angle: QuestionOnBrief,
+  answerIsChecked = false
 ): { brief: BriefDocOut; removedFacts: RemovedFactOut[] } {
   const { brief, removedFacts } = octopusBrief(topic)
   return {
@@ -471,6 +518,7 @@ export function questionBrief(
         text: "Two hearts push blood through the gills and the third sends it round the body, because their copper-based blood carries oxygen less well.",
         claim_ids: ["c1", "c2"],
       },
+      answer_is_checked: answerIsChecked,
     },
     removedFacts,
   }
@@ -501,6 +549,7 @@ export function octopusBrief(topic: string): {
       angle_question: null,
       angle_source: null,
       answer: null,
+      answer_is_checked: false,
       key_points: [
         {
           id: "k1",

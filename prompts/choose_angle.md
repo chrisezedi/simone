@@ -8,6 +8,8 @@ The scan is used only to choose the question. It shows what is out there and wha
 
 - It is answerable with facts, not opinion or taste. "Why did turnout fall?" can be answered from evidence; "Which party is best?" cannot.
 - It suits a 60 to 120 second video: one clear question with one main answer, not a list of everything about the subject. Narrow a broad subject to one thing worth knowing.
+- It has one answer, not one answer per case. Do not ask why things differ, what the different purposes, types or reasons were, or how many ways something was done: the honest answer to those is a list. For a made-up subject "Bridges", "Why were bridges built in such different styles?" gets a list; "How can a stone arch stand with nothing holding it together?" gets one answer.
+- It is about the subject as a whole, or the thing most people wonder about it, not one site, one specialist's theory or one recent find, unless the topic itself is that narrow.
 - Favour a question that is surprising, current or widely asked: something that runs against what people assume, something happening now (judged against <today>), or something many people want to know.
 - It must not rest on a premise the scan pages do not show. "Why did X ban Y?" needs a scan page saying X banned Y. If the scan does not show something happened, do not ask why it happened. When the scan is thin or unclear, ask a plainer question the pages do support.
 - It stays about the topic as given. Do not drift to a different subject that a page happened to mention.

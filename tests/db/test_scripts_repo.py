@@ -7,6 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
+from agents.scriptwriter.script_prompt import SCRIPT_RULES_PROMPT_NAME
 from core.db.briefs_repo import (
     Origin,
     complete_brief,
@@ -18,7 +19,6 @@ from core.db.briefs_repo import (
 )
 from core.db.scripts_repo import (
     SCRIPT_INTERRUPTED_REASON,
-    WRITE_SCRIPT_PROMPT_NAME,
     fail_script,
     finish_script,
     get_script_for_brief,
@@ -54,7 +54,9 @@ def script_rows(session: Session) -> list[tuple[str, str]]:
 
 
 def write_ready_script(session: Session, brief_id: str) -> None:
-    record_script_prompt_and_model(session, brief_id, prompt_version=7, model="openai/m")
+    record_script_prompt_and_model(
+        session, brief_id, prompt_name="scriptwriter/why_story", prompt_version=7, model="openai/m"
+    )
     assert finish_script(
         session,
         brief_id,
@@ -75,7 +77,7 @@ class TestScriptRowAddedWhenTheBriefIsSaved:
         script = get_script_for_brief(session, brief_id)
         assert script is not None
         assert script.status == "writing"
-        assert script.prompt_name == WRITE_SCRIPT_PROMPT_NAME
+        assert script.prompt_name == SCRIPT_RULES_PROMPT_NAME
         assert script.finished_at is None
 
     def test_an_experiment_brief_gets_no_script(self, session: Session) -> None:
@@ -202,7 +204,9 @@ class TestGuardedWrites:
         brief_id = make_finished_brief(session)
         assert fail_script(session, brief_id, reason=SCRIPT_INTERRUPTED_REASON)
 
-        assert not record_script_prompt_and_model(session, brief_id, prompt_version=1, model="m")
+        assert not record_script_prompt_and_model(
+            session, brief_id, prompt_name="scriptwriter/why_story", prompt_version=1, model="m"
+        )
         assert not finish_script(
             session,
             brief_id,
@@ -288,7 +292,9 @@ class TestStartOnRequest:
         self, session: Session
     ) -> None:
         brief_id = make_finished_brief(session)
-        record_script_prompt_and_model(session, brief_id, prompt_version=3, model="m")
+        record_script_prompt_and_model(
+            session, brief_id, prompt_name="scriptwriter/why_story", prompt_version=3, model="m"
+        )
         fail_script(
             session,
             brief_id,

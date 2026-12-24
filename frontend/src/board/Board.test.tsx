@@ -10,6 +10,7 @@ import {
   briefList,
   couldntFinishCard,
   failedChecksCard,
+  movedToIssues,
   readyCard,
   runningCard,
 } from "@/mocks/fixtures"
@@ -32,7 +33,7 @@ function serve(list: BriefListOut) {
   server.use(listHandler(list))
 }
 
-async function column(name: "Researching" | "Brief ready") {
+async function column(name: "Researching" | "Brief ready" | "Issues") {
   return screen.findByRole("region", { name })
 }
 
@@ -73,18 +74,20 @@ describe("Board", () => {
     expect(running.dataset.tone).toBe("orange")
     expect(within(running).getByTestId("icon-spinner")).toBeTruthy()
     expect(
-      within(running).getByText("Step 3 of 8: Extracting claims")
+      within(running).getByText("Step 3 of 10: Extracting claims")
     ).toBeTruthy()
     expect(within(running).getByText("Started 3 min ago")).toBeTruthy()
 
-    const failed = card(researching, "El nino")
+    // Research that didn't pass waits in Issues.
+    const issues = await column("Issues")
+    const failed = card(issues, "El nino")
     expect(failed.dataset.tone).toBe("red")
     expect(within(failed).getByTestId("icon-cross")).toBeTruthy()
     expect(within(failed).getByText("Failed checks")).toBeTruthy()
     expect(within(failed).getByText(REASONS.RETIRED)).toBeTruthy()
     expect(within(failed).getByText("9 facts")).toBeTruthy()
 
-    const couldnt = card(researching, "Lost cities")
+    const couldnt = card(issues, "Lost cities")
     expect(couldnt.dataset.tone).toBe("grey")
     expect(within(couldnt).getByTestId("icon-warning")).toBeTruthy()
     expect(within(couldnt).getByText("Couldn't finish")).toBeTruthy()
@@ -183,43 +186,28 @@ describe("Board", () => {
     expect(within(coral).getByText("Couldn't finish")).toBeTruthy()
   })
 
-  it("filters Researching by state, and shows unknown cards only under All", async () => {
-    server.use(
-      rawListHandler({
-        items: [
-          ...everyState.items,
-          {
-            ...briefItem({
-              id: "b_1",
-              topic: "Whale song",
-              card: readyCard(10),
-            }),
-            card: {
-              column: "researching",
-              state: "scripting",
-              step: null,
-              reason: null,
-              fact_count: null,
-            },
-          },
-        ],
-        next_cursor: null,
-      })
+  it("filters Issues by how research failed, and shows a card moved there only under All", async () => {
+    serve(
+      briefList([
+        ...everyState.items,
+        briefItem({
+          id: "b_1",
+          topic: "Whale song",
+          card: movedToIssues(readyCard(10)),
+        }),
+      ])
     )
     const user = userEvent.setup()
     renderWithQuery(<Board />)
 
-    const researching = await column("Researching")
-    await within(researching).findByText("Octopus brains")
+    const issues = await column("Issues")
+    await within(issues).findByText("El nino")
     const visible = () =>
-      within(researching)
+      within(issues)
         .queryAllByRole("article")
         .map((article) => article.getAttribute("aria-label"))
 
-    expect(visible()).toHaveLength(4)
-
-    await user.click(screen.getByRole("button", { name: "Running" }))
-    expect(visible()).toEqual([expect.stringMatching(/Octopus brains/)])
+    expect(visible()).toHaveLength(3)
 
     await user.click(screen.getByRole("button", { name: "Failed checks" }))
     expect(visible()).toEqual([expect.stringMatching(/El nino/)])
@@ -228,41 +216,51 @@ describe("Board", () => {
     expect(visible()).toEqual([expect.stringMatching(/Lost cities/)])
 
     await user.click(screen.getByRole("button", { name: "All" }))
-    expect(visible()).toHaveLength(4)
+    expect(visible()).toHaveLength(3)
 
-    // The filter never touches Brief ready.
-    await user.click(screen.getByRole("button", { name: "Running" }))
+    // The filter never touches Researching.
+    await user.click(screen.getByRole("button", { name: "Failed checks" }))
     expect(
-      within(await column("Brief ready")).getByText("Honey bees")
+      within(await column("Researching")).getByText("Octopus brains")
     ).toBeTruthy()
   })
 
-  it("says when the Researching filter matches nothing, and offers to show all", async () => {
+  it("says when the Issues filter matches nothing, and offers to show all", async () => {
     serve(
       briefList([
-        briefItem({ id: "b_2", topic: "Octopus brains", card: runningCard(3) }),
-        briefItem({ id: "b_1", topic: "Honey bees", card: readyCard(14) }),
+        briefItem({
+          id: "b_1",
+          topic: "Lost cities",
+          card: couldntFinishCard(REASONS.NOT_ENOUGH_SOURCES),
+        }),
       ])
     )
     const user = userEvent.setup()
     renderWithQuery(<Board />)
-    const researching = await column("Researching")
-    await within(researching).findByText("Octopus brains")
-    expect(within(researching).queryByText(/No topics match/)).toBeNull()
+    const issues = await column("Issues")
+    await within(issues).findByText("Lost cities")
+    expect(within(issues).queryByText(/No topics match/)).toBeNull()
 
     await user.click(screen.getByRole("button", { name: "Failed checks" }))
     expect(
-      within(researching).getByText("No topics match “Failed checks”")
+      within(issues).getByText("No topics match “Failed checks”")
     ).toBeTruthy()
-    expect(within(researching).queryByText("No topics yet")).toBeNull()
 
-    await user.click(
-      within(researching).getByRole("button", { name: "Show all" })
-    )
-    expect(within(researching).getByText("Octopus brains")).toBeTruthy()
+    await user.click(within(issues).getByRole("button", { name: "Show all" }))
+    expect(within(issues).getByText("Lost cities")).toBeTruthy()
     expect(
       screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")
     ).toBe("true")
+  })
+
+  it("has no filter in Researching, which only holds running research", async () => {
+    serve(everyState)
+    renderWithQuery(<Board />)
+    await within(await column("Researching")).findByText("Octopus brains")
+    expect(
+      screen.queryByRole("group", { name: "Filter Researching" })
+    ).toBeNull()
+    expect(screen.getByRole("group", { name: "Filter Issues" })).toBeTruthy()
   })
 
   it("explains empty columns", async () => {
@@ -318,13 +316,13 @@ describe("Board", () => {
 
       const researching = await column("Researching")
       expect(
-        await within(researching).findByText("Step 1 of 8: Planning")
+        await within(researching).findByText("Step 1 of 10: Planning")
       ).toBeTruthy()
 
       step = 2
       expect(
         await within(researching).findByText(
-          "Step 2 of 8: Searching sources",
+          "Step 2 of 10: Searching sources",
           {},
           { timeout: BOARD_POLL_MS + 2000 }
         )

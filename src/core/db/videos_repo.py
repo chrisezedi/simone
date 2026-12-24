@@ -2,7 +2,7 @@
 videos spec).
 
 A video's life: ``waiting`` (its turn in the one-worker video lane) -> ``making`` (on one of the
-eight 3D steps) -> ``ready`` (saved to Downloads) or ``failed`` (with the failed step and a
+eight 3D steps) -> ``ready`` (saved in the video library) or ``failed`` (with the failed step and a
 plain-words reason). A failed video is queued again by Retry, keeping its working folder and its
 cost so far. Every write while a video runs is guarded on the row still being ``making``, so a
 late write after it was stopped or swept changes nothing.
@@ -29,6 +29,7 @@ __all__ = [
     "VIDEO_STEPS_IN_ORDER",
     "VIDEO_STOPPED_REASON",
     "AnotherVideoIsMakingError",
+    "ReadyVideoFile",
     "ScriptToFilm",
     "VideoRecord",
     "VideoRequestOutcome",
@@ -43,8 +44,10 @@ __all__ = [
     "get_script_to_film",
     "get_video_for_brief",
     "interrupt_unfinished_videos",
+    "list_ready_video_files",
     "queue_new_video",
     "record_chapters",
+    "record_moved_video_file",
     "record_video_cost",
     "record_video_step",
     "request_video_stop",
@@ -193,6 +196,64 @@ def get_video_for_brief(session: Session, brief_id: str) -> VideoRecord | None:
     )
 
 
+@dataclass(frozen=True)
+class ReadyVideoFile:
+    """Where a finished video's file is, for moving it into the video library."""
+
+    brief_id: str
+    topic: str
+    style: VideoStyle
+    working_dir: str
+    video_path: str
+    file_bytes: int | None
+    credits: list[object] | None
+    finished_at: datetime | None
+
+
+def list_ready_video_files(session: Session) -> list[ReadyVideoFile]:
+    """Every finished video with a saved file, oldest first."""
+    rows = session.execute(
+        sa.select(
+            col(VideoRow.brief_id),
+            col(BriefRow.topic),
+            col(VideoRow.style),
+            col(VideoRow.working_dir),
+            col(VideoRow.video_path),
+            col(VideoRow.file_bytes),
+            col(VideoRow.credits),
+            col(VideoRow.finished_at),
+        )
+        .join(BriefRow, col(BriefRow.id) == col(VideoRow.brief_id))
+        .where(col(VideoRow.status) == "ready", col(VideoRow.video_path).is_not(None))
+        .order_by(col(VideoRow.id))
+    ).all()
+    return [
+        ReadyVideoFile(
+            brief_id=row.brief_id,
+            topic=row.topic,
+            style=_VIDEO_STYLE_BY_NAME[row.style],
+            working_dir=row.working_dir,
+            video_path=row.video_path,
+            file_bytes=row.file_bytes,
+            credits=row.credits,
+            finished_at=row.finished_at,
+        )
+        for row in rows
+    ]
+
+
+def record_moved_video_file(
+    session: Session, brief_id: str, *, folder_path: str, video_path: str
+) -> bool:
+    """A finished video's file now lives at ``video_path``; only a ``ready`` video is changed."""
+    statement = (
+        update(VideoRow)
+        .where(col(VideoRow.brief_id) == brief_id, col(VideoRow.status) == "ready")
+        .values(folder_path=folder_path, video_path=video_path, updated_at=sa.func.now())
+    )
+    return _run_and_commit(session, statement)
+
+
 def find_making_video_brief_id(session: Session) -> str | None:
     """The brief whose video is being made right now, if any."""
     found = session.execute(
@@ -266,6 +327,9 @@ def requeue_failed_video(session: Session, brief_id: str, *, more_usd: float) ->
 
 def _requeue_statement(brief_id: str, more_usd: float) -> sa.Update:
     spent = col(VideoRow.cost_anthropic_usd) + col(VideoRow.cost_openrouter_usd)
+    last_try_seconds = sa.func.coalesce(
+        sa.extract("epoch", col(VideoRow.finished_at) - col(VideoRow.started_at)), 0.0
+    )
     return (
         update(VideoRow)
         .where(col(VideoRow.brief_id) == brief_id, col(VideoRow.status) == "failed")
@@ -273,6 +337,8 @@ def _requeue_statement(brief_id: str, more_usd: float) -> sa.Update:
             status="waiting",
             failed_step=None,
             failure_reason=None,
+            earlier_tries_seconds=col(VideoRow.earlier_tries_seconds) + last_try_seconds,
+            started_at=sa.func.now(),
             finished_at=None,
             stop_requested=False,
             style="editorial",  # an old failed video is made again in the card look
@@ -419,11 +485,13 @@ def fail_video(
     openrouter_usd: float | None = None,
     langfuse_trace_id: str | None = None,
     only_if_waiting: bool = False,
+    ended_when_last_updated: bool = False,
 ) -> bool:
     """Mark a waiting or making video ``failed`` with a plain-words reason (only a waiting one
     with ``only_if_waiting``). The failed step is ``step``, else the step it was on, else (still
     waiting) the first step. ``False`` when it was neither. Costs or a trace id left out keep the
-    stored values."""
+    stored values. ``ended_when_last_updated`` ends it at its last sign of work, for a server that
+    was off for hours before it noticed."""
     values: dict[str, object] = {
         "status": "failed",
         "failed_step": sa.func.coalesce(
@@ -433,7 +501,7 @@ def fail_video(
         ),
         "current_step": None,
         "failure_reason": reason,
-        "finished_at": sa.func.now(),
+        "finished_at": col(VideoRow.updated_at) if ended_when_last_updated else sa.func.now(),
         "updated_at": sa.func.now(),
     }
     if anthropic_usd is not None and openrouter_usd is not None:
@@ -466,7 +534,9 @@ def interrupt_unfinished_videos(session: Session) -> list[str]:
     return [
         brief_id
         for brief_id in ids
-        if fail_video(session, brief_id, reason=VIDEO_INTERRUPTED_REASON)
+        if fail_video(
+            session, brief_id, reason=VIDEO_INTERRUPTED_REASON, ended_when_last_updated=True
+        )
     ]
 
 

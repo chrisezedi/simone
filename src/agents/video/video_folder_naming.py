@@ -1,4 +1,4 @@
-"""Names for the Downloads folder a finished video is saved in (ADR 0038).
+"""Names for the video library folder a finished video is saved in (ADR 0038).
 
 ``<videos_dir>/<YYYY-MM-DD> <safe topic>/``, holding ``<safe topic>.mp4`` and ``credits.txt``.
 A second video of the same topic on the same day gets " (2)", then " (3)", and so on.

@@ -112,6 +112,18 @@ class BriefRow(SQLModel, table=True):
         default=None,
         sa_column=sa.Column(sa.Text, sa.ForeignKey("briefs.id", ondelete="SET NULL")),
     )
+    # When the owner pressed Move to Issues on the board; NULL while the card is not in Issues.
+    # Set once: pressing it again keeps the first time.
+    moved_to_issues_at: datetime | None = Field(
+        default=None, sa_column=sa.Column(sa.DateTime(timezone=True))
+    )
+    # The owner's one note on the card, for Claude to read when asked; NULL when there is none
+    # (an empty note is saved as NULL). ``owner_note_addressed``: the owner ticked Addressed.
+    owner_note: str | None = Field(default=None, sa_type=sa.Text)
+    owner_note_addressed: bool = Field(
+        default=False,
+        sa_column=sa.Column(sa.Boolean, server_default=sa.false(), nullable=False),
+    )
     created_at: datetime = Field(sa_column=_timestamp())
     updated_at: datetime = Field(sa_column=_timestamp())
 
@@ -242,7 +254,7 @@ class ScriptRow(SQLModel, table=True):
         default=None, sa_column=sa.Column(JSONB(none_as_null=True))
     )
     storyboard_markdown: str | None = Field(default=None, sa_type=sa.Text)
-    prompt_name: str = Field(sa_type=sa.Text)  # "scriptwriter/write_script"
+    prompt_name: str = Field(sa_type=sa.Text)  # names every prompt file the script was written with
     prompt_version: int | None = None  # set once the job has fetched the prompt
     model: str | None = Field(default=None, sa_type=sa.Text)  # set when the job starts writing
     failure_reason: str | None = Field(default=None, sa_type=sa.Text)  # plain words; iff failed
@@ -323,7 +335,7 @@ class VideoRow(SQLModel, table=True):
     failed_step: str | None = Field(default=None, sa_column=sa.Column(video_step))  # iff failed
     failure_reason: str | None = Field(default=None, sa_type=sa.Text)  # plain words; iff failed
     working_dir: str = Field(sa_type=sa.Text)  # the hidden working folder for this brief
-    # The Downloads folder once the Saving step has made it; reused when Saving is retried.
+    # No longer written: the video library folder is in ``folder_path`` (kept for old rows).
     saved_folder_path: str | None = Field(default=None, sa_type=sa.Text)
     folder_path: str | None = Field(default=None, sa_type=sa.Text)  # iff ready
     video_path: str | None = Field(default=None, sa_type=sa.Text)  # iff ready
@@ -363,6 +375,9 @@ class VideoRow(SQLModel, table=True):
         sa_column=sa.Column(sa.Boolean, server_default=sa.false(), nullable=False),
     )
     render_seconds: float | None = Field(default=None, sa_column=sa.Column(sa.Float))
+    earlier_tries_seconds: float = Field(  # how long the tries before the latest one worked
+        default=0.0, sa_column=sa.Column(sa.Float, server_default="0", nullable=False)
+    )
     file_bytes: int | None = Field(default=None, sa_column=sa.Column(sa.BigInteger))
     langfuse_trace_id: str | None = Field(default=None, sa_type=sa.Text)
     started_at: datetime = Field(sa_column=_timestamp())

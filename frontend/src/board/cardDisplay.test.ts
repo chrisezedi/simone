@@ -5,6 +5,7 @@ import { runningCard } from "@/mocks/fixtures"
 import {
   badgeText,
   boardSummary,
+  type BoardCounts,
   cardLabel,
   columnFor,
   displayFor,
@@ -111,7 +112,7 @@ describe("displayFor", () => {
 
 describe("badgeText", () => {
   it("says the step while running", () => {
-    expect(badgeText(runningCard(3))).toBe("Step 3 of 8: Extracting claims")
+    expect(badgeText(runningCard(3))).toBe("Step 3 of 10: Extracting claims")
   })
 
   it("says Waiting to start while running with no step yet", () => {
@@ -122,7 +123,7 @@ describe("badgeText", () => {
 describe("cardLabel", () => {
   it("names the topic, the state and the step for screen readers", () => {
     expect(cardLabel("Tides", runningCard(3))).toBe(
-      "Tides: running, step 3 of 8, Extracting claims"
+      "Tides: running, step 3 of 10, Extracting claims"
     )
     expect(cardLabel("Tides", runningCard(null))).toBe(
       "Tides: running, waiting to start"
@@ -136,18 +137,77 @@ describe("cardLabel", () => {
   })
 })
 
+/** Board counts with every column empty, overridden by `some`. */
+function counts(some: Partial<BoardCounts>): BoardCounts {
+  return {
+    researching: 0,
+    briefsReady: 0,
+    scriptsReady: 0,
+    videosBeingMade: 0,
+    videosReady: 0,
+    published: 0,
+    inIssues: 0,
+    ...some,
+  }
+}
+
 describe("boardSummary", () => {
+  it("counts published videos and cards in Issues, only when there are some", () => {
+    expect(
+      boardSummary(counts({ researching: 1, published: 2, inIssues: 1 }))
+    ).toBe(
+      "1 researching, 0 briefs ready, 0 scripts ready, 2 published, 1 in Issues"
+    )
+    expect(boardSummary(counts({ inIssues: 1 }))).toBe(
+      "0 researching, 0 briefs ready, 0 scripts ready, 1 in Issues"
+    )
+  })
+
   it("says what's on the board in plain words, plural only when needed", () => {
-    expect(boardSummary(2, 1, 1)).toBe(
-      "2 researching, 1 brief ready, 1 script ready"
-    )
-    expect(boardSummary(1, 3, 2)).toBe(
-      "1 researching, 3 briefs ready, 2 scripts ready"
-    )
-    expect(boardSummary(4, 0, 0)).toBe(
-      "4 researching, 0 briefs ready, 0 scripts ready"
-    )
-    expect(boardSummary(0, 0, 0)).toBe("Nothing on the board yet")
+    expect(
+      boardSummary(
+        counts({
+          researching: 2,
+          briefsReady: 1,
+          scriptsReady: 1,
+          videosBeingMade: 0,
+          videosReady: 0,
+        })
+      )
+    ).toBe("2 researching, 1 brief ready, 1 script ready")
+    expect(
+      boardSummary(
+        counts({
+          researching: 1,
+          briefsReady: 3,
+          scriptsReady: 2,
+          videosBeingMade: 0,
+          videosReady: 0,
+        })
+      )
+    ).toBe("1 researching, 3 briefs ready, 2 scripts ready")
+    expect(
+      boardSummary(
+        counts({
+          researching: 4,
+          briefsReady: 0,
+          scriptsReady: 0,
+          videosBeingMade: 0,
+          videosReady: 0,
+        })
+      )
+    ).toBe("4 researching, 0 briefs ready, 0 scripts ready")
+    expect(
+      boardSummary(
+        counts({
+          researching: 0,
+          briefsReady: 0,
+          scriptsReady: 0,
+          videosBeingMade: 0,
+          videosReady: 0,
+        })
+      )
+    ).toBe("Nothing on the board yet")
   })
 })
 
@@ -239,6 +299,10 @@ describe("videos on the card", () => {
     }
     expect(isCardColumn("video_ready")).toBe(true)
     expect(columnFor("video_ready", "video_ready")).toBe("video_ready")
+    expect(isCardColumn("published")).toBe(true)
+    expect(columnFor("published", "video_ready")).toBe("published")
+    expect(isCardColumn("issues")).toBe(true)
+    expect(columnFor("issues", "failed_checks")).toBe("issues")
   })
 
   it("polls while a video waits or is being made, but they don't take a research slot", () => {
@@ -286,15 +350,41 @@ describe("videos on the card", () => {
   })
 
   it("counts videos being made and ready in the summary, only when there are some", () => {
-    expect(boardSummary(1, 0, 2, 1, 3)).toBe(
+    expect(
+      boardSummary(
+        counts({
+          researching: 1,
+          briefsReady: 0,
+          scriptsReady: 2,
+          videosBeingMade: 1,
+          videosReady: 3,
+        })
+      )
+    ).toBe(
       "1 researching, 0 briefs ready, 2 scripts ready, 1 video being made, 3 videos ready"
     )
-    expect(boardSummary(0, 0, 0, 0, 1)).toBe(
-      "0 researching, 0 briefs ready, 0 scripts ready, 1 video ready"
-    )
-    expect(boardSummary(0, 1, 0, 0, 0)).toBe(
-      "0 researching, 1 brief ready, 0 scripts ready"
-    )
+    expect(
+      boardSummary(
+        counts({
+          researching: 0,
+          briefsReady: 0,
+          scriptsReady: 0,
+          videosBeingMade: 0,
+          videosReady: 1,
+        })
+      )
+    ).toBe("0 researching, 0 briefs ready, 0 scripts ready, 1 video ready")
+    expect(
+      boardSummary(
+        counts({
+          researching: 0,
+          briefsReady: 1,
+          scriptsReady: 0,
+          videosBeingMade: 0,
+          videosReady: 0,
+        })
+      )
+    ).toBe("0 researching, 1 brief ready, 0 scripts ready")
   })
 })
 

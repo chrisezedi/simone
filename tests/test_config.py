@@ -185,17 +185,24 @@ def test_reviewer_is_a_different_model_family_from_the_writer() -> None:
     """Owner decision (2026-11-24): the reviewer must not review its own family's work."""
     reflect = PINS.steps["reflect"]
     assert reflect.model == "google/gemini-4-argon"
-    assert reflect.provider == "google-ai-studio"
+    assert reflect.provider == "google-vertex/global"
     assert reflect.reasoning_effort == "medium"
     assert reflect.model.split("/")[0] != PINS.steps["synthesize"].model.split("/")[0]
     assert PINS.embedding_model == "openai/text-embedding-3-small"
     assert PINS.exa == {"type": "auto", "num_results": 5, "max_characters": 20000}
 
 
-def test_the_scriptwriter_writes_with_simones_writer_model_at_medium_effort() -> None:
+def test_the_main_answer_steps_use_the_models_of_the_steps_they_sit_beside() -> None:
+    """Choosing the main answer thinks like the brief's writer; the second searches are written
+    like the first (owner decision, 2026-12-16)."""
+    assert PINS.steps["choose_main_answer"] == PINS.steps["synthesize"]
+    assert PINS.steps["enriching_queries"] == PINS.steps["target_queries"]
+
+
+def test_the_scriptwriter_writes_with_claude_opus_at_medium_effort() -> None:
     write_script_pin = SCRIPTWRITER_PINS.steps["write_script"]
-    assert write_script_pin.model == "openai/gpt-6.2-sol"
-    assert write_script_pin.provider == "openai"
+    assert write_script_pin.model == "anthropic/claude-opus-5.5"
+    assert write_script_pin.provider == "anthropic"
     assert write_script_pin.reasoning_effort == "medium"
 
 
@@ -282,7 +289,8 @@ def test_database_url_helpers_read_dotenv_file(
 def test_video_folders_and_render_limit_have_defaults() -> None:
     settings = load_settings(REQUIRED)
     home = Path.home()
-    assert settings.videos_dir == home / "Downloads" / "Simone Videos"
+    # The video library sits in Simone's own folder: macOS can block reading ~/Downloads.
+    assert settings.videos_dir == home / "Library" / "Application Support" / "Simone" / "videos"
     assert settings.video_work_dir == (
         home / "Library" / "Application Support" / "Simone" / "video-work"
     )

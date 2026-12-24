@@ -111,8 +111,9 @@ class ScriptForm(BaseModel):
     )
     answer: str = Field(
         description=(
-            "One plain sentence that answers the topic's question, using only the brief's "
-            "facts. If the facts can't answer it, say that the brief can't answer it."
+            "One plain sentence that answers the question, using only the brief's facts: the "
+            "brief's main answer when it has one. If the facts can't answer the question, say "
+            "that the brief can't answer it."
         )
     )
     closing_line: str = Field(

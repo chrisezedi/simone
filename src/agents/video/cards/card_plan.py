@@ -51,6 +51,7 @@ MOST_SUB_LINE_WORDS = 6
 MOST_CAPTION_KEY_WORDS = 3
 MOST_NUMBER_CARDS = 3
 MOST_KEY_CARDS = 4
+MOST_HIDDEN_PROCESS_CARDS = 3  # each is an animated diagram, which costs about $0.35
 CARDS_PER_TEXT_CARD = 3  # at most one card in three is a text card
 SHORTEST_CARD_SECONDS = 1.2
 CARD_LEAD_IN_SECONDS = 0.1  # a card shows just before its first word is said
@@ -124,9 +125,20 @@ class PlannedCard(BaseModel):
         description="For a number card, the short line under the number, e.g. 'homes'; empty "
         "for other cards."
     )
+    # Answered before the search, so the search names the right kind of thing. Only the planner
+    # uses it; None on a plan repaired by code.
+    picture_subject: TextOrNone = Field(
+        description="For a photo card, what its picture must show: 'person', 'animal', 'place' "
+        "or 'thing', then which one exactly in this video's story, e.g. 'thing: the hull of a "
+        "wooden ship'; empty for other cards."
+    )
     photo_search: TextOrNone = Field(
         description="For a photo card, 2 to 5 words to search for a real photo; empty for "
         "other cards."
+    )
+    backup_photo_search: TextOrNone = Field(
+        description="For a photo card, 2 to 5 words to search for the next closest real thing, "
+        "shown when no free photo of photo_search exists; empty for other cards."
     )
     arrow_part: TextOrNone = Field(
         description="For a photo card, a part the line names that is clearly visible in the "
@@ -139,6 +151,13 @@ class PlannedCard(BaseModel):
     named_place_or_person: TextOrNone = Field(
         description="The real place or person the line or the photo search names, e.g. "
         "'Hoover Dam', or 'Nigeria' for 'dam spillway Nigeria'; empty if none."
+    )
+    # Set only when no camera could film what the card explains: an animated diagram then shows
+    # it, and photo_search is what is shown if that diagram doesn't work out.
+    hidden_process: TextOrNone = Field(
+        description="For a photo card whose line explains something no camera could film, what "
+        "the viewer must understand from its animated diagram, in 1 to 3 sentences; empty for "
+        "every other card."
     )
     shows_border_or_map: bool = Field(
         description="True when the card is about a border, a country's shape or a map."
@@ -307,6 +326,7 @@ def find_card_plan_problems(
         *_id_problems(plan),
         *_kind_count_problems(plan),
         *_key_card_problems(plan),
+        *_hidden_process_problems(plan),
     ]
     for card in plan.cards:
         problems.extend(_card_word_problems(card, script))
@@ -414,6 +434,35 @@ def _key_card_problems(plan: CardPlan) -> list[str]:
         for card in key_cards
         if card.kind != "photo"
     )
+    return problems
+
+
+def _hidden_process_problems(plan: CardPlan) -> list[str]:
+    """Only a few photo cards may explain something no camera could film, and never with an
+    arrow, or in the pile of photos at the end."""
+    explaining = [card for card in plan.cards if card.hidden_process]
+    problems: list[str] = []
+    if len(explaining) > MOST_HIDDEN_PROCESS_CARDS:
+        problems.append(
+            f"There are {len(explaining)} cards with a hidden process; at most "
+            f"{MOST_HIDDEN_PROCESS_CARDS} are allowed."
+        )
+    for card in explaining:
+        if card.kind != "photo":
+            problems.append(
+                f"Card '{card.id}' has a hidden process but is a {card.kind} card; only photo "
+                "cards may have one."
+            )
+        elif card.arrow_part is not None:
+            problems.append(
+                f"Card '{card.id}' has both a hidden process and an arrow part; leave the arrow "
+                "part empty."
+            )
+        if card.key:
+            problems.append(
+                f"Card '{card.id}' has a hidden process, so it can't be a key card: only "
+                "photos fan out at the end."
+            )
     return problems
 
 
@@ -532,7 +581,9 @@ def repair_card_plan(
     5. words not in the lines are dropped (a card left with no caption key word gets its
        first content word), and a photo card with no search searches by its headline;
     6. only photo cards stay key, and only the first 4;
-    7. broken parts are rebuilt evenly, and a broken title becomes the topic, upper-cased and
+    7. only photo cards keep a hidden process, only the first 3, and none keeps an arrow or
+       stays key;
+    8. broken parts are rebuilt evenly, and a broken title becomes the topic, upper-cased and
        cut to 4 words (the first 4 content words of the lines when the topic has no words).
     A plan whose cards don't cover the frames is not touched by step 1 (the step fails). The
     plan given is never changed."""
@@ -545,6 +596,7 @@ def repair_card_plan(
     cards = _with_text_cards_capped(cards)
     cards = [_with_words_from_lines(card, script) for card in cards]
     cards = _with_key_cards_capped(cards)
+    cards = _with_hidden_processes_capped(cards)
     return CardPlan(
         title=_repaired_title(plan.title, topic, script),
         parts=_repaired_parts(plan.parts, len(script.frames)),
@@ -681,6 +733,24 @@ def _with_key_cards_capped(cards: Sequence[PlannedCard]) -> list[PlannedCard]:
         if stays_key:
             keys_kept += 1
         capped.append(card if card.key == stays_key else card.model_copy(update={"key": False}))
+    return capped
+
+
+def _with_hidden_processes_capped(cards: Sequence[PlannedCard]) -> list[PlannedCard]:
+    """Only photo cards keep a hidden process, and only the first three of them; the others
+    show a photo. A card that keeps one has no arrow and isn't key."""
+    capped: list[PlannedCard] = []
+    processes_kept = 0
+    for card in cards:
+        if card.hidden_process:
+            if card.kind == "photo" and processes_kept < MOST_HIDDEN_PROCESS_CARDS:
+                processes_kept += 1
+                card = card.model_copy(
+                    update={"arrow_part": None, "arrow_draw_word": None, "key": False}
+                )
+            else:
+                card = card.model_copy(update={"hidden_process": None})
+        capped.append(card)
     return capped
 
 

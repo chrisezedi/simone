@@ -10,6 +10,7 @@ import {
   briefItem,
   briefList,
   couldntFinishCard,
+  failedChecksCard,
   octopusBrief,
   ownerQuestion,
   questionBrief,
@@ -99,6 +100,21 @@ describe("the question on the card", () => {
     expect(within(card).getByText("Simone's angle:")).toBeTruthy()
   })
 
+  it("shows the ready-made reason when the main answer didn't hold up", async () => {
+    const reason = `${REASONS.MAIN_ANSWER_FAILED}: ${SIMONES}`
+    serve([
+      briefItem({
+        id: "b_1",
+        topic: "Spanish election",
+        card: failedChecksCard(reason, null, simonesAngle(SIMONES)),
+      }),
+    ])
+    renderWithQuery(<BoardPage />)
+    const card = await cardFor("Spanish election")
+    expect(within(card).getByText(reason)).toBeTruthy()
+    expect(within(card).getByText("Simone's angle:")).toBeTruthy()
+  })
+
   it("shows no question on an old brief", async () => {
     serve([briefItem({ id: "b_1", topic: "El nino", card: readyCard(9) })])
     renderWithQuery(<BoardPage />)
@@ -108,8 +124,13 @@ describe("the question on the card", () => {
   })
 })
 
+/** The summary label above an answer shown in the panel's summary list. */
+function answerLabel(answer: HTMLElement): string | null {
+  return answer.closest("dd")?.previousElementSibling?.textContent ?? null
+}
+
 describe("the question in the panel", () => {
-  it("leads a passed brief with the question, then the answer, before the summary", async () => {
+  it("leads a passed brief with the question, and shows the answer under it in the summary", async () => {
     const item = briefItem({
       id: "b_1",
       topic: "Octopus hearts",
@@ -124,18 +145,34 @@ describe("the question in the panel", () => {
     const panel = await openPanel(item.topic)
 
     const answer = await within(panel).findByText(/^Two hearts push blood/)
+    // The answer is in the summary, labelled under the angle (owner, 2026-12-24).
+    expect(answerLabel(answer)).toBe("Answer")
     const headings = within(panel)
       .getAllByRole("heading")
       .map((heading) => heading.textContent)
     expect(headings.indexOf("Simone's angle")).toBeGreaterThan(-1)
-    expect(headings.indexOf("Simone's angle")).toBeLessThan(
-      headings.indexOf("Answer")
-    )
-    expect(headings.indexOf("Answer")).toBeLessThan(headings.indexOf("Summary"))
     expect(headings).not.toContain("Angle")
-    expect(answer).toBeTruthy()
     // The question is in the panel's summary part too, labelled.
     expect(within(panel).getAllByText(SIMONES).length).toBeGreaterThan(0)
+  })
+
+  it("labels a checked answer the Main answer", async () => {
+    const item = briefItem({
+      id: "b_1",
+      topic: "Octopus hearts",
+      card: readyCard(3, simonesAngle(SIMONES)),
+    })
+    const { brief, removedFacts } = questionBrief(
+      item.topic,
+      simonesAngle(SIMONES),
+      true
+    )
+    serve([item], { b_1: briefDetail(item, brief, removedFacts) })
+    renderWithQuery(<BoardPage />)
+    const panel = await openPanel(item.topic)
+
+    const answer = await within(panel).findByText(/^Two hearts push blood/)
+    expect(answerLabel(answer)).toBe("Main answer")
   })
 
   it("labels the owner's own question as theirs", async () => {

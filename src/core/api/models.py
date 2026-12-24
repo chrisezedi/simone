@@ -2,12 +2,21 @@
 
 from datetime import datetime
 from decimal import Decimal
-from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 
+from agents.research.pipeline.check_main_answer import MAIN_ANSWER_FAILED
 from agents.research.pipeline.gate import MIN_VERIFIED
+from agents.research.pipeline.main_answer import ANSWER_CLAIM_ID
 from agents.research.pipeline.schemas import (
     AngleSource,
     Cited,
@@ -37,6 +46,7 @@ from core.db.videos_repo import (
     VideoStopOutcome,
     VideoStyle,
 )
+from core.finished_video_store import VideoFileState, video_file_state_on_this_computer
 
 TOPIC_MIN = 1
 TOPIC_MAX = 200
@@ -54,6 +64,21 @@ class CreateBriefRequest(BaseModel):
         if not TOPIC_MIN <= len(trimmed) <= TOPIC_MAX:
             raise ValueError(TOPIC_ERROR)
         return trimmed
+
+
+OWNER_NOTE_MAX_CHARACTERS = 5000  # after trimming
+NOTE_TOO_LONG = f"A note can be at most {OWNER_NOTE_MAX_CHARACTERS} characters."
+INVALID_NOTE_REQUEST = "A note needs its text and whether it was addressed."
+
+
+class OwnerNoteRequest(BaseModel):
+    """The owner's note on a card (``PUT /briefs/{id}/note``). The text is trimmed before its
+    length is checked; empty text clears the note."""
+
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=OWNER_NOTE_MAX_CHARACTERS)
+    ]
+    addressed: bool
 
 
 class CreateBriefResponse(BaseModel):
@@ -248,6 +273,7 @@ class BriefDocOut(BaseModel):
     angle_question: str | None
     angle_source: AngleSource | None
     answer: Cited | None
+    answer_is_checked: bool  # the judges checked the answer (never on an old brief)
 
 
 class RemovedFactOut(BaseModel):
@@ -296,10 +322,12 @@ def _snapshot(row: VerdictRow) -> _Snapshot | None:
 
 
 def _judge_rows_by_fact(rows: list[VerdictRow]) -> dict[str, list[VerdictRow]]:
-    """Judge rows grouped by fact id, in the order they were saved. Code rows are ignored."""
+    """Judge rows grouped by fact id, in the order they were saved. Code rows are ignored, and so
+    are the main answer's own rows: its sentence is not a fact, so it is never counted or listed
+    as one."""
     grouped: dict[str, list[VerdictRow]] = {}
     for row in rows:
-        if row.source == "judge" and row.claim_id is not None:
+        if row.source == "judge" and row.claim_id not in (None, ANSWER_CLAIM_ID):
             grouped.setdefault(row.claim_id, []).append(row)
     return grouped
 
@@ -392,7 +420,11 @@ def unsure_facts(record: BriefRecord) -> list[UnsureFactOut]:
 
 
 def fact_check_counts(record: BriefRecord) -> FactCheckCountsOut | None:
-    """The judged facts counted by outcome, or ``None`` when no fact was judged."""
+    """The judged facts counted by outcome, or ``None`` when no fact was judged. Also ``None``
+    when the main answer failed its check: only its 1 to 3 facts were judged then, so a count
+    next to the minimum would name the wrong reason."""
+    if record.error_detail == MAIN_ANSWER_FAILED:
+        return None
     by_fact = _judge_rows_by_fact(record.verdicts)
     if not by_fact:
         return None
@@ -438,6 +470,7 @@ def brief_doc(brief: GatedBrief, verdicts: list[VerdictRow]) -> BriefDocOut:
         angle_question=brief.angle_question,
         angle_source=brief.angle_source,
         answer=brief.answer,
+        answer_is_checked=brief.answer_is_checked,
     )
 
 
@@ -504,7 +537,10 @@ class VideoOut(BaseModel):
     failed_step: VideoStep | None  # where it stopped, when it failed
     reason: str | None  # plain words, when it failed
     video_path: str | None  # where it was saved, once ready
-    file_present: bool  # a ready video's file is still where it was saved
+    file_present: bool  # a ready video's file is still where it was saved, and can be opened
+    # "ready" (it plays), "missing" (moved or deleted), or "cannot_open" (there, but the server
+    # isn't allowed to read it); "missing" too while the video isn't made.
+    file_state: VideoFileState
     cost_usd: float  # the total across every try
     cost_anthropic_usd: float  # paid from the Anthropic credit (through OpenRouter's BYOK)
     cost_openrouter_usd: float  # paid from the OpenRouter balance
@@ -529,6 +565,11 @@ class VideoOut(BaseModel):
         # and the panel agrees with the card.
         openrouter_dollars = record.cost_openrouter_usd + (post_draft_cost_usd or Decimal(0))
         total_dollars = record.cost_anthropic_usd + openrouter_dollars
+        file_state: VideoFileState = (
+            "missing"
+            if record.video_path is None
+            else video_file_state_on_this_computer(record.video_path)
+        )
         return cls(
             status=record.status,
             style=record.style,
@@ -538,7 +579,8 @@ class VideoOut(BaseModel):
             failed_step=record.failed_step,
             reason=record.failure_reason,
             video_path=record.video_path,
-            file_present=record.video_path is not None and Path(record.video_path).is_file(),
+            file_present=file_state == "ready",
+            file_state=file_state,
             cost_usd=dollars_as_shown(total_dollars),
             cost_anthropic_usd=float(record.cost_anthropic_usd),
             cost_openrouter_usd=float(openrouter_dollars),

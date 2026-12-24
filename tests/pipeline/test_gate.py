@@ -8,13 +8,17 @@ import pytest
 
 from agents.research.pipeline.gate import (
     FactResult,
+    FactRun,
     GateJudges,
     GateResult,
     JudgeVerdict,
     JudgeVerdictValue,
+    factual_verdict_for_text,
+    judge_fact_with_both_judges,
     outcome_for,
     run_gate,
 )
+from agents.research.pipeline.jev import sentence_wording_id
 from agents.research.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
 from core.costs import metered
 from core.llm.errors import LLMCallError
@@ -304,3 +308,146 @@ def test_an_answer_citing_only_kept_facts_stays() -> None:
     assert result.brief is not None
     assert result.brief.answer == brief.answer
     assert "answer" not in result.deleted_elements
+
+
+def test_a_checked_answer_that_stays_is_still_marked_checked() -> None:
+    brief = question_brief().model_copy(
+        update={
+            "answer": Cited(text="Tea has caffeine.", claim_ids=["C1"]),
+            "answer_is_checked": True,
+        }
+    )
+    result = run(brief, judges(FakeJudgeLLM(verdicts={PLANTED: "fail"})))
+    assert result.brief is not None
+    assert result.brief.answer_is_checked is True
+
+
+def test_a_deleted_answer_is_no_longer_marked_checked() -> None:
+    brief = question_brief().model_copy(update={"answer_is_checked": True})
+    result = run(brief, judges(FakeJudgeLLM(verdicts={PLANTED: "fail"})))
+    assert result.brief is not None
+    assert (result.brief.answer, result.brief.answer_is_checked) == (None, False)
+
+
+# --- one fact, both judges (the main answer's check reuses this) --------------------------------
+
+
+def judge_one(claim_to_judge: Claim, j: GateJudges) -> FactRun:
+    brief = make_brief()
+    return judge_fact_with_both_judges(
+        claim_to_judge,
+        publishers={s.id: s.publisher for s in brief.sources},
+        topic=TOPIC,
+        pages=pages_for(brief),
+        judges=j,
+    )
+
+
+def test_one_fact_passing_both_judges_is_kept() -> None:
+    run_of_one = judge_one(claim(1), judges())
+    assert run_of_one.error_detail is None
+    assert run_of_one.result.claim == claim(1)
+    assert run_of_one.result.outcome == "kept"
+    assert run_of_one.result.m2 is not None and run_of_one.result.m2.verdict == "pass"
+    assert run_of_one.result.m3 is not None and run_of_one.result.m3.verdict == "pass"
+
+
+def test_one_fact_failing_the_truth_judge_is_removed() -> None:
+    j = judges(llm=FakeJudgeLLM(verdicts={"fact number 2": "fail"}))
+    assert judge_one(claim(2), j).result.outcome == "removed"
+
+
+def test_one_fact_with_a_judge_outage_comes_back_with_the_error_not_raised() -> None:
+    j = judges(jev=FakeJev(errors={"fact number 1"}))
+    run_of_one = judge_one(claim(1), j)
+    assert run_of_one.error_detail == "jev: http 503"
+    assert run_of_one.result.outcome is None
+
+
+def test_the_truth_judge_can_be_asked_about_any_text_such_as_a_sentence() -> None:
+    llm = FakeJudgeLLM(verdicts={"A plain sentence.": "fail"})
+    verdict = factual_verdict_for_text("answer", "A plain sentence.", TOPIC, judges(llm=llm))
+    assert (verdict.criterion, verdict.verdict) == ("M3", "fail")
+    assert llm.asked == ["A plain sentence."]
+
+
+def test_the_truth_judge_refusing_a_text_gives_no_verdict_instead_of_raising() -> None:
+    refusal = LLMCallError("judge_true", "refusal", "refused")
+    llm = FakeJudgeLLM(errors={"A plain sentence.": refusal})
+    verdict = factual_verdict_for_text("answer", "A plain sentence.", TOPIC, judges(llm=llm))
+    assert verdict.verdict is None
+
+
+# --- facts already judged with the main answer --------------------------------------------------
+
+
+def judged_earlier(n: int) -> FactResult:
+    """Fact ``n`` as the main answer's check judged it: both judges passed it."""
+    fact = claim(n)
+    judged = judge_fact_with_both_judges(
+        fact, publishers={}, topic=TOPIC, pages=pages_for(make_brief()), judges=judges()
+    )
+    return judged.result
+
+
+def test_a_fact_judged_with_the_main_answer_is_not_judged_again() -> None:
+    llm, jev, search = FakeJudgeLLM(), FakeJev(), FakeJudgeSearch()
+    brief = make_brief()
+    earlier = judged_earlier(1)
+    result = run_gate(
+        brief,
+        topic=TOPIC,
+        pages=pages_for(brief),
+        judges=judges(llm, jev, search),
+        already_judged={"C1": earlier},
+    )
+    assert "fact number 1" not in llm.asked and "fact number 1" not in jev.asked
+    assert len(search.asked) == 9
+    assert [f.claim.id for f in result.facts] == [c.id for c in brief.claims]
+    reused = by_id(result)["C1"]
+    assert (reused.m2, reused.m3, reused.outcome) == (earlier.m2, earlier.m3, "kept")
+
+
+def test_an_earlier_verdict_stands_when_the_fact_gained_a_quote_and_a_credit() -> None:
+    brief = make_brief()
+    credited = brief.claims[0].model_copy(
+        update={
+            "text": "According to X, fact number 1",
+            "quotes": [*brief.claims[0].quotes, Quote(source_id="S2", text="never on the page")],
+            "source_ids": ["S1", "S2"],
+            "disputed": True,
+        }
+    )
+    changed = brief.model_copy(update={"claims": [credited, *brief.claims[1:]]})
+    llm = FakeJudgeLLM(verdicts={credited.text: "fail"})
+    result = run_gate(
+        changed,
+        topic=TOPIC,
+        pages=pages_for(brief),
+        judges=judges(llm),
+        already_judged={"C1": judged_earlier(1)},
+    )
+    assert result.ending == "passed"
+    assert by_id(result)["C1"].claim == credited  # as it is in the brief
+    assert by_id(result)["C1"].outcome == "kept"
+
+
+def test_earlier_verdicts_count_towards_the_minimum_and_are_kept_on_an_error() -> None:
+    brief = make_brief()
+    outage = LLMCallError("judge_true", "http", "down", 503)
+    result = run_gate(
+        brief,
+        topic=TOPIC,
+        pages=pages_for(brief),
+        judges=judges(FakeJudgeLLM(errors={"fact number 2": outage})),
+        max_parallel=1,
+        already_judged={"C9": judged_earlier(9)},
+    )
+    assert result.ending == "error"
+    assert by_id(result)["C9"].outcome == "kept"
+
+
+def test_the_sentence_question_is_one_of_the_judge_versions_recorded() -> None:
+    m2 = run(make_brief(), judges()).judged_with["M2"]
+    assert isinstance(m2, dict)
+    assert m2["sentence_wording"] == sentence_wording_id()

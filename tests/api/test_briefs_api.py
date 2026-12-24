@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from pydantic import JsonValue
 from sqlmodel import Session
 
+from agents.research.pipeline.check_main_answer import MAIN_ANSWER_FAILED
 from agents.research.pipeline.run import PipelineRunner, run_stub_pipeline
 from agents.research.pipeline.schemas import GatedBrief
 from core.api.app import BoardScriptWriter, create_app
@@ -139,6 +140,12 @@ def client(session: object, migrated_engine: sa.Engine) -> Iterator[TestClient]:
     """A client with a no-op runner on a clean (truncated) test database."""
     with client_for(migrated_engine) as test_client:
         yield test_client
+
+
+def without_times(card: JsonValue) -> dict[str, JsonValue]:
+    """The card without how long each stage took, which is different on every run."""
+    assert isinstance(card, dict) and "times" in card
+    return {name: value for name, value in card.items() if name != "times"}
 
 
 class TestPostBriefs:
@@ -370,8 +377,8 @@ class TestStartupCleanup:
         assert (body["status"], body["passed"], body["error_detail"]) == (
             "error", None, "interrupted",
         )  # fmt: skip
-        assert body["card"] == {
-            "column": "researching", "state": "couldnt_finish", "step": None,
+        assert without_times(body["card"]) == {
+            "column": "issues", "state": "couldnt_finish", "step": None,
             "reason": "Interrupted", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
@@ -379,6 +386,9 @@ class TestStartupCleanup:
             "is_posting": False,
             "youtube_address": None,
             "posting_failure_reason": None,
+            "in_issues": True,
+            "note": None,
+            "note_addressed": False,
         }  # fmt: skip
         assert exp["status"] == "running"
         with session_factory(migrated_engine)() as db:
@@ -773,6 +783,53 @@ class TestJudgedBriefs:
             "checked": 10, "passed": 7, "unsure": 1, "removed": 2, "needed": 8,
         }  # fmt: skip
 
+    def test_the_main_answers_own_rows_never_count_as_a_fact(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        """Whatever the rows say, only facts are counted, listed as removed or listed as unsure."""
+        answer_verdicts: list[tuple[Literal["pass", "fail", "unsure"], Outcome]] = [
+            ("pass", "kept"), ("fail", "removed"), ("unsure", "unsure"),
+        ]  # fmt: skip
+        for verdict, outcome in answer_verdicts:
+            rows = [
+                judge_row("M2", "C1", "pass", "kept"),
+                judge_row("M3", "C1", "pass", "kept"),
+                judge_row("M3", "answer", verdict, outcome),
+                judge_row("M2", "answer", verdict, None),
+            ]
+            with session_factory(migrated_engine)() as db:
+                brief_id = create_running_brief(db, topic="answer", origin="api", forced=False)
+                assert finish_brief(
+                    db, brief_id, status="insufficient", passed=None, brief=None,
+                    error_detail="not enough verified facts", rulebook_version=None, pins=PINS,
+                    judged=Judged(rows, {"judged": 1}, JUDGED_WITH),
+                )  # fmt: skip
+            body = client.get(f"/briefs/{brief_id}").json()
+            assert body["fact_check_counts"] == {
+                "checked": 1, "passed": 1, "unsure": 0, "removed": 0, "needed": 8,
+            }  # fmt: skip
+            assert (body["removed_facts"], body["unsure_facts"]) == ([], [])
+
+    def test_a_failed_main_answer_lists_its_failed_facts_but_no_count_against_the_minimum(
+        self, client: TestClient, migrated_engine: sa.Engine
+    ) -> None:
+        """Only the answer's 1 to 3 facts were judged, so "8 must pass" was never the test."""
+        rows = [
+            judge_row("M2", "C9", "pass", "removed"),
+            judge_row("M3", "C9", "fail", "removed", reason="It is a myth."),
+            judge_row("M3", "answer", "pass", None),
+        ]
+        with session_factory(migrated_engine)() as db:
+            brief_id = create_running_brief(db, topic="answer", origin="api", forced=False)
+            assert finish_brief(
+                db, brief_id, status="insufficient", passed=None, brief=None,
+                error_detail=MAIN_ANSWER_FAILED, rulebook_version=None, pins=PINS,
+                judged=Judged(rows, {"judged": 1}, JUDGED_WITH),
+            )  # fmt: skip
+        body = client.get(f"/briefs/{brief_id}").json()
+        assert body["fact_check_counts"] is None
+        assert [fact["id"] for fact in body["removed_facts"]] == ["C9"]
+
     def test_a_fact_failed_by_both_judges_names_both_checks(
         self, client: TestClient, migrated_engine: sa.Engine
     ) -> None:
@@ -909,7 +966,7 @@ class TestCards:
             assert set_current_step(db, brief_id, "extracting_claims")
         expected = {
             "column": "researching", "state": "running",
-            "step": {"number": 3, "total": 8, "label": "Extracting claims"},
+            "step": {"number": 3, "total": 10, "label": "Extracting claims"},
             "reason": None, "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
@@ -917,9 +974,12 @@ class TestCards:
             "is_posting": False,
             "youtube_address": None,
             "posting_failure_reason": None,
+            "in_issues": False,
+            "note": None,
+            "note_addressed": False,
         }  # fmt: skip
-        assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
-        assert self.list_card(client, brief_id) == expected
+        assert without_times(client.get(f"/briefs/{brief_id}").json()["card"]) == expected
+        assert without_times(self.list_card(client, brief_id)) == expected
 
     def test_a_ready_brief_counts_its_facts_the_same_in_list_and_detail(
         self, client: TestClient, migrated_engine: sa.Engine
@@ -933,16 +993,19 @@ class TestCards:
             "is_posting": False,
             "youtube_address": None,
             "posting_failure_reason": None,
+            "in_issues": False,
+            "note": None,
+            "note_addressed": False,
         }  # fmt: skip
-        assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
-        assert self.list_card(client, brief_id) == expected
+        assert without_times(client.get(f"/briefs/{brief_id}").json()["card"]) == expected
+        assert without_times(self.list_card(client, brief_id)) == expected
 
     def test_a_judged_insufficient_brief_failed_its_checks(
         self, client: TestClient, migrated_engine: sa.Engine
     ) -> None:
         brief_id = seed_gated(migrated_engine, insufficient=True)
         expected = {
-            "column": "researching", "state": "failed_checks", "step": None,
+            "column": "issues", "state": "failed_checks", "step": None,
             "reason": "Too few facts passed fact-checking (8 needed)", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
@@ -950,9 +1013,12 @@ class TestCards:
             "is_posting": False,
             "youtube_address": None,
             "posting_failure_reason": None,
+            "in_issues": True,
+            "note": None,
+            "note_addressed": False,
         }  # fmt: skip
-        assert client.get(f"/briefs/{brief_id}").json()["card"] == expected
-        assert self.list_card(client, brief_id) == expected
+        assert without_times(client.get(f"/briefs/{brief_id}").json()["card"]) == expected
+        assert without_times(self.list_card(client, brief_id)) == expected
 
     def test_a_brief_that_failed_the_format_check(
         self, client: TestClient, migrated_engine: sa.Engine
@@ -974,8 +1040,8 @@ class TestCards:
                 error_detail="internal: KeyError", rulebook_version=None, pins=PINS,
             )  # fmt: skip
         card = self.list_card(client, brief_id)
-        assert card == {
-            "column": "researching", "state": "couldnt_finish", "step": None,
+        assert without_times(card) == {
+            "column": "issues", "state": "couldnt_finish", "step": None,
             "reason": "Something went wrong", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
@@ -983,6 +1049,9 @@ class TestCards:
             "is_posting": False,
             "youtube_address": None,
             "posting_failure_reason": None,
+            "in_issues": True,
+            "note": None,
+            "note_addressed": False,
         }  # fmt: skip
 
     def test_a_running_brief_shows_its_question_on_the_card_and_summary(
@@ -1169,6 +1238,16 @@ def test_the_brief_document_carries_the_question_its_source_and_the_answer() -> 
     assert shown.angle is None
     assert (shown.angle_question, shown.angle_source) == ("Why do we procrastinate?", "owner")
     assert shown.answer is not None and shown.answer.text == "An answer."
+    assert shown.answer_is_checked is False
+
+
+def test_the_brief_document_says_when_the_answer_was_checked_and_each_facts_job() -> None:
+    document = make_brief().model_dump(mode="json")
+    document.update(answer={"text": "An answer.", "claim_ids": ["C1"]}, answer_is_checked=True)
+    document["claims"][0]["job"] = "proves"
+    shown = brief_doc(GatedBrief.model_validate(document), [])
+    assert shown.answer_is_checked is True
+    assert [claim.job for claim in shown.claims[:2]] == ["proves", None]
 
 
 def test_an_old_brief_document_shows_its_angle_and_no_question() -> None:

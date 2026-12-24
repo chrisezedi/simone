@@ -4,8 +4,8 @@ Where it sits in the flow: brief → model input → script → storyboard markd
 (these checks run once, before ``run_on_dataset`` starts the Langfuse experiment).
 
 The three checks, in the order the run command makes them:
-1. the scriptwriter's prompt file matches the ``production`` prompt in Langfuse;
-2. that prompt is fetched, once, and the same version is used for every brief;
+1. the scriptwriter's prompt files match the ``production`` prompts in Langfuse;
+2. those prompts are fetched, once, and the same versions are used for every brief;
 3. the chosen dataset exists and isn't empty.
 They cost nothing and are the likeliest to fail, so they all run before any paid model call.
 The prompt is checked before the dataset is read, so a stale prompt never starts a paid run.
@@ -23,9 +23,8 @@ from agents.scriptwriter.run_on_dataset import (
     SCRIPTWRITER_STRESS_TEST_DATASET_NAME,
     ScriptwriterLangfuseClient,
 )
-from agents.scriptwriter.write_script import WRITE_SCRIPT_PROMPT_NAME
+from agents.scriptwriter.script_prompt import ScriptPromptParts, fetch_script_prompt_parts
 from core.prompt_store import (
-    FetchedPrompt,
     LangfusePromptSource,
     PromptFetcher,
     PromptUnavailableError,
@@ -81,10 +80,10 @@ def check_scriptwriter_prompt_matches_production(
         )
 
 
-def fetch_write_script_prompt(prompt_fetcher: PromptFetcher) -> FetchedPrompt:
-    """The ``production`` version of the scriptwriter prompt, fetched once for the whole run."""
+def fetch_script_prompt_parts_for_run(prompt_fetcher: PromptFetcher) -> ScriptPromptParts:
+    """The ``production`` scriptwriter prompt files, fetched once for the whole run."""
     try:
-        return LangfusePromptSource(prompt_fetcher).get(WRITE_SCRIPT_PROMPT_NAME)
+        return fetch_script_prompt_parts(LangfusePromptSource(prompt_fetcher))
     except PromptUnavailableError as prompt_error:
         raise ScriptwriterStartupError(prompt_error.error_detail()) from None
 

@@ -51,6 +51,7 @@ from agents.scriptwriter.code_check_evaluators import (
     evaluate_code_check_pass_rates,
     tally_code_checks_of_item_results,
 )
+from agents.scriptwriter.script_prompt import ScriptPromptParts, build_script_prompt
 from agents.scriptwriter.write_script import (
     FailedScriptOutput,
     ScriptOutputForDatasetItem,
@@ -60,7 +61,7 @@ from agents.scriptwriter.write_script import (
 from core.config import SCRIPTWRITER_PINS
 from core.costs import CostMeter, metered
 from core.llm.errors import LLMCallError
-from core.prompt_store import FetchedPrompt, PromptUnavailableError
+from core.prompt_store import PromptUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +182,7 @@ def run_scriptwriter_on_dataset(
     dataset_brief_count: int,
     langfuse_client: ScriptwriterLangfuseClient,
     llm_client: ScriptwriterLLMClient,
-    prompt: FetchedPrompt,
+    prompt_parts: ScriptPromptParts,
     on_brief_finished: Callable[[BriefOutcome], None],
 ) -> ScriptwriterRunSummary:
     """Write a script for each given dataset item, as one Langfuse experiment named ``run_name``.
@@ -204,12 +205,12 @@ def run_scriptwriter_on_dataset(
 
     write_script_task = build_write_script_task(
         llm_client=llm_client,
-        prompt=prompt,
+        prompt_parts=prompt_parts,
         langfuse_client=langfuse_client,
         record_brief_outcome=record_brief_outcome,
     )
     run_metadata = build_run_metadata(
-        prompt,
+        prompt_parts,
         dataset_name=dataset_name,
         briefs_run_count=len(dataset_items_to_run),
         dataset_brief_count=dataset_brief_count,
@@ -263,7 +264,11 @@ def describe_run(dataset_name: str) -> str:
 
 
 def build_run_metadata(
-    prompt: FetchedPrompt, *, dataset_name: str, briefs_run_count: int, dataset_brief_count: int
+    prompt_parts: ScriptPromptParts,
+    *,
+    dataset_name: str,
+    briefs_run_count: int,
+    dataset_brief_count: int,
 ) -> dict[str, str]:
     """What produced this run's scripts, so two runs can be compared knowing what changed.
 
@@ -274,7 +279,7 @@ def build_run_metadata(
         "model": write_script_model_pin.model,
         "provider": write_script_model_pin.provider,
         "reasoning_effort": write_script_model_pin.reasoning_effort,
-        "prompt": f"{prompt.name} v{prompt.version}",
+        "prompt": prompt_parts.describe_versions(),
         "dataset": dataset_name,
         "briefs": f"{briefs_run_count} of {dataset_brief_count}",
     }
@@ -286,7 +291,7 @@ def build_run_metadata(
 def build_write_script_task(
     *,
     llm_client: ScriptwriterLLMClient,
-    prompt: FetchedPrompt,
+    prompt_parts: ScriptPromptParts,
     langfuse_client: ScriptwriterLangfuseClient,
     record_brief_outcome: Callable[[BriefOutcome], None],
 ) -> TaskFunction:
@@ -304,7 +309,7 @@ def build_write_script_task(
         return await write_and_record_script(
             item,
             llm_client=llm_client,
-            prompt=prompt,
+            prompt_parts=prompt_parts,
             langfuse_client=langfuse_client,
             record_brief_outcome=record_brief_outcome,
         )
@@ -316,7 +321,7 @@ async def write_and_record_script(
     experiment_item: ExperimentItem,
     *,
     llm_client: ScriptwriterLLMClient,
-    prompt: FetchedPrompt,
+    prompt_parts: ScriptPromptParts,
     langfuse_client: ScriptwriterLangfuseClient,
     record_brief_outcome: Callable[[BriefOutcome], None],
 ) -> JsonValue:
@@ -332,7 +337,7 @@ async def write_and_record_script(
     # A fresh meter per brief, so each brief's metadata holds only its own cost.
     with metered() as cost_meter:
         script_output = await write_script_or_describe_failure(
-            experiment_item, llm_client=llm_client, prompt=prompt
+            experiment_item, llm_client=llm_client, prompt_parts=prompt_parts
         )
     seconds_taken = time.monotonic() - started_at
     record_cost_and_time_on_dataset_item_span(langfuse_client, cost_meter, seconds_taken)
@@ -344,11 +349,15 @@ async def write_and_record_script(
 
 
 async def write_script_or_describe_failure(
-    experiment_item: ExperimentItem, *, llm_client: ScriptwriterLLMClient, prompt: FetchedPrompt
+    experiment_item: ExperimentItem,
+    *,
+    llm_client: ScriptwriterLLMClient,
+    prompt_parts: ScriptPromptParts,
 ) -> ScriptOutputForDatasetItem:
     """The dataset item's written script, or a ``FailedScriptOutput`` saying why. Never raises."""
     try:
         unvalidated_brief = read_brief_from_experiment_item(experiment_item)
+        prompt = build_script_prompt(unvalidated_brief, prompt_parts)
         return await asyncio.to_thread(
             write_script_for_brief, unvalidated_brief, llm_client=llm_client, prompt=prompt
         )

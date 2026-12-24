@@ -8,6 +8,10 @@ StepName = Literal[
     # aimed at it. Same tier as planning.
     "choose_angle",
     "target_queries",
+    # Simone picks a leading answer, writes the second research's searches guided by it, then picks
+    # the main answer the brief is built around (both picks are ``choose_main_answer``).
+    "choose_main_answer",
+    "enriching_queries",
     "extract",
     "cross_check",
     "synthesize",
@@ -24,6 +28,8 @@ StepName = Literal[
     # from Commons candidates (vision).
     "video_plan_cards",
     "video_pick_photo",
+    # ...after scanning the titles of a long list of search results (text only).
+    "video_shortlist_photos",
     # Editorial stack arrows: Opus places the tip on the card view, then checks a marked crop.
     "video_place_arrow",
     "video_check_arrow",
@@ -31,6 +37,9 @@ StepName = Literal[
     "video_check_ai_image",
     # Editorial stack AI clips: Opus checks three frames of a clip before a card plays it.
     "video_check_ai_clip",
+    # Drawing (and fixing) the animated diagram of a card that explains something no camera
+    # could film.
+    "video_draw_diagram",
     # Editorial stack real clips: Opus picks a card's Pexels video from a still of each.
     "video_pick_real_clip",
 ]

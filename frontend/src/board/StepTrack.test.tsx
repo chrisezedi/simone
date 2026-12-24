@@ -15,18 +15,18 @@ describe("StepTrack", () => {
   it("has one segment per step, filled up to and including the current one", () => {
     render(<StepTrack step={runningCard(3).step} />)
     const classes = segments().map((segment) => segment.className)
-    expect(classes).toHaveLength(8)
+    expect(classes).toHaveLength(10)
     expect(classes.filter((c) => /\bbg-running-done\b/.test(c))).toHaveLength(2)
     expect(classes[2]?.split(/\s+/)).toContain("bg-running")
     expect(classes.filter((c) => /\bbg-running-track\b/.test(c))).toHaveLength(
-      5
+      7
     )
   })
 
   it("is empty while waiting to start", () => {
     render(<StepTrack step={null} />)
     const classes = segments().map((segment) => segment.className)
-    expect(classes).toHaveLength(8)
+    expect(classes).toHaveLength(10)
     expect(classes.every((c) => /\bbg-running-track\b/.test(c))).toBe(true)
   })
 

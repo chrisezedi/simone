@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from agents.video.cards.ai_card_clips import CHECK_AI_CLIP_STEP
 from agents.video.cards.ai_card_images import CHECK_AI_IMAGE_STEP, AiImageCheck
 from agents.video.cards.card_pictures import (
+    SECONDS_BEFORE_THE_CARDS_SET_ASIDE,
     CardPicture,
     CardPictureTools,
     SavedCardPicture,
@@ -19,20 +20,25 @@ from agents.video.cards.card_pictures import (
     find_card_pictures,
 )
 from agents.video.cards.card_plan import CardPlan
+from agents.video.cards.diagram_page import DiagramDrawing
 from agents.video.cards.photo_picking import PhotoPick
+from agents.video.cards.photo_shortlist import SHORTLIST_PHOTOS_STEP
 from agents.video.cards.real_card_clips import PICK_REAL_CLIP_STEP, RealClipPick
 from agents.video.named_thing_photos import CommonsCandidate, commons_photo_credit
 from agents.video.openrouter_media_client import MediaCallError
 from agents.video.video_cost_ledger import CostLedger, CostLimitReachedError
 from agents.video.video_steps import VideoStepError, VideoStoppedError
-from agents.video.wikimedia_client import CommonsFile
+from agents.video.wikimedia_client import GENERIC_PHOTO_RESULTS, CommonsFile
+from core.costs import add_cost
 from core.llm.client import StructuredResult
 from core.llm.errors import StepName
 from core.prompt_store import FetchedPrompt
 from tests.video.cards.test_ai_card_clips import FakeClipMaker, fake_frames
 from tests.video.cards.test_ai_card_images import FakeChecker, FakeImageMaker
 from tests.video.cards.test_card_plan import HYDRO_LINES, make_card, make_script
+from tests.video.cards.test_diagram_drawing import drawing
 from tests.video.cards.test_photo_picking import (
+    USAGE,
     FailingPicker,
     FakeCommons,
     FakePicker,
@@ -86,6 +92,7 @@ class PickerAndChecker:
 
     picker: FakePicker | FailingPicker
     checker: FakeChecker = field(default_factory=FakeChecker)
+    drawings: list[DiagramDrawing] = field(default_factory=list)
 
     def structured_with_usage[T: BaseModel](
         self,
@@ -96,6 +103,8 @@ class PickerAndChecker:
         schema: type[T],
         images: Sequence[str] = (),
     ) -> StructuredResult[T]:
+        if step == "video_draw_diagram":
+            return StructuredResult(schema.model_validate(self.drawings.pop(0).model_dump()), USAGE)
         answerer: FakePicker | FailingPicker | FakeChecker = (
             self.checker
             if step in (CHECK_AI_IMAGE_STEP, CHECK_AI_CLIP_STEP, PICK_REAL_CLIP_STEP)
@@ -108,6 +117,12 @@ class PickerAndChecker:
 
 def fetch_check_prompt(name: str) -> FetchedPrompt:
     return FetchedPrompt(name=name, version=1, text="Check the AI image.")
+
+
+@dataclass
+class DiagramRenderer:
+    def render(self, project_dir: Path, output_path: Path, should_stop: object) -> None:
+        output_path.write_bytes(b"mp4")
 
 
 def run(
@@ -123,22 +138,26 @@ def run(
     checker: FakeChecker | None = None,
     topic: str = "",
     clip_maker: FakeClipMaker | None = None,
+    drawings: list[DiagramDrawing] | None = None,
     card_seconds: dict[str, float] | None = None,
     real_clips: FakeSource | None = None,
+    sleep: Callable[[float], None] = lambda seconds: None,
 ) -> list[CardPicture]:
     return find_card_pictures(
         plan or hydro_plan(),
         SCRIPT,
         tools=CardPictureTools(
             commons=commons,
-            picker=PickerAndChecker(picker, checker or FakeChecker()),
+            picker=PickerAndChecker(picker, checker or FakeChecker(), drawings or []),
             image_maker=image_maker or FakeImageMaker(),
             shrink=fake_shrink,
             clip_maker=clip_maker,
             real_clip_sources=[real_clips] if real_clips else [],
             still_at=StillTaker(),
             take_frames=fake_frames,
-            sleep=lambda seconds: None,
+            sleep=sleep,
+            diagram_renderer=DiagramRenderer(),
+            take_diagram_frames=lambda video_path, seconds: [b"jpeg" for _ in seconds],
         ),
         pictures_dir=tmp_path / "pictures",
         prompt=PROMPT,
@@ -226,7 +245,7 @@ def test_a_pick_of_none_and_no_passing_ai_image_make_a_text_card_with_a_note(
         place_label="",
         note=(
             "No fitting free photo of dam penstock pipe, and the AI images didn't pass the "
-            "check; shown as a text card"
+            "check; shown with another card's photo"
         ),
         credit=None,
     )
@@ -252,7 +271,7 @@ def test_no_fitting_candidates_skip_the_pick_without_asking_opus(tmp_path: Path)
     ]
     assert progress.lines[:2] == [
         "The AI image of dam power station didn't pass; making another",
-        "No AI image of dam power station passed; a text card",
+        "No picture of dam power station; keeping another photo",
     ]
 
 
@@ -261,6 +280,98 @@ def test_commons_not_answering_fails_the_step_so_retry_carries_on(tmp_path: Path
         run(tmp_path, FakeCommons(unavailable=True), FakePicker([]))
     assert raised.value.step == "making_pictures"
     assert raised.value.reason == "Wikimedia Commons didn't answer; press Retry to carry on"
+
+
+@dataclass
+class CommonsRefusingSome(FakeCommons):
+    """Refuses each search in ``refusals`` that many times, then answers it."""
+
+    refusals: dict[str, int] = field(default_factory=dict)
+
+    def photos_of(self, search_words: str, limit: int = 50) -> list[CommonsFile]:
+        refusals_left = self.refusals.get(search_words, 0)
+        self.refusals[search_words] = refusals_left - 1
+        self.unavailable = refusals_left > 0
+        return super().photos_of(search_words, limit)
+
+
+def test_a_refused_card_is_set_aside_and_found_after_the_others(tmp_path: Path) -> None:
+    commons = CommonsRefusingSome(
+        results=stocked_commons().results, refusals={"dam power station": 1}
+    )
+    waits: list[float] = []
+    station, pipe = run(
+        tmp_path, commons, FakePicker(list(reversed(two_picks()))), sleep=waits.append
+    )
+    assert (station.card_id, station.file) == ("station", "station.jpg")
+    assert (pipe.card_id, pipe.file) == ("pipe", "pipe.jpg")
+    assert commons.searches == ["dam power station", "dam penstock pipe", "dam power station"]
+    assert waits == [SECONDS_BEFORE_THE_CARDS_SET_ASIDE]
+
+
+def test_a_card_still_refused_shows_its_backup_and_says_why(tmp_path: Path) -> None:
+    commons = CommonsRefusingSome(
+        results={**stocked_commons().results, "wide calm river": [commons_photo(4)]},
+        refusals={"dam penstock pipe": 99},
+    )
+    plan = hydro_plan(backup_photo_search="wide calm river")
+    _, pipe = run(
+        tmp_path,
+        commons,
+        FakePicker(
+            [two_picks()[0], PhotoPick(pick=0, why="A calm river.", place_label="Nile, Egypt")]
+        ),
+        plan=plan,
+    )
+    assert pipe.stand_in and pipe.file == "pipe.jpg"
+    assert pipe.note == (
+        f"Wikimedia was too busy to search for dam penstock pipe; showing {pipe.place_label} "
+        "instead"
+    )
+
+
+def test_a_set_aside_card_doesnt_pay_twice_for_a_pick_that_found_nothing(tmp_path: Path) -> None:
+    commons = CommonsRefusingSome(
+        results={**stocked_commons().results, "penstock pipe": [commons_photo(4)]},
+        refusals={"penstock pipe": 1},
+    )
+    nothing = PhotoPick(pick=-1, place_label="", why="none shows it")
+    picker = FakePicker([two_picks()[0], nothing, two_picks()[1]])
+    _, pipe = run(tmp_path, commons, picker)
+    assert pipe.file == "pipe.jpg" and not pipe.stand_in
+    assert len(picker.calls) == 3
+
+
+def test_ai_images_that_didnt_pass_arent_bought_again_for_a_set_aside_card(
+    tmp_path: Path,
+) -> None:
+    commons = CommonsRefusingSome(
+        results={
+            "dam power station": [commons_photo(1), commons_photo(2)],
+            "wide calm river": [commons_photo(4)],
+        },
+        refusals={"wide calm river": 1},
+    )
+    maker = FakeImageMaker()
+    _, pipe = run(
+        tmp_path,
+        commons,
+        FakePicker(
+            [two_picks()[0], PhotoPick(pick=0, why="A calm river.", place_label="Nile, Egypt")]
+        ),
+        plan=hydro_plan(backup_photo_search="wide calm river"),
+        image_maker=maker,
+        checker=FakeChecker([passes(False), passes(False)]),
+    )
+    assert pipe.stand_in
+    assert len(maker.prompts) == 2
+
+
+def test_a_stop_while_commons_is_busy_stops_the_step(tmp_path: Path) -> None:
+    commons = FakeCommons(unavailable=True)
+    with pytest.raises(VideoStoppedError):
+        run(tmp_path, commons, FakePicker([]), should_stop=lambda: len(commons.searches) >= 2)
+    assert len(commons.searches) == 2
 
 
 def test_a_pick_opus_couldnt_make_fails_the_step_with_the_reason(tmp_path: Path) -> None:
@@ -629,7 +740,7 @@ def test_two_rejected_ai_images_make_a_text_card_with_a_note(tmp_path: Path) -> 
     assert pipe.file is None and pipe.ai_model is None
     assert pipe.note == (
         "No fitting free photo of dam penstock pipe, and the AI images didn't pass the check; "
-        "shown as a text card"
+        "shown with another card's photo"
     )
     assert not (tmp_path / "pictures" / "pipe.png").exists()
 
@@ -646,7 +757,7 @@ def test_a_named_place_never_gets_an_ai_image(tmp_path: Path) -> None:
     assert pipe.file is None
     assert pipe.note == (
         "No fitting free photo of dam penstock pipe (an AI image may not stand in for "
-        "Hoover Dam); shown as a text card"
+        "Hoover Dam); shown with another card's photo"
     )
     assert image_maker.prompts == []
 
@@ -718,7 +829,7 @@ def test_a_text_card_saved_before_ai_images_is_found_again(tmp_path: Path) -> No
             file=None,
             credit_line=None,
             place_label="",
-            note="No fitting free photo of dam penstock pipe; shown as a text card",
+            note="No fitting free photo of dam penstock pipe; shown with another card's photo",
             credit=None,
         ),
     )
@@ -796,7 +907,7 @@ def test_a_place_label_from_the_first_search_survives_the_simpler_search(tmp_pat
     assert pipe.file is None
     assert pipe.note == (
         "No fitting free photo of tall concrete arch dam (an AI image may not stand in for "
-        "Aswan High Dam, Egypt); shown as a text card"
+        "Aswan High Dam, Egypt); shown with another card's photo"
     )
     assert image_maker.prompts == []
 
@@ -816,17 +927,31 @@ def test_a_photo_search_naming_a_country_never_gets_an_ai_image(tmp_path: Path) 
     assert image_maker.prompts == []
 
 
-# --- AI clips first, photos as the fallback -------------------------------------------------
+# --- real photos first, AI clips for the gaps -----------------------------------------------
 
 
-def test_a_card_that_may_have_a_clip_plays_one_and_isnt_searched(tmp_path: Path) -> None:
-    commons = stocked_commons()
+def commons_with_only_the_pipe() -> FakeCommons:
+    """No photo of the power station, so its card may have an AI clip."""
+    return FakeCommons(results={"dam penstock pipe": [commons_photo(3)]})
+
+
+PIPE_PICK = PhotoPick(pick=0, why="The pipe is clear.", place_label="")
+
+
+def test_a_card_with_a_fitting_photo_gets_no_ai_clip(tmp_path: Path) -> None:
+    clips = FakeClipMaker()
+    station, pipe = run(tmp_path, stocked_commons(), FakePicker(two_picks()), clip_maker=clips)
+    assert station.file == "station.jpg" and station.clip_file is None
+    assert pipe.file == "pipe.jpg" and pipe.clip_file is None
+    assert clips.prompts == []
+
+
+def test_a_card_with_no_photo_gets_an_ai_clip(tmp_path: Path) -> None:
     clips = FakeClipMaker()
     station, pipe = run(
         tmp_path,
-        commons,
-        FakePicker(two_picks()[1:]),
-        plan=hydro_plan(named_place_or_person="Hoover Dam"),  # the pipe card names a place
+        commons_with_only_the_pipe(),
+        FakePicker([PIPE_PICK]),
         clip_maker=clips,
         checker=FakeChecker([passes()]),
         card_seconds={"station": 5.0, "pipe": 5.0},
@@ -835,58 +960,132 @@ def test_a_card_that_may_have_a_clip_plays_one_and_isnt_searched(tmp_path: Path)
     assert station.credit_line == "AI video" and station.ai_model == "google/veo-3.1-lite"
     assert station.clip_seconds == 4.0
     assert pipe.clip_file is None and pipe.file == "pipe.jpg"
-    assert commons.searches == ["dam penstock pipe"]
     assert len(clips.prompts) == 1
 
 
-def test_a_card_whose_clip_didnt_pass_gets_a_photo(tmp_path: Path) -> None:
-    commons = stocked_commons()
+def test_a_place_the_photo_pick_named_keeps_ai_clips_away(tmp_path: Path) -> None:
+    clips = FakeClipMaker()
+    none_but_hoover = PhotoPick(pick=-1, why="Maps.", place_label="Hoover Dam, Nevada")
+    commons = FakeCommons(
+        results={"dam power station": [commons_photo(1)], "dam penstock pipe": [commons_photo(3)]}
+    )
+    run(tmp_path, commons, FakePicker([none_but_hoover, PIPE_PICK]), clip_maker=clips)
+    assert clips.prompts == []
+
+
+def test_a_card_whose_clip_didnt_pass_gets_an_ai_image(tmp_path: Path) -> None:
     station, _ = run(
         tmp_path,
-        commons,
-        FakePicker(two_picks()),
-        plan=hydro_plan(named_place_or_person="Hoover Dam"),
+        commons_with_only_the_pipe(),
+        FakePicker([PIPE_PICK]),
         clip_maker=FakeClipMaker(),
-        checker=FakeChecker([passes(False), passes(False)]),
+        checker=FakeChecker([passes(False), passes(False), passes()]),
     )
-    assert station.clip_file is None and station.file == "station.jpg"
-    assert commons.searches == ["dam power station", "dam penstock pipe"]
+    assert station.clip_file is None and station.file == "station.png"
 
 
 def test_a_saved_clip_is_reused_on_retry(tmp_path: Path) -> None:
-    plan = hydro_plan(named_place_or_person="Hoover Dam")
     run(
         tmp_path,
-        stocked_commons(),
-        FakePicker(two_picks()[1:]),
-        plan=plan,
+        commons_with_only_the_pipe(),
+        FakePicker([PIPE_PICK]),
         clip_maker=FakeClipMaker(),
         checker=FakeChecker([passes()]),
     )
-    again = FakeClipMaker()
-    station, _ = run(tmp_path, stocked_commons(), FakePicker([]), plan=plan, clip_maker=again)
+    again, commons = FakeClipMaker(), commons_with_only_the_pipe()
+    station, _ = run(tmp_path, commons, FakePicker([]), clip_maker=again)
     assert station.clip_file == "station.mp4"
+    assert again.prompts == [] and commons.searches == []
+
+
+def test_a_card_whose_clip_didnt_pass_isnt_searched_or_tried_again_on_retry(
+    tmp_path: Path,
+) -> None:
+    run(
+        tmp_path,
+        commons_with_only_the_pipe(),
+        FakePicker([PIPE_PICK]),
+        clip_maker=FakeClipMaker(),
+        checker=FakeChecker([passes(False), passes(False), passes()]),
+    )
+    # As if the AI image had failed after the clips: no picture saved.
+    (tmp_path / "pictures" / "station.json").unlink()
+    again, commons = FakeClipMaker(), commons_with_only_the_pipe()
+    station, _ = run(
+        tmp_path, commons, FakePicker([]), clip_maker=again, checker=FakeChecker([passes()])
+    )
+    assert again.prompts == []  # the clip isn't paid for again
+    assert commons.searches == []  # nor the photo search
+    assert station.file == "station.png"
+
+
+def test_a_turned_down_clip_with_no_money_for_a_remake_isnt_bought_again_on_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agents.video.cards.ai_card_clips.AI_CLIP_MOST_USD_PER_RUN", 0.12)
+    first = FakeClipMaker()
+    run(
+        tmp_path,
+        commons_with_only_the_pipe(),
+        FakePicker([PIPE_PICK]),
+        clip_maker=first,
+        checker=FakeChecker([passes(False), passes()]),
+    )
+    assert len(first.prompts) == 1
+    (tmp_path / "pictures" / "station.json").unlink()  # as if the run stopped before its image
+    again = FakeClipMaker()
+    run(
+        tmp_path,
+        commons_with_only_the_pipe(),
+        FakePicker([]),
+        clip_maker=again,
+        checker=FakeChecker([passes()]),
+    )
     assert again.prompts == []
 
 
-def test_a_card_whose_clip_didnt_pass_isnt_tried_again_on_retry(tmp_path: Path) -> None:
-    plan = hydro_plan(named_place_or_person="Hoover Dam")
-    run(
-        tmp_path,
-        stocked_commons(),
-        FakePicker(two_picks()),
-        plan=plan,
-        clip_maker=FakeClipMaker(),
-        checker=FakeChecker([passes(False), passes(False)]),
+def test_a_long_list_is_cut_to_the_most_promising_before_downloading(tmp_path: Path) -> None:
+    commons = FakeCommons(
+        results={
+            "dam power station": [commons_photo(n) for n in range(1, 31)],
+            "dam penstock pipe": [commons_photo(40)],
+        }
     )
-    # As if the photo search had failed after the clips (Commons busy): no photo saved.
-    (tmp_path / "pictures" / "station.json").unlink()
-    again = FakeClipMaker()
-    station, _ = run(
-        tmp_path, stocked_commons(), FakePicker(two_picks()), plan=plan, clip_maker=again
-    )
-    assert again.prompts == []  # the clip isn't paid for again
-    assert station.file == "station.jpg"
+
+    @dataclass
+    class ShortlistingPicker(FakePicker):
+        def structured_with_usage[T: BaseModel](
+            self,
+            step: StepName,
+            *,
+            system: str,
+            user: str,
+            schema: type[T],
+            images: Sequence[str] = (),
+        ) -> StructuredResult[T]:
+            if step == SHORTLIST_PHOTOS_STEP:
+                return StructuredResult(schema.model_validate({"keep": [29]}), USAGE)
+            return super().structured_with_usage(
+                step, system=system, user=user, schema=schema, images=images
+            )
+
+    station, _ = run(tmp_path, commons, ShortlistingPicker([PIPE_PICK, PIPE_PICK]))
+    assert station.credit is not None and station.credit.commons_file == "File:Dam 30.jpg"
+    assert len(commons.downloaded) == 5  # the shortlisted one, the first three, and the pipe
+
+
+def test_what_a_photo_search_cost_goes_on_the_videos_ledger(tmp_path: Path) -> None:
+    class PaidCommons(FakeCommons):
+        def photos_of(
+            self, search_words: str, limit: int = GENERIC_PHOTO_RESULTS
+        ) -> list[CommonsFile]:
+            add_cost("exa", 0.02)
+            return super().photos_of(search_words, limit)
+
+    run(tmp_path, PaidCommons(results=stocked_commons().results), FakePicker(two_picks()))
+    ledger = CostLedger(tmp_path / "cost-ledger.json")
+    assert ledger.openrouter_and_exa_usd() == pytest.approx(0.04)
+    assert ledger.openrouter_usd() == 0.0
 
 
 # --- real clips before everything else --------------------------------------------------------
@@ -914,17 +1113,14 @@ def test_a_real_clip_comes_first_and_is_credited_to_its_creator(tmp_path: Path) 
     assert commons.searches == ["dam penstock pipe"]
 
 
-def test_a_source_not_answering_moves_on_to_ai_clips_and_photos(tmp_path: Path) -> None:
+def test_a_source_not_answering_moves_on_to_photos(tmp_path: Path) -> None:
     station, _ = run(
         tmp_path,
         stocked_commons(),
-        FakePicker(two_picks()[1:]),
-        plan=hydro_plan(named_place_or_person="Hoover Dam"),
-        clip_maker=FakeClipMaker(),
+        FakePicker(two_picks()),
         real_clips=FakeSource(unavailable=True),
-        checker=FakeChecker([passes()]),
     )
-    assert station.credit_line == "AI video"
+    assert station.file == "station.jpg" and station.clip_file is None
 
 
 def test_a_card_with_no_real_clip_isnt_searched_again_on_retry(tmp_path: Path) -> None:
@@ -937,17 +1133,198 @@ def test_a_card_with_no_real_clip_isnt_searched_again_on_retry(tmp_path: Path) -
 
 
 def test_a_card_left_without_a_clip_for_lack_of_credit_gets_one_on_retry(tmp_path: Path) -> None:
-    plan = hydro_plan(named_place_or_person="Hoover Dam")
     broke = FakeClipMaker(start_error=MediaCallError("credits", "no credit", 402))
-    run(tmp_path, stocked_commons(), FakePicker(two_picks()), plan=plan, clip_maker=broke)
+    run(
+        tmp_path,
+        commons_with_only_the_pipe(),
+        FakePicker([PIPE_PICK]),
+        clip_maker=broke,
+        checker=FakeChecker([passes()]),
+    )
     (tmp_path / "pictures" / "station.json").unlink()  # as if Retry needed its picture again
     topped_up = FakeClipMaker()
     station, _ = run(
         tmp_path,
-        stocked_commons(),
-        FakePicker(two_picks()[1:]),
-        plan=plan,
+        commons_with_only_the_pipe(),
+        FakePicker([]),
         clip_maker=topped_up,
         checker=FakeChecker([passes()]),
     )
     assert len(topped_up.prompts) == 1 and station.clip_file == "station.mp4"
+
+
+# --- stand-ins: the next closest real photo ---------------------------------------------------
+
+ASWAN_CARD: dict[str, object] = {
+    "photo_search": "Aswan High Dam spillway",
+    "named_place_or_person": "Aswan High Dam",
+    "backup_photo_search": "Nile river Egypt",
+}
+
+
+def commons_with_only_the_nile() -> FakeCommons:
+    return FakeCommons(
+        results={
+            "dam power station": [commons_photo(1)],
+            "Nile river Egypt": [commons_photo(7)],
+        }
+    )
+
+
+def station_then(*picks: PhotoPick) -> FakePicker:
+    return FakePicker([PhotoPick(pick=0, why="Station.", place_label=""), *picks])
+
+
+NILE_PICK = PhotoPick(pick=0, why="The river it is on.", place_label="Nile at Luxor, Egypt")
+
+
+def test_a_named_place_with_no_photo_gets_the_next_closest_photo(tmp_path: Path) -> None:
+    commons = commons_with_only_the_nile()
+    _, pipe = run(tmp_path, commons, station_then(NILE_PICK), plan=hydro_plan(**ASWAN_CARD))
+    assert commons.searches[-1] == "Nile river Egypt"
+    assert pipe.file == "pipe.jpg" and pipe.stand_in
+    assert pipe.place_label == "Nile at Luxor, Egypt"
+    assert pipe.note == (
+        "No fitting free photo of Aswan High Dam spillway; showing Nile at Luxor, Egypt instead"
+    )
+
+
+def test_the_picker_knows_a_stand_in_neednt_be_the_named_place(tmp_path: Path) -> None:
+    picker = station_then(NILE_PICK)
+    run(tmp_path, commons_with_only_the_nile(), picker, plan=hydro_plan(**ASWAN_CARD))
+    station_request, stand_in_request = (call[2] for call in picker.calls)
+    assert "<stand_in_for>\n\n</stand_in_for>" in station_request
+    assert "<stand_in_for>\nAswan High Dam spillway\n</stand_in_for>" in stand_in_request
+    assert "<must_be>\n\n</must_be>" in stand_in_request
+    assert "<card_should_show>\nNile river Egypt\n</card_should_show>" in stand_in_request
+
+
+def test_a_stand_in_that_cant_say_what_it_shows_isnt_used(tmp_path: Path) -> None:
+    unlabelled = NILE_PICK.model_copy(update={"place_label": ""})
+    _, pipe = run(
+        tmp_path,
+        commons_with_only_the_nile(),
+        station_then(unlabelled),
+        plan=hydro_plan(**ASWAN_CARD),
+    )
+    assert pipe.file is None
+    assert pipe.note is not None and pipe.note.endswith("shown with another card's photo")
+
+
+def test_a_stand_in_is_searched_more_simply_when_its_search_finds_nothing(tmp_path: Path) -> None:
+    commons = commons_with_only_the_nile()
+    commons.results["river Egypt"] = [commons_photo(8)]
+    plan = hydro_plan(**{**ASWAN_CARD, "backup_photo_search": "wide calm river Egypt"})
+    _, pipe = run(tmp_path, commons, station_then(NILE_PICK), plan=plan)
+    assert commons.searches[-2:] == ["wide calm river Egypt", "river Egypt"]
+    assert pipe.stand_in
+
+
+def test_a_card_whose_ai_images_fail_gets_a_stand_in_too(tmp_path: Path) -> None:
+    _, pipe = run(
+        tmp_path,
+        commons_with_only_the_nile(),
+        station_then(NILE_PICK),
+        plan=hydro_plan(backup_photo_search="Nile river Egypt"),
+        checker=rejects_every_ai_image(),
+    )
+    assert pipe.stand_in and pipe.ai_model is None
+
+
+def test_a_saved_stand_in_is_reused_until_its_search_changes(tmp_path: Path) -> None:
+    plan = hydro_plan(**ASWAN_CARD)
+    run(tmp_path, commons_with_only_the_nile(), station_then(NILE_PICK), plan=plan)
+    again = commons_with_only_the_nile()
+    run(tmp_path, again, FakePicker([]), plan=plan)
+    assert again.searches == []
+
+    changed = hydro_plan(**{**ASWAN_CARD, "backup_photo_search": "desert Egypt"})
+    again.results["desert Egypt"] = [commons_photo(9)]
+    _, pipe = run(tmp_path, again, FakePicker([NILE_PICK]), plan=changed)
+    assert pipe.credit is not None and pipe.credit.commons_file == "File:Dam 9.jpg"
+
+
+def test_a_shorter_search_is_still_judged_by_what_the_card_should_show(tmp_path: Path) -> None:
+    # A search cut down to "Egypt" found camels, which passed as "Egypt" (2026-12-16).
+    commons = commons_with_only_the_nile()
+    commons.results["dam spillway"] = [commons_photo(4)]
+    commons.results["Aswan High Dam"] = [commons_photo(5)]
+    no = PhotoPick(pick=-1, why="Not it.", place_label="")
+    picker = station_then(no, NILE_PICK)
+    _, pipe = run(tmp_path, commons, picker, plan=hydro_plan(**ASWAN_CARD))
+    place_alone_request = picker.calls[1][2]
+    assert "<card_should_show>\nAswan High Dam spillway\n</card_should_show>" in (
+        place_alone_request
+    )
+    assert pipe.stand_in
+
+
+def test_a_simpler_search_is_judged_by_the_cards_own_search(tmp_path: Path) -> None:
+    commons = FakeCommons(
+        results={"dam power station": [commons_photo(1)], "copper winding": [commons_photo(5)]}
+    )
+    coils = PhotoPick(pick=0, why="Coils.", place_label="")
+    picker = station_then(coils)
+    run(tmp_path, commons, picker, plan=hydro_plan(photo_search="generator stator copper winding"))
+    expected = "<card_should_show>\ngenerator stator copper winding\n</card_should_show>"
+    assert expected in picker.calls[1][2]
+
+
+def test_a_person_named_in_the_line_doesnt_turn_down_photos_of_something_else(
+    tmp_path: Path,
+) -> None:
+    # A line named a researcher and fossil bones; every bone was refused for not being the
+    # researcher (2026-12-17).
+    commons = FakeCommons(
+        results={"dam power station": [commons_photo(1)], "copper winding": [commons_photo(5)]}
+    )
+    picker = station_then(PhotoPick(pick=0, why="Coils.", place_label=""))
+    plan = hydro_plan(photo_search="copper winding", named_place_or_person="Ada Lovelace")
+    run(tmp_path, commons, picker, plan=plan)
+    assert "<must_be>\n\n</must_be>" in picker.calls[1][2]
+
+
+# --- what no camera could film ------------------------------------------------------------
+
+WATER_IN_THE_PIPE = "Falling water speeds up in the pipe."
+
+
+def test_a_card_no_camera_could_film_gets_a_diagram_without_a_photo_search(tmp_path: Path) -> None:
+    commons = stocked_commons()
+    plan = hydro_plan(hidden_process=WATER_IN_THE_PIPE)
+    station, pipe = run(
+        tmp_path,
+        commons,
+        FakePicker([two_picks()[0]]),
+        plan=plan,
+        drawings=[drawing("first"), drawing("better")],
+    )
+    assert pipe.diagram == drawing("better")
+    assert pipe.file is None and pipe.credit_line is None
+    assert station.file == "station.jpg" and station.diagram is None
+    assert commons.searches == ["dam power station"]
+    # Retry draws and pays for nothing again.
+    assert run(tmp_path, stocked_commons(), FakePicker([]), plan=plan) == [station, pipe]
+
+
+def test_a_diagram_that_never_works_leaves_the_card_a_real_photo(tmp_path: Path) -> None:
+    unsafe = [drawing(timeline="fetch(1);") for _ in range(3)]
+    plan = hydro_plan(hidden_process=WATER_IN_THE_PIPE)
+    _, pipe = run(tmp_path, stocked_commons(), FakePicker(two_picks()), plan=plan, drawings=unsafe)
+    assert pipe.file == "pipe.jpg" and pipe.diagram is None
+    _, again = run(tmp_path, stocked_commons(), FakePicker([]), plan=plan)
+    assert again == pipe
+
+
+def test_a_photo_saved_before_the_card_had_a_hidden_process_makes_way_for_a_diagram(
+    tmp_path: Path,
+) -> None:
+    run(tmp_path, stocked_commons(), FakePicker(two_picks()))
+    _, pipe = run(
+        tmp_path,
+        stocked_commons(),
+        FakePicker([]),
+        plan=hydro_plan(hidden_process=WATER_IN_THE_PIPE),
+        drawings=[drawing("first"), drawing("better")],
+    )
+    assert pipe.diagram == drawing("better")

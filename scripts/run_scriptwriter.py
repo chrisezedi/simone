@@ -13,7 +13,7 @@ Each brief in the chosen dataset gets a script, saved as its dataset item's outp
 STORYBOARD.md text written from it (see ``agents.scriptwriter.run_on_dataset``).
 
 Before anything runs it checks, in this order: the settings; that
-``prompts/scriptwriter/write_script.md`` matches Langfuse ``production`` (if not, run
+every file in ``prompts/scriptwriter/`` matches Langfuse ``production`` (if not, run
 ``uv run python -m scripts.push_prompts`` first); it fetches that prompt once; and that the
 dataset exists and isn't empty (see ``agents.scriptwriter.startup_checks``).
 
@@ -43,7 +43,7 @@ from agents.scriptwriter.startup_checks import (
     ScriptwriterStartupError,
     check_scriptwriter_prompt_matches_production,
     fetch_dataset_items_to_run,
-    fetch_write_script_prompt,
+    fetch_script_prompt_parts_for_run,
 )
 from agents.scriptwriter.write_script import ScriptwriterLLMClient
 from core.config import SCRIPTWRITER_PINS, ConfigError, Settings, load_settings_from_env
@@ -278,7 +278,7 @@ def check_then_run(
         # paid model call, and the prompt comes before the dataset, so a stale prompt never
         # starts a paid run.
         check_scriptwriter_prompt_matches_production(prompts_folder, connections.prompt_fetcher)
-        prompt = fetch_write_script_prompt(connections.prompt_fetcher)
+        prompt_parts = fetch_script_prompt_parts_for_run(connections.prompt_fetcher)
         dataset_items = fetch_dataset_items_to_run(
             connections.langfuse_client, run_options.dataset_name, run_options.max_briefs_to_write
         )
@@ -288,7 +288,7 @@ def check_then_run(
         raise ScriptwriterStartupError(describe_unexpected_startup_error(error)) from None
     print_line(
         f"Writing {len(dataset_items.items)} scripts as '{run_options.run_name}' "
-        f"with {prompt.name} v{prompt.version} on {run_options.dataset_name}"
+        f"with {prompt_parts.describe_versions()} on {run_options.dataset_name}"
     )
 
     def print_brief_outcome(brief_outcome: BriefOutcome) -> None:
@@ -301,7 +301,7 @@ def check_then_run(
         dataset_brief_count=dataset_items.dataset_brief_count,
         langfuse_client=connections.langfuse_client,
         llm_client=connections.llm_client,
-        prompt=prompt,
+        prompt_parts=prompt_parts,
         on_brief_finished=print_brief_outcome,
     )
 

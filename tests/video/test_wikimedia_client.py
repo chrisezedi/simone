@@ -11,6 +11,8 @@ import pytest
 
 from agents.video.frame_subjects import SubjectKind
 from agents.video.wikimedia_client import (
+    ALLOWED_LICENCE_CATEGORIES,
+    SEARCH_TOO_BUSY_TRIES,
     SEARCH_TOO_BUSY_WAIT_SECONDS,
     USER_AGENT,
     CommonsFile,
@@ -233,13 +235,12 @@ class TestCommonsFiles:
         assert params["iiurlwidth"] == "1080"
         assert harness.requests[0].headers["user-agent"] == USER_AGENT
 
-    def test_his_p18_is_rejected_because_it_is_by_sa(self) -> None:
+    def test_his_p18_is_allowed_though_it_is_by_sa(self) -> None:
         client, _ = build(
             httpx2.Response(200, json=fixture("commons_imageinfo_jensen_huang_p18.json"))
         )
         [details] = client.file_details(["Jensen Huang Stanford 2026-04-30 010 (cropped).jpg"])
-        problem = commons_file_problem(details, "modern")
-        assert problem is not None and "CC BY-SA 4.0" in problem
+        assert commons_file_problem(details, "modern") is None
 
     def test_the_depicts_search_finds_files_showing_the_qid(self) -> None:
         client, harness = build(
@@ -251,9 +252,10 @@ class TestCommonsFiles:
         assert params["gsrnamespace"] == "6"
         assert len(files) == 50  # the recording asked for 50; the client asks for a few
         passing = [f for f in files if commons_file_problem(f, "modern") is None]
-        # 47 are CC BY or public domain with at most a personality warning; one is 1080x344
-        assert len(passing) == 46
-        assert all(f.licence_name in {"CC BY 4.0", "Public domain"} for f in passing)
+        # All but two are CC BY, CC BY-SA or public domain with at most a personality warning, and
+        # big enough.
+        assert len(passing) == 48
+        assert {f.licence_name for f in passing} <= {"CC BY 4.0", "CC BY-SA 4.0", "Public domain"}
 
     def test_search_results_keep_the_search_order(self) -> None:
         answer = {
@@ -276,8 +278,7 @@ class TestCommonsFiles:
         ]
         params = harness.requests[0].url.params
         assert params["gsrsearch"] == (
-            "hydroelectric dam incategory:CC-BY-4.0|CC-BY-3.0|CC-BY-2.5|CC-BY-2.0|CC-Zero|"
-            "PD-self|PD-user|PD-author|PD-USGov filetype:bitmap"
+            f"hydroelectric dam incategory:{ALLOWED_LICENCE_CATEGORIES} filetype:bitmap"
         )
         assert params["gsrnamespace"] == "6"
 
@@ -382,6 +383,11 @@ class TestPacing:
             client.find_entity("Jensen Huang", "person")
         assert len(harness.requests) == 3
 
+    def test_the_user_agent_says_who_to_contact_without_personal_details(self) -> None:
+        # Wikimedia allows far fewer requests from a client that gives no contact.
+        assert "https://www.youtube.com/@example_channel" in USER_AGENT
+        assert "bot" in USER_AGENT.casefold()
+
     def test_maxlag_is_sent_and_a_lagged_answer_is_retried_after_its_wait(self) -> None:
         lagged = httpx2.Response(
             200,
@@ -395,7 +401,7 @@ class TestPacing:
         assert harness.requests[0].url.params["maxlag"] == "5"
         assert harness.sent_at[1] - harness.sent_at[0] >= 5.0
 
-    def test_a_too_busy_search_waits_a_while_then_tries_again(self) -> None:
+    def test_a_too_busy_search_is_asked_again_within_seconds_until_it_answers(self) -> None:
         too_busy = httpx2.Response(
             200,
             json={
@@ -406,19 +412,21 @@ class TestPacing:
             },
         )
         client, harness = build(
-            too_busy, httpx2.Response(200, json=fixture("wikidata_claims_p18_jensen_huang.json"))
+            *[too_busy] * (SEARCH_TOO_BUSY_TRIES - 1),
+            httpx2.Response(200, json=fixture("wikidata_claims_p18_jensen_huang.json")),
         )
         assert client.image_files("Q305177", "P18")
-        assert harness.sent_at[1] - harness.sent_at[0] >= SEARCH_TOO_BUSY_WAIT_SECONDS
+        waited = harness.sent_at[1] - harness.sent_at[0]
+        assert SEARCH_TOO_BUSY_WAIT_SECONDS <= waited < 10
 
-    def test_a_search_that_stays_too_busy_gives_up_after_a_few_tries(self) -> None:
+    def test_a_search_that_stays_too_busy_is_given_up_on(self) -> None:
         too_busy = httpx2.Response(
             200, json={"error": {"code": "cirrussearch-too-busy-error", "info": "busy"}}
         )
-        client, harness = build(*[too_busy] * 3)
+        client, harness = build(*[too_busy] * SEARCH_TOO_BUSY_TRIES)
         with pytest.raises(WikimediaUnavailableError):
             client.image_files("Q1", "P18")
-        assert len(harness.requests) == 3
+        assert len(harness.requests) == SEARCH_TOO_BUSY_TRIES
 
     def test_another_api_error_is_reported(self) -> None:
         refused = httpx2.Response(200, json={"error": {"code": "badvalue", "info": "no"}})
@@ -437,9 +445,20 @@ class TestLicenceRules:
 
     @pytest.mark.parametrize(
         "licence",
+        ["CC BY-SA 4.0", "CC BY-SA 3.0", "CC BY-SA 3.0 de", "CC BY-SA 2.5", "CC BY-SA 2.0"],
+    )
+    def test_share_alike_licences_are_allowed_from_version_2(self, licence: str) -> None:
+        assert commons_file_problem(commons_file(licence_name=licence), "modern") is None
+
+    def test_a_search_asks_for_share_alike_photos_too(self) -> None:
+        for version in ("4.0", "3.0", "2.5", "2.0"):
+            assert f"CC-BY-SA-{version}" in ALLOWED_LICENCE_CATEGORIES.split("|")
+
+    @pytest.mark.parametrize(
+        "licence",
         [
-            "CC BY-SA 4.0",
-            "CC BY-SA 2.0",
+            "CC BY-SA 1.0",
+            "CC BY-SA",
             "CC BY-NC 2.0",
             "CC BY-ND 4.0",
             "CC BY-NC-SA 3.0",

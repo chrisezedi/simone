@@ -4,6 +4,9 @@ One request per claim: the claim and every passage go in the state as named fiel
 Noul question per passage asks whether that passage supports the claim. Code decides what to do
 with the answers (the M2 eval, ``agents.research.evals.judges.grounding``).
 
+A second question, kept apart so the first one's wording stays as calibrated, asks whether a
+sentence says no more than the facts it rests on (the main answer's check).
+
 Retry: one retry, after 1 s, on 408/429/5xx, a timeout or a connection error. Anything else, or
 a second failure, raises ``JevError``. Response bodies and the key are never logged or kept.
 """
@@ -42,11 +45,34 @@ SUPPORT_FALSE = (
 )
 
 
+# "Says no more than its facts" wording, for the main answer's sentence. The passage wording above
+# forgives a place the passage does not mention, which is exactly what an overreaching sentence
+# does, so this question has its own wording. Tested 2026-12-16 on 11 sentences, twice each:
+# overreaching ones scored 0.12 or less, faithful ones 0.72 or more.
+SENTENCE_INSTRUCTIONS = "Do the `facts`, read together, support everything that `sentence` says?"
+SENTENCE_TRUE = (
+    "Every part of the sentence follows from the facts, in the same or plainer words. The "
+    "sentence covers no more places, peoples, times or cases than the facts do, gives no reason "
+    "or cause the facts do not give, and is no more certain than they are"
+)
+SENTENCE_FALSE = (
+    "The sentence says more than the facts: for example it speaks about all or many cases when "
+    "the facts are about one group or place, states as certain what the facts say is thought or "
+    "may be so, or adds a reason, cause or purpose that the facts do not give"
+)
+
+
 def support_wording_id() -> str:
     """A short fingerprint of the question wording above: changes whenever the wording does, so
     each M2 eval run records exactly which wording it used (TypeSafe advises keeping the wording
     in one place in code; git keeps its history)."""
     wording = "\n".join((SUPPORT_INSTRUCTIONS, SUPPORT_TRUE, SUPPORT_FALSE))
+    return hashlib.sha256(wording.encode()).hexdigest()[:8]
+
+
+def sentence_wording_id() -> str:
+    """A short fingerprint of the sentence question's wording, like ``support_wording_id``."""
+    wording = "\n".join((SENTENCE_INSTRUCTIONS, SENTENCE_TRUE, SENTENCE_FALSE))
     return hashlib.sha256(wording.encode()).hexdigest()[:8]
 
 
@@ -65,6 +91,14 @@ class JevError(Exception):
 class PassageSupport(Protocol):
     def support(self, claim: str, passages: list[str]) -> list[float]:
         """For each passage, the probability (0..1) that it supports ``claim``."""
+        ...
+
+
+class PassageAndSentenceSupport(PassageSupport, Protocol):
+    """Everything the judges gate and the main answer's check ask Jev."""
+
+    def sentence_within_facts(self, sentence: str, facts: list[str]) -> float:
+        """The probability (0..1) that ``sentence`` says no more than ``facts`` say together."""
         ...
 
 
@@ -125,8 +159,24 @@ def _support_request(claim: str, passages: list[str], model: str = JEV_MODEL) ->
     return _Request(model=model, state=state, questions=questions)
 
 
+_SENTENCE_QUESTION_KEY = "facts_support_sentence"
+
+
+def _sentence_request(sentence: str, facts: list[str], model: str = JEV_MODEL) -> _Request:
+    return _Request(
+        model=model,
+        state={"sentence": sentence, "facts": "\n".join(facts)},
+        questions={
+            _SENTENCE_QUESTION_KEY: _Question(
+                instructions=SENTENCE_INSTRUCTIONS,
+                criteria=_Criteria(true=SENTENCE_TRUE, false=SENTENCE_FALSE),
+            )
+        },
+    )
+
+
 class JevClient:
-    """``PassageSupport`` over OpenRouter's Decisions API, with the existing OpenRouter key."""
+    """``PassageAndSentenceSupport`` over OpenRouter's Decisions API, with the OpenRouter key."""
 
     def __init__(
         self,
@@ -144,13 +194,7 @@ class JevClient:
     def support(self, claim: str, passages: list[str]) -> list[float]:
         if not passages:
             return []
-        body = _support_request(claim, passages, self._model).model_dump_json()
-        content = self._post(body)
-        try:
-            parsed = _Response.model_validate_json(content)
-        except ValidationError:
-            raise JevError("malformed response") from None
-        add_cost("jev", parsed.usage.cost if parsed.usage else None)
+        parsed = self._ask(_support_request(claim, passages, self._model))
         nouls: list[float] = []
         for n in range(1, len(passages) + 1):
             answer = parsed.answers.get(_question_key(n))
@@ -158,6 +202,23 @@ class JevClient:
                 raise JevError("malformed response")
             nouls.append(answer.noul)
         return nouls
+
+    def sentence_within_facts(self, sentence: str, facts: list[str]) -> float:
+        parsed = self._ask(_sentence_request(sentence, facts, self._model))
+        answer = parsed.answers.get(_SENTENCE_QUESTION_KEY)
+        if answer is None:
+            raise JevError("malformed response")
+        return answer.noul
+
+    def _ask(self, request: _Request) -> _Response:
+        """Send one request, add its cost to the run, and read the answers."""
+        content = self._post(request.model_dump_json())
+        try:
+            parsed = _Response.model_validate_json(content)
+        except ValidationError:
+            raise JevError("malformed response") from None
+        add_cost("jev", parsed.usage.cost if parsed.usage else None)
+        return parsed
 
     def _post(self, body: str) -> bytes:
         for attempt in (1, 2):

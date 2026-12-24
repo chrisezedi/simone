@@ -1,0 +1,128 @@
+"""How wide words are in the headline font (Playfair Display, weight 900, italic), so a headline is
+sized by its real letters: "History Museum" is far wider than "still little"."""
+
+import unicodedata
+
+__all__ = ["headline_text_width_px"]
+
+# Each character's width in thousandths of the font size, measured in Chrome on 2026-12-17 from
+# fonts/playfair-display-latin-900-italic.woff2 (measure again if that file changes).
+_WIDTHS: dict[str, int] = {
+    "0": 659,
+    "1": 391,
+    "2": 556,
+    "3": 539,
+    "4": 549,
+    "5": 480,
+    "6": 593,
+    "7": 514,
+    "8": 595,
+    "9": 582,
+    " ": 257,
+    "!": 348,
+    '"': 454,
+    "#": 616,
+    "$": 649,
+    "%": 816,
+    "&": 894,
+    "'": 256,
+    "(": 420,
+    ")": 421,
+    "*": 477,
+    "+": 569,
+    ",": 310,
+    "-": 507,
+    ".": 302,
+    "/": 456,
+    ":": 333,
+    ";": 338,
+    "<": 588,
+    "=": 641,
+    ">": 591,
+    "?": 518,
+    "@": 873,
+    "A": 669,
+    "B": 710,
+    "C": 708,
+    "D": 802,
+    "E": 637,
+    "F": 603,
+    "G": 761,
+    "H": 846,
+    "I": 422,
+    "J": 715,
+    "K": 783,
+    "L": 617,
+    "M": 949,
+    "N": 861,
+    "O": 809,
+    "P": 679,
+    "Q": 865,
+    "R": 742,
+    "S": 609,
+    "T": 695,
+    "U": 702,
+    "V": 680,
+    "W": 1035,
+    "X": 769,
+    "Y": 776,
+    "Z": 662,
+    "[": 404,
+    "\\": 490,
+    "]": 405,
+    "^": 523,
+    "_": 744,
+    "`": 326,
+    "a": 582,
+    "b": 575,
+    "c": 484,
+    "d": 603,
+    "e": 496,
+    "f": 355,
+    "g": 487,
+    "h": 592,
+    "i": 336,
+    "j": 318,
+    "k": 577,
+    "l": 316,
+    "m": 887,
+    "n": 619,
+    "o": 557,
+    "p": 605,
+    "q": 581,
+    "r": 499,
+    "s": 446,
+    "t": 365,
+    "u": 617,
+    "v": 519,
+    "w": 676,
+    "x": 591,
+    "y": 483,
+    "z": 476,
+    "{": 398,
+    "|": 403,
+    "}": 397,
+    "~": 643,
+    "\u2019": 288,
+    "\u2018": 297,
+    "\u201c": 515,
+    "\u201d": 505,
+    "\u2013": 665,
+    "\u2014": 958,
+    "é": 496,
+    "£": 704,
+}
+_WIDEST = max(_WIDTHS.values())
+
+
+def headline_text_width_px(text: str, font_px: int) -> float:
+    """The width of ``text`` on one line at that font size."""
+    return sum(_character_width(character) for character in text) * font_px / 1000
+
+
+def _character_width(character: str) -> int:
+    """An accented letter is as wide as its plain one; an unknown character counts as the widest,
+    so a headline may come out small but never runs off the page."""
+    if character in _WIDTHS:
+        return _WIDTHS[character]
+    return _WIDTHS.get(unicodedata.normalize("NFD", character)[0], _WIDEST)

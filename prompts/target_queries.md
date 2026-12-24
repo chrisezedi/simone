@@ -6,6 +6,8 @@ Today's date is given inside <today></today> tags, as YYYY-MM-DD. Use it for any
 
 ## Write search queries
 
+Write at least 2 of the queries the way a curious person would type them, in everyday words and about the whole question, so that pages which explain the answer to ordinary readers come back (encyclopedias, museums, science and history magazines, public institutions). Research papers are useful for evidence, but each one usually covers a single case, and a search that only brings back papers leaves the question unanswered. So do not fill queries with words such as "scholarly", "comparative", "framework" or "literature", and do not pack several places or cases into one query.
+
 Write exactly 4 to 6 web search queries, all aimed at answering the question. Each one is a plain search string (not a question to a person), at most 200 characters, and different from the others in what it looks for, not just in wording. Together they must cover:
 
 1. the answer: searches that find what the answer to the question is;

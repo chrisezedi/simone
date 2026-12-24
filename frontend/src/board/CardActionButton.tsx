@@ -15,18 +15,21 @@ type CardActionButtonProps = {
   failureMessage: (error: unknown) => string
   /** The API refused (rather than not answering), so the board may be out of date. */
   isRefusal: (error: unknown) => boolean
+  /** "quiet" for a secondary action that shouldn't draw the eye (Move to Issues). */
+  look?: "outlined" | "quiet"
 }
 
 /**
- * A card's button that asks Simone for paid work (research, a script, a video), then refreshes the
- * board so the card shows the work under way and the poll starts. What went wrong is shown under
- * it.
+ * A card's button that asks Simone for something (paid work such as research, a script or a video,
+ * or a move to Issues), then refreshes the board so the card shows the change and the poll starts.
+ * What went wrong is shown under it.
  */
 export function CardActionButton({
   label,
   send,
   failureMessage,
   isRefusal,
+  look = "outlined",
 }: CardActionButtonProps) {
   const queryClient = useQueryClient()
   const [failure, setFailure] = useState<string | null>(null)
@@ -57,8 +60,10 @@ export function CardActionButton({
     <div className="flex flex-col items-start gap-1.5">
       <Button
         type="button"
-        variant="outline"
+        variant={look === "quiet" ? "ghost" : "outline"}
         size="sm"
+        // A quiet button lines its words up with the card's text, in the softer ink.
+        className={look === "quiet" ? "-ml-2.5 text-ink-soft" : undefined}
         disabled={sending}
         onClick={() => void press()}
       >

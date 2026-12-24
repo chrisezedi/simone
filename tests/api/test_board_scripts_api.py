@@ -69,7 +69,13 @@ class Engine:
 
     def finish_script(self, brief_id: str) -> None:
         with self.sessions() as db:
-            record_script_prompt_and_model(db, brief_id, prompt_version=5, model="openai/m")
+            record_script_prompt_and_model(
+                db,
+                brief_id,
+                prompt_name="scriptwriter/why_story",
+                prompt_version=5,
+                model="openai/m",
+            )
             finish_script(
                 db, brief_id, script=make_script().model_dump(mode="json"),
                 storyboard_markdown="md", cost_usd=0.03, duration_seconds=9.0,
@@ -422,7 +428,7 @@ class TestBoardReads:
         frames = make_script().frames
         assert body["script"] == {
             "status": "ready",
-            "prompt_name": "scriptwriter/write_script",
+            "prompt_name": "scriptwriter/why_story",
             "prompt_version": 5,
             "failure_reason": None,
             "frames": [

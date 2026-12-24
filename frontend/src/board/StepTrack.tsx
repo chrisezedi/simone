@@ -1,8 +1,8 @@
 import type { CardStep } from "@/api/generated"
 import { cn } from "@/lib/utils"
 
-/** The board's run has 8 steps; used only while a card is waiting and has no step yet. */
-const STEPS_WHEN_WAITING = 8
+/** Research has 10 board steps (`BOARD_STEPS` in the backend's `steps.py`); used only while a card is waiting and has no step yet. */
+const STEPS_WHEN_WAITING = 10
 
 /**
  * A running card's progress: one segment per step, filled up to and including the current one,

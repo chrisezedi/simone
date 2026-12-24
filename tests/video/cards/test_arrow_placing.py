@@ -462,6 +462,15 @@ def test_stop_is_checked_before_each_card(placing: Placing) -> None:
         )
 
 
+def test_a_stand_in_photo_never_gets_an_arrow(placing: Placing) -> None:
+    pictures = [
+        picture.model_copy(update={"stand_in": picture.card_id == "blades"})
+        for picture in photo_pictures("dam", "lake", "pipe", "blades")
+    ]
+    assert placing.run(pictures=pictures) == []
+    assert placing.llm.steps == []
+
+
 def test_an_ai_image_never_gets_an_arrow(placing: Placing) -> None:
     pictures = photo_pictures("dam", "lake", "pipe")
     pictures.append(

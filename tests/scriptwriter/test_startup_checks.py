@@ -11,9 +11,14 @@ from agents.scriptwriter.startup_checks import (
     ScriptwriterStartupError,
     check_scriptwriter_prompt_matches_production,
     fetch_dataset_items_to_run,
-    fetch_write_script_prompt,
+    fetch_script_prompt_parts_for_run,
 )
-from core.prompt_store import FetchedPrompt
+from tests.scriptwriter.small_script_prompts import (
+    SCRIPT_PROMPT_FILES,
+    SCRIPT_PROMPT_PARTS,
+    SCRIPT_PROMPTS_IN_PRODUCTION,
+    WHY_STORY_TEXT,
+)
 from tests.scriptwriter.test_run_on_dataset import (
     DATASET_NAME,
     STRESS_TEST_DATASET_NAME,
@@ -26,31 +31,34 @@ from tests.test_prompt_sync import make_agent_folder, write
 
 
 def scriptwriter_prompts_folder(tmp_path: Path, prompt_text: str) -> Path:
-    write(make_agent_folder(tmp_path, "scriptwriter"), {"write_script.md": prompt_text})
+    write(
+        make_agent_folder(tmp_path, "scriptwriter"),
+        {**SCRIPT_PROMPT_FILES, "why_story.md": prompt_text},
+    )
     return tmp_path
 
 
 def test_a_prompt_file_matching_production_passes_the_check(tmp_path: Path) -> None:
-    prompts_folder = scriptwriter_prompts_folder(tmp_path, "the prompt")
-    prompt_fetcher = FakePromptLangfuse(live={"scriptwriter/write_script": (4, "the prompt")})
+    prompts_folder = scriptwriter_prompts_folder(tmp_path, WHY_STORY_TEXT)
+    prompt_fetcher = FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION)
 
     check_scriptwriter_prompt_matches_production(prompts_folder, prompt_fetcher)
 
 
 def test_a_prompt_file_that_differs_from_production_stops_the_run(tmp_path: Path) -> None:
     prompts_folder = scriptwriter_prompts_folder(tmp_path, "an unpushed edit")
-    prompt_fetcher = FakePromptLangfuse(live={"scriptwriter/write_script": (4, "the prompt")})
+    prompt_fetcher = FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION)
 
-    with pytest.raises(ScriptwriterStartupError, match="scriptwriter/write_script") as stopped:
+    with pytest.raises(ScriptwriterStartupError, match="scriptwriter/why_story") as stopped:
         check_scriptwriter_prompt_matches_production(prompts_folder, prompt_fetcher)
 
     assert "uv run python -m scripts.push_prompts" in str(stopped.value)
 
 
 def test_a_prompt_missing_from_langfuse_stops_the_run(tmp_path: Path) -> None:
-    prompts_folder = scriptwriter_prompts_folder(tmp_path, "the prompt")
+    prompts_folder = scriptwriter_prompts_folder(tmp_path, WHY_STORY_TEXT)
 
-    with pytest.raises(ScriptwriterStartupError, match="scriptwriter/write_script"):
+    with pytest.raises(ScriptwriterStartupError, match="scriptwriter/why_story"):
         check_scriptwriter_prompt_matches_production(prompts_folder, FakePromptLangfuse())
 
 
@@ -60,35 +68,37 @@ def test_a_missing_prompt_file_stops_the_run_and_says_so(tmp_path: Path) -> None
 
 
 def test_only_the_scriptwriter_prompts_are_checked(tmp_path: Path) -> None:
-    prompts_folder = scriptwriter_prompts_folder(tmp_path, "the prompt")
+    prompts_folder = scriptwriter_prompts_folder(tmp_path, WHY_STORY_TEXT)
     write(prompts_folder, {"extract.md": "an unpushed simone edit"})
-    prompt_fetcher = FakePromptLangfuse(live={"scriptwriter/write_script": (4, "the prompt")})
+    prompt_fetcher = FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION)
 
     check_scriptwriter_prompt_matches_production(prompts_folder, prompt_fetcher)
 
 
 def test_langfuse_failing_during_the_prompt_check_stops_the_run(tmp_path: Path) -> None:
-    prompts_folder = scriptwriter_prompts_folder(tmp_path, "the prompt")
+    prompts_folder = scriptwriter_prompts_folder(tmp_path, WHY_STORY_TEXT)
     prompt_fetcher = FakePromptLangfuse(get_error=ConnectionError("refused"))
 
     with pytest.raises(ScriptwriterStartupError, match=r"could not compare .*ConnectionError"):
         check_scriptwriter_prompt_matches_production(prompts_folder, prompt_fetcher)
 
 
-def test_the_write_script_prompt_is_fetched_from_production() -> None:
-    prompt_fetcher = FakePromptLangfuse(live={"scriptwriter/write_script": (4, "the prompt")})
+def test_the_prompt_files_are_fetched_from_production() -> None:
+    prompt_fetcher = FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION)
 
-    fetched_prompt = fetch_write_script_prompt(prompt_fetcher)
+    prompt_parts = fetch_script_prompt_parts_for_run(prompt_fetcher)
 
-    assert fetched_prompt == FetchedPrompt("scriptwriter/write_script", 4, "the prompt")
-    assert prompt_fetcher.fetches == [("scriptwriter/write_script", "production", "text", 0)]
+    assert prompt_parts == SCRIPT_PROMPT_PARTS
+    assert prompt_fetcher.fetches == [
+        (name, "production", "text", 0) for name in SCRIPT_PROMPTS_IN_PRODUCTION
+    ]
 
 
 def test_a_prompt_that_cannot_be_fetched_stops_the_run() -> None:
     prompt_fetcher = FakePromptLangfuse(get_error=ConnectionError("refused"))
 
-    with pytest.raises(ScriptwriterStartupError, match="could not fetch scriptwriter/write_script"):
-        fetch_write_script_prompt(prompt_fetcher)
+    with pytest.raises(ScriptwriterStartupError, match="could not fetch scriptwriter/script_rules"):
+        fetch_script_prompt_parts_for_run(prompt_fetcher)
 
 
 def test_every_dataset_item_is_run_when_there_is_no_maximum() -> None:

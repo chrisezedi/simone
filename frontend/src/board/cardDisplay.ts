@@ -110,6 +110,8 @@ const COLUMNS: Record<CardColumn, true> = {
   brief_ready: true,
   script_ready: true,
   video_ready: true,
+  published: true,
+  issues: true,
 }
 
 /** The states whose brief passed: the brief stays readable in every one of them. */
@@ -252,7 +254,7 @@ export function badgeText({ state, step }: BadgeInput): string {
 
 /**
  * A card's name for screen readers: its topic and state, and the step while it runs or its video
- * is made, e.g. "Octopus brains: running, step 3 of 8, Extracting claims".
+ * is made, e.g. "Octopus brains: running, step 3 of 10, Extracting claims".
  */
 export function cardLabel(topic: string, { state, step }: BadgeInput): string {
   const spoken = displayFor(state).spoken
@@ -262,27 +264,28 @@ export function cardLabel(topic: string, { state, step }: BadgeInput): string {
   return `${topic}: ${spoken}`
 }
 
-/** The Researching filter. Unknown cards only show under All. */
-export type ResearchingFilter =
-  "all" | "running" | "failed_checks" | "couldnt_finish"
+/**
+ * The Issues filter: research that failed goes to Issues by itself, so its two kinds of failure
+ * can be picked out there. Cards the owner moved to Issues in another state only show under All.
+ */
+export type IssuesFilter = "all" | "failed_checks" | "couldnt_finish"
 
-export const RESEARCHING_FILTERS: ReadonlyArray<{
-  value: ResearchingFilter
+export const ISSUES_FILTERS: ReadonlyArray<{
+  value: IssuesFilter
   label: string
 }> = [
   { value: "all", label: "All" },
-  { value: "running", label: "Running" },
   { value: "failed_checks", label: "Failed checks" },
   { value: "couldnt_finish", label: "Couldn't finish" },
 ]
 
-export function isResearchingFilter(value: string): value is ResearchingFilter {
-  return RESEARCHING_FILTERS.some((filter) => filter.value === value)
+export function isIssuesFilter(value: string): value is IssuesFilter {
+  return ISSUES_FILTERS.some((filter) => filter.value === value)
 }
 
-export function passesFilter(
+export function passesIssuesFilter(
   state: string,
-  filter: ResearchingFilter
+  filter: IssuesFilter
 ): boolean {
   return filter === "all" || state === filter
 }
@@ -291,34 +294,57 @@ function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
+/** How many cards each part of the board holds, for the header's summary. */
+export type BoardCounts = {
+  researching: number
+  briefsReady: number
+  scriptsReady: number
+  /** The Script ready cards whose video waits or is being made. */
+  videosBeingMade: number
+  videosReady: number
+  published: number
+  inIssues: number
+}
+
 /**
  * The header's plain-words summary, e.g. "2 researching, 1 brief ready, 1 script ready, 1 video
- * being made". The video counts only show when there are some.
+ * being made, 3 published, 1 in Issues". The counts after scripts only show when there are some.
  */
-export function boardSummary(
-  researching: number,
-  briefsReady: number,
-  scriptsReady: number,
-  videosBeingMade: number = 0,
-  videosReady: number = 0
-): string {
-  if (
-    researching + briefsReady + scriptsReady + videosBeingMade + videosReady ===
-    0
-  )
-    return "Nothing on the board yet"
+export function boardSummary(counts: BoardCounts): string {
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
+  if (total === 0) return "Nothing on the board yet"
   const parts = [
-    `${researching} researching`,
-    counted(briefsReady, "brief ready", "briefs ready"),
-    counted(scriptsReady, "script ready", "scripts ready"),
+    `${counts.researching} researching`,
+    counted(counts.briefsReady, "brief ready", "briefs ready"),
+    counted(counts.scriptsReady, "script ready", "scripts ready"),
   ]
-  if (videosBeingMade > 0)
+  if (counts.videosBeingMade > 0)
     parts.push(
-      counted(videosBeingMade, "video being made", "videos being made")
+      counted(counts.videosBeingMade, "video being made", "videos being made")
     )
-  if (videosReady > 0)
-    parts.push(counted(videosReady, "video ready", "videos ready"))
+  if (counts.videosReady > 0)
+    parts.push(counted(counts.videosReady, "video ready", "videos ready"))
+  if (counts.published > 0) parts.push(`${counts.published} published`)
+  if (counts.inIssues > 0) parts.push(`${counts.inIssues} in Issues`)
   return parts.join(", ")
+}
+
+/**
+ * The small line on a card with the owner's note: "Note", or "Note · Addressed" once ticked;
+ * `null` when the card has no note.
+ */
+export function noteHint(card: {
+  note?: string | null
+  note_addressed?: boolean
+}): string | null {
+  if (card.note === undefined || card.note === null || card.note === "")
+    return null
+  return card.note_addressed === true ? "Note · Addressed" : "Note"
+}
+
+/** Every card can be moved to Issues, except one already there. */
+export function offersMoveToIssues(card: { in_issues?: boolean }): boolean {
+  return card.in_issues !== true
 }
 
 /** Who asked the question a brief answers, as the API names them. */

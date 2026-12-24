@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetConnectedAccountsConnectedAccountsGetData, GetConnectedAccountsConnectedAccountsGetResponses, GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, GetPostBriefsBriefIdPostGetData, GetPostBriefsBriefIdPostGetErrors, GetPostBriefsBriefIdPostGetResponses, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetErrors, GetVideoFileBriefsBriefIdVideoFileGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostEditBriefsBriefIdPostEditPostData, PostEditBriefsBriefIdPostEditPostErrors, PostEditBriefsBriefIdPostEditPostResponses, PostOpenBriefsBriefIdPostOpenPostData, PostOpenBriefsBriefIdPostOpenPostErrors, PostOpenBriefsBriefIdPostOpenPostResponses, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostErrors, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponses, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostErrors, PostRetryResearchBriefsBriefIdRetryPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostErrors, PostStopVideoBriefsBriefIdVideoStopPostResponses, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostErrors, PostVideoBriefsBriefIdVideoPostResponses, PostWriteAgainBriefsBriefIdPostWriteAgainPostData, PostWriteAgainBriefsBriefIdPostWriteAgainPostErrors, PostWriteAgainBriefsBriefIdPostWriteAgainPostResponses, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostData, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostErrors, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostResponses, PostYoutubeLoginConnectedAccountsYoutubeLoginPostData, PostYoutubeLoginConnectedAccountsYoutubeLoginPostErrors, PostYoutubeLoginConnectedAccountsYoutubeLoginPostResponses, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostData, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostErrors, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostResponses } from './types.gen';
+import type { GetConnectedAccountsConnectedAccountsGetData, GetConnectedAccountsConnectedAccountsGetResponses, GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, GetPostBriefsBriefIdPostGetData, GetPostBriefsBriefIdPostGetErrors, GetPostBriefsBriefIdPostGetResponses, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetErrors, GetVideoFileBriefsBriefIdVideoFileGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostEditBriefsBriefIdPostEditPostData, PostEditBriefsBriefIdPostEditPostErrors, PostEditBriefsBriefIdPostEditPostResponses, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostErrors, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponses, PostOpenBriefsBriefIdPostOpenPostData, PostOpenBriefsBriefIdPostOpenPostErrors, PostOpenBriefsBriefIdPostOpenPostResponses, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostErrors, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponses, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostErrors, PostRetryResearchBriefsBriefIdRetryPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostErrors, PostStopVideoBriefsBriefIdVideoStopPostResponses, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostErrors, PostVideoBriefsBriefIdVideoPostResponses, PostWriteAgainBriefsBriefIdPostWriteAgainPostData, PostWriteAgainBriefsBriefIdPostWriteAgainPostErrors, PostWriteAgainBriefsBriefIdPostWriteAgainPostResponses, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostData, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostErrors, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostResponses, PostYoutubeLoginConnectedAccountsYoutubeLoginPostData, PostYoutubeLoginConnectedAccountsYoutubeLoginPostErrors, PostYoutubeLoginConnectedAccountsYoutubeLoginPostResponses, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostData, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostErrors, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostResponses, PutOwnerNoteBriefsBriefIdNotePutData, PutOwnerNoteBriefsBriefIdNotePutErrors, PutOwnerNoteBriefsBriefIdNotePutResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -49,6 +49,29 @@ export const postRetryResearchBriefsBriefIdRetryPost = <ThrowOnError extends boo
 export const getOneBriefsBriefIdGet = <ThrowOnError extends boolean = false>(options: Options<GetOneBriefsBriefIdGetData, ThrowOnError>): RequestResult<GetOneBriefsBriefIdGetResponses, GetOneBriefsBriefIdGetErrors, ThrowOnError> => (options.client ?? client).get<GetOneBriefsBriefIdGetResponses, GetOneBriefsBriefIdGetErrors, ThrowOnError>({ url: '/briefs/{brief_id}', ...options });
 
 /**
+ * Post Move To Issues
+ *
+ * Move a card to the Issues column, where it stays (there is no way back yet). It
+ * keeps its state and buttons. Pressing it again changes nothing.
+ */
+export const postMoveToIssuesBriefsBriefIdMoveToIssuesPost = <ThrowOnError extends boolean = false>(options: Options<PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData, ThrowOnError>): RequestResult<PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponses, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostErrors, ThrowOnError> => (options.client ?? client).post<PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponses, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/move-to-issues', ...options });
+
+/**
+ * Put Owner Note
+ *
+ * Save the owner's one note on a card and whether it was addressed. Empty text
+ * clears the note.
+ */
+export const putOwnerNoteBriefsBriefIdNotePut = <ThrowOnError extends boolean = false>(options: Options<PutOwnerNoteBriefsBriefIdNotePutData, ThrowOnError>): RequestResult<PutOwnerNoteBriefsBriefIdNotePutResponses, PutOwnerNoteBriefsBriefIdNotePutErrors, ThrowOnError> => (options.client ?? client).put<PutOwnerNoteBriefsBriefIdNotePutResponses, PutOwnerNoteBriefsBriefIdNotePutErrors, ThrowOnError>({
+    url: '/briefs/{brief_id}/note',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Post Script
  *
  * Write the script of a passed board brief that has none, or whose script failed (the
@@ -75,7 +98,8 @@ export const postStopVideoBriefsBriefIdVideoStopPost = <ThrowOnError extends boo
 /**
  * Get Video File
  *
- * The made video, for the panel's player (Range requests let it seek).
+ * The made video, for the panel's player (Range requests let it seek), or with
+ * ``download=true`` as a file the browser saves, named after the topic.
  */
 export const getVideoFileBriefsBriefIdVideoFileGet = <ThrowOnError extends boolean = false>(options: Options<GetVideoFileBriefsBriefIdVideoFileGetData, ThrowOnError>): RequestResult<GetVideoFileBriefsBriefIdVideoFileGetResponses, GetVideoFileBriefsBriefIdVideoFileGetErrors, ThrowOnError> => (options.client ?? client).get<GetVideoFileBriefsBriefIdVideoFileGetResponses, GetVideoFileBriefsBriefIdVideoFileGetErrors, ThrowOnError>({ url: '/briefs/{brief_id}/video/file', ...options });
 

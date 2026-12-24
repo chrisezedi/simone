@@ -52,11 +52,12 @@ uv run make_video <brief_id>
 ```
 
 It asks the server for the video and prints each step until it's ready or failed. Videos go to
-`~/Downloads/Simone Videos/<YYYY-MM-DD> <topic>/`, as `<topic>.mp4` and `credits.txt`. If one
+the video library, `~/Library/Application Support/Simone/videos/<YYYY-MM-DD> <topic>/`, as
+`<topic>.mp4` and `credits.txt` (not Downloads: macOS can stop the server reading files there). If one
 fails, the card names the step and why; **Retry (allows $4 more)** continues where it stopped,
 without redoing saved work (voice, plan, pictures). **Stop** on a waiting or making card stops it ("Video stopped");
 a video being made finishes its current paid call first. A finished video opens in the card's
-panel with its cost, credits, the script and **Show in folder**. A video never spends past
+panel with its cost, credits, the script, **Download** and **Show in folder**. A video never spends past
 its limit, and gives up after an hour.
 
 Optional settings in `.env`: `SIMONE_VIDEOS_DIR` (where videos are saved),

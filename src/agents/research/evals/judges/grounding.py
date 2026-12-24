@@ -49,7 +49,7 @@ class GroundingResult:
     def backing(self) -> int:
         return sum(1 for q in self.quotes if q.status == "backs")
 
-    def comment(self, publishers: dict[str, str]) -> str:
+    def comment(self, publishers: Mapping[str, str]) -> str:
         """``k of n quotes back it``, then each quote that doesn't, by source."""
         lines = [f"{self.backing} of {len(self.quotes)} quotes back it"]
         words: dict[QuoteStatus, str] = {

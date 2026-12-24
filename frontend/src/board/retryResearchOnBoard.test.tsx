@@ -41,6 +41,11 @@ function researching() {
   return screen.findByRole("region", { name: "Researching" })
 }
 
+/** Research that didn't pass waits in Issues. */
+function issues() {
+  return screen.findByRole("region", { name: "Issues" })
+}
+
 afterEach(() => {
   server.events.removeAllListeners()
 })
@@ -67,14 +72,21 @@ describe("Retry on a research card that didn't pass", () => {
     const user = userEvent.setup()
     renderWithQuery(<BoardPage />)
 
-    const column = await researching()
-    await user.click(within(column).getByRole("button", { name: "Retry" }))
+    const issuesColumn = await issues()
+    await user.click(
+      within(issuesColumn).getByRole("button", { name: "Retry" })
+    )
 
     await waitFor(() => expect(posted).toEqual(["b_1"]))
+    // The new run goes back under Researching, and the failed card leaves Issues.
+    const researchingColumn = await researching()
     await waitFor(() =>
-      expect(within(column).queryByText(REASONS.FACTS_FAILED)).toBeNull()
+      expect(
+        within(researchingColumn).getByRole("article", { name: /Running/i })
+      ).toBeTruthy()
     )
-    expect(within(column).queryByRole("button", { name: "Retry" })).toBeNull()
+    expect(within(issuesColumn).queryByText(REASONS.FACTS_FAILED)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull()
   })
 
   it("is offered on a card that couldn't finish", async () => {
@@ -85,7 +97,7 @@ describe("Retry on a research card that didn't pass", () => {
     )
     renderWithQuery(<BoardPage />)
 
-    const column = await researching()
+    const column = await issues()
     expect(within(column).getByRole("button", { name: "Retry" })).toBeTruthy()
   })
 
@@ -116,7 +128,7 @@ describe("Retry on a research card that didn't pass", () => {
     const user = userEvent.setup()
     renderWithQuery(<BoardPage />)
 
-    const column = await researching()
+    const column = await issues()
     await user.click(within(column).getByRole("button", { name: "Retry" }))
 
     expect(
@@ -134,7 +146,7 @@ describe("Retry on a research card that didn't pass", () => {
     const user = userEvent.setup()
     renderWithQuery(<BoardPage />)
 
-    const column = await researching()
+    const column = await issues()
     await user.click(within(column).getByRole("button", { name: "Retry" }))
 
     expect(

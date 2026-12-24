@@ -46,6 +46,18 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; }
 .pile-card .arrow { position: absolute; left: 0; top: 0; overflow: visible; }
 .arrow-line { fill: none; stroke: #F5A524; stroke-width: 11; stroke-linecap: round; stroke-linejoin: round; }
 .arrow-shadow { fill: none; stroke: rgba(18,35,63,.35); stroke-width: 17; stroke-linecap: round; opacity: 0; }
+/* what a stand-in photo really shows, on the photo's corner */
+.stand-in-label { position: absolute; left: 0; bottom: 0; max-width: 100%; padding: 12px 24px; background: #12233F;
+  color: #F3F5F7; font-family: 'Inter'; font-weight: 700; font-size: 32px; line-height: 1.2; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+
+/* an animated diagram: a taller card over the pile, for as long as it explains */
+.diagram { position: absolute; left: 70px; top: 200px; width: 920px; height: 1040px; opacity: 0; }
+.diagram .block { position: absolute; left: 22px; top: 22px; width: 100%; height: 100%; background: #F5A524; }
+.diagram .panel { position: absolute; inset: 0; overflow: hidden; background: #FFFFFF;
+  box-shadow: 0 10px 30px rgba(18,35,63,.18); }
+.diagram .label { font-family: 'Inter'; font-weight: 700; font-size: 50px; fill: #12233F; }
+.diagram .small-label { font-family: 'Inter'; font-weight: 700; font-size: 44px; fill: #12233F; }
 
 /* the words of each card */
 .credit { position: absolute; left: 70px; top: 918px; font-family: 'Inter'; font-weight: 400; font-size: 22px;
@@ -57,9 +69,9 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; }
   opacity: 0; }
 .big-question { position: absolute; left: 60px; top: 115px; font-family: 'Playfair Display'; font-weight: 900;
   font-style: italic; font-size: 300px; line-height: 1; color: #F5A524; opacity: 0; }
-.number { position: absolute; left: 70px; top: 360px; font-family: 'Playfair Display'; font-weight: 900;
+.number { position: absolute; left: 70px; font-family: 'Playfair Display'; font-weight: 900;
   font-style: italic; line-height: 1; color: #F5A524; white-space: nowrap; opacity: 0; }
-.unit { position: absolute; left: 70px; right: 70px; top: 760px; font-family: 'Playfair Display'; font-weight: 900;
+.unit { position: absolute; left: 70px; right: 70px; font-family: 'Playfair Display'; font-weight: 900;
   font-style: italic; font-size: 72px; line-height: 1.05; color: #12233F; opacity: 0; }
 
 /* the ending's line */
@@ -96,6 +108,87 @@ function countUp(selector, target, decimals, useCommas, suffix, atSecond) {
     value: target, duration: 0.9, ease: "power2.out", immediateRender: false,
     onUpdate: () => { element.textContent = formatNumber(counter.value, decimals, useCommas) + suffix; },
   }, atSecond);
+}
+
+// An animated diagram's motion (diagram_page.py), with its second 0 at startSecond. Its names get
+// the card's own prefix, so two diagrams never share one, and it can only reach its own shapes.
+// Motion that can't be read or run is reported and leaves the rest of the page alone.
+function drawDiagram(cardId, startSecond, motionAsText) {
+  const card = document.getElementById(cardId);
+  const prefix = cardId + "-";
+  const svgTag = card.querySelector("svg").namespaceURI;
+  card.querySelectorAll("svg *").forEach((shape) => {
+    for (const attribute of [...shape.attributes]) {
+      if (attribute.value.includes("url(#")) {
+        shape.setAttribute(attribute.name, attribute.value.replace(/url\(#/g, "url(#" + prefix));
+      }
+    }
+    if (shape.id) shape.id = prefix + shape.id;
+  });
+  // A path of class "dots" becomes evenly spaced saffron dots with a navy outline.
+  card.querySelectorAll("path.dots").forEach((path) => {
+    const length = path.getTotalLength();
+    const gap = length / Math.max(1, Math.round(length / 60));
+    const chain = document.createElementNS(svgTag, "g");
+    chain.id = path.id;
+    chain.style.opacity = 0;
+    [["#12233F", 32], ["#FFB020", 23]].forEach(([colour, width]) => {
+      const dots = document.createElementNS(svgTag, "path");
+      dots.setAttribute("d", path.getAttribute("d"));
+      dots.setAttribute("fill", "none");
+      dots.setAttribute("stroke", colour);
+      dots.setAttribute("stroke-width", width);
+      dots.setAttribute("stroke-linecap", "round");
+      dots.setAttribute("stroke-dasharray", "0.01 " + (gap - 0.01));
+      chain.append(dots);
+    });
+    path.replaceWith(chain);
+  });
+  const motion = gsap.timeline();
+  const find = (target) => {
+    if (Array.isArray(target)) return target.flatMap(find);
+    if (typeof target !== "string") return [target];
+    const selector = /^[\w-]+$/.test(target) ? "#" + target : target;
+    const found = [...card.querySelectorAll(selector.replace(/#([\w-]+)/g, "#" + prefix + "$1"))];
+    if (!found.length) throw new Error("nothing in the svg is called " + target);
+    return found;
+  };
+  const movedBy = {};
+  const diagramTimeline = {
+    to: (target, end, at) => (motion.to(find(target), end, at), diagramTimeline),
+    from: (target, start, at) => (motion.from(find(target), start, at), diagramTimeline),
+    fromTo: (target, start, end, at) => (motion.fromTo(find(target), start, end, at), diagramTimeline),
+    set: (target, end, at) => (motion.set(find(target), end, at), diagramTimeline),
+  };
+  const centre = "50% 50%";
+  const helpers = {
+    tl: diagramTimeline,
+    el: (name) => find(name)[0],
+    show: (name, at) => motion.fromTo(find(name), { opacity: 0, scale: 0.9, transformOrigin: centre },
+      { opacity: 1, scale: 1, duration: 0.4, ease: "power2.out" }, Math.max(0, at)),
+    hide: (name, at) => motion.to(find(name), { opacity: 0, duration: 0.35 }, at),
+    move: (name, dx, dy, at, seconds) => {
+      const place = movedBy[name] || (movedBy[name] = { x: 0, y: 0 });
+      place.x += dx;
+      place.y += dy;
+      motion.to(find(name), { x: place.x, y: place.y, duration: seconds, ease: "sine.inOut" }, at);
+    },
+    flow: (name, at, until, speed) => {
+      motion.fromTo(find(name), { opacity: 0 }, { opacity: 1, duration: 0.3 }, at);
+      motion.fromTo([...find(name)[0].children], { strokeDashoffset: 0 },
+        { strokeDashoffset: -speed * (until - at), duration: until - at, ease: "none" }, at);
+    },
+    pulse: (name, at) => {
+      motion.to(find(name), { scale: 1.12, transformOrigin: centre, duration: 0.25, ease: "sine.out" }, at);
+      motion.to(find(name), { scale: 1, duration: 0.3, ease: "sine.in" }, at + 0.25);
+    },
+  };
+  try {
+    new Function(...Object.keys(helpers), motionAsText)(...Object.values(helpers));
+  } catch (error) {
+    console.error("DIAGRAM PROBLEM: " + error.message);
+  }
+  tl.add(motion, startSecond);
 }
 
 {{TIMELINE}}

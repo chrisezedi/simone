@@ -1,32 +1,32 @@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 
 import {
-  RESEARCHING_FILTERS,
-  isResearchingFilter,
-  type ResearchingFilter,
+  ISSUES_FILTERS,
+  isIssuesFilter,
+  type IssuesFilter,
 } from "./cardDisplay"
 
 type Props = {
-  value: ResearchingFilter
-  onChange: (value: ResearchingFilter) => void
+  value: IssuesFilter
+  onChange: (value: IssuesFilter) => void
 }
 
-/** All / Running / Failed checks / Couldn't finish. Local UI state; never changes the fetch. */
-export function ResearchingFilterBar({ value, onChange }: Props) {
+/** All / Failed checks / Couldn't finish. Local UI state; never changes the fetch. */
+export function IssuesFilterBar({ value, onChange }: Props) {
   return (
     <ToggleGroup
-      aria-label="Filter Researching"
+      aria-label="Filter Issues"
       size="sm"
       spacing={0.5}
       value={[value]}
       onValueChange={(values) => {
         // Pressing the selected item again would leave nothing chosen; keep the current filter.
         const next = values[0]
-        if (next !== undefined && isResearchingFilter(next)) onChange(next)
+        if (next !== undefined && isIssuesFilter(next)) onChange(next)
       }}
       className="flex-wrap rounded-lg border border-hairline bg-surface p-0.5"
     >
-      {RESEARCHING_FILTERS.map((filter) => (
+      {ISSUES_FILTERS.map((filter) => (
         <ToggleGroupItem
           key={filter.value}
           value={filter.value}

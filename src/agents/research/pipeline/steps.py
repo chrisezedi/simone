@@ -1,4 +1,4 @@
-"""Simone's internal stages grouped into the 8 steps the board shows, in the order they run.
+"""Simone's internal stages grouped into the 10 steps the board shows, in the order they run.
 
 The pipeline saves the step's ``key`` on the brief (``briefs.current_step``) as each step starts;
 the API turns it back into ``{number, total, label}``. This table is the one place the grouping
@@ -34,11 +34,31 @@ BOARD_STEPS: tuple[BoardStep, ...] = (
         ("choose-second-angle", "second-target-queries", "search-sources"),
     ),
     BoardStep(3, "extracting_claims", "Extracting claims", ("extract-claims", "widen-quotes")),
-    BoardStep(4, "cross_checking", "Cross-checking", ("cross-check-claims",)),
-    BoardStep(5, "writing_brief", "Writing brief", ("synthesize-brief",)),
-    BoardStep(6, "reviewing_draft", "Reviewing draft", ("reflect-draft", "revise-draft")),
-    BoardStep(7, "checking_format", "Checking format", ("validate-brief",)),
-    BoardStep(8, "judging_facts", "Judging facts", ("judge-facts",)),
+    # The second research, guided by the leading answer, which is picked just before it.
+    BoardStep(
+        4,
+        "researching_answer",
+        "Researching the answer",
+        (
+            "pick-leading-answer",
+            "enriching-queries",
+            "search-enriching-sources",
+            "extract-enriching-claims",
+            "widen-enriching-quotes",
+        ),
+    ),
+    # Chosen and checked after both researches, from all their facts.
+    BoardStep(
+        5,
+        "choosing_main_answer",
+        "Choosing the main answer",
+        ("choose-main-answer", "check-main-answer", "drop-facts-that-did-not-pass"),
+    ),
+    BoardStep(6, "cross_checking", "Cross-checking", ("cross-check-claims",)),
+    BoardStep(7, "writing_brief", "Writing brief", ("synthesize-brief",)),
+    BoardStep(8, "reviewing_draft", "Reviewing draft", ("reflect-draft", "revise-draft")),
+    BoardStep(9, "checking_format", "Checking format", ("validate-brief",)),
+    BoardStep(10, "judging_facts", "Judging facts", ("judge-facts",)),
 )
 TOTAL_STEPS = len(BOARD_STEPS)
 

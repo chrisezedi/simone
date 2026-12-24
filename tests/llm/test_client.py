@@ -169,9 +169,9 @@ def test_a_scriptwriter_client_sends_the_write_script_pin_and_a_16000_token_limi
     )
     run(scriptwriter_client, "write_script")
     request_body = harness.body()
-    assert request_body["model"] == "openai/gpt-6.2-sol"
+    assert request_body["model"] == "anthropic/claude-opus-5.5"
     assert request_body["provider"] == {
-        "order": ["openai"],
+        "order": ["anthropic"],
         "allow_fallbacks": False,
         "require_parameters": True,
     }
@@ -191,7 +191,7 @@ def test_a_publisher_client_sends_the_write_post_pin_and_a_16000_token_limit() -
     )
     run(publisher_client, "write_post")
     request_body = harness.body()
-    assert request_body["model"] == "openai/gpt-6.2-sol"
+    assert request_body["model"] == "anthropic/claude-opus-5.5"
     assert request_body["reasoning_effort"] == "medium"
     assert request_body["max_completion_tokens"] == 16000
 

@@ -16,8 +16,10 @@ from sqlmodel import Session
 
 from agents.research.pipeline.cross_check import CrossCheckOutput
 from agents.research.pipeline.extract import ExtractOutput
+from agents.research.pipeline.gate import GateJudges
 from agents.research.pipeline.reflect import ReflectOutput
-from agents.research.pipeline.run import PipelineDeps, make_runner, run_pipeline
+from agents.research.pipeline.run import make_runner, run_pipeline
+from agents.research.pipeline.run_context import PipelineDeps
 from agents.research.pipeline.schemas import Brief, GatedBrief
 from agents.research.pipeline.steps import BOARD_STEPS, step_for_stage
 from agents.research.pipeline.synthesize import SynthOutput
@@ -37,12 +39,13 @@ from core.db.briefs_repo import (
     get_brief,
     get_source_pages,
     list_briefs,
+    retry_failed_research,
 )
 from core.db.connection import SessionFactory, session_factory
 from core.llm.errors import ErrorKind, LLMCallError, StepName
 from core.prompt_store import FetchedPrompt, PromptUnavailableError
 from core.tracing import JsonValue, RunSpan, Score, StageKind, StepScore, Tracer, excerpt
-from tests.fake_judges import FakeGate, FakeJudgeLLM, FakeJudgeSearch
+from tests.fake_judges import FakeGate, FakeJev, FakeJudgeLLM, FakeJudgeSearch
 from tests.fake_tracer import Node, RecordingRunSpan, RecordingSpan, RecordingTracer
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
@@ -53,6 +56,9 @@ QUERIES = ["q basics", "q surprise", "q counter", "q recent"]  # the targeted qu
 SCAN_QUERIES = ["scan latest", "scan explained"]
 ANGLE_QUESTION = "Why do we put off what matters most?"
 SECOND_ANGLE_QUESTION = "How common is procrastination?"  # Simone's second try (feature 2)
+LEADING_ANSWER = "Hard tasks are the ones people put off."  # only guides the second research
+MAIN_ANSWER = "Putting things off feels better right now."
+ENRICHING_QUERIES = ["q how", "q examples", "q numbers", "q against"]  # the second research's
 
 
 @dataclass
@@ -92,10 +98,32 @@ class FakeLLM:
     target_users: list[str] = field(default_factory=list)
     on_target_queries: Callable[[], None] | None = None
     # A second angle: the question Simone picks when told about the first, and per-question
-    # extraction, so one round can come up short and the other not.
+    # extraction, so one angle can come up short and the other not.
     second_angle_question: str = SECOND_ANGLE_QUESTION
     claims_per_source_by_question: dict[str, int] = field(default_factory=dict)
     extract_errors_by_question: dict[str, Exception] = field(default_factory=dict)
+    # The leading answer, picked after an angle's first research. It has its own sentence and fact,
+    # so a test can tell it from the main answer, which every other choose call picks.
+    leading_answer_fact_ids: list[str] = field(default_factory=lambda: ["C1"])
+    leading_answer_users: list[str] = field(default_factory=list)
+    second_research_has_started: bool = False  # in the angle being researched
+    # The main answer: its sentence per choose call (the last one repeats), the facts it rests on
+    # (C6, which no other test drops, merges or fails) and the question Simone sharpens to fit it
+    # (``None``: the question as asked).
+    main_answers: list[str] = field(default_factory=lambda: [MAIN_ANSWER])
+    main_answer_fact_ids: list[str] = field(default_factory=lambda: ["C6"])
+    # By choose call index, for a call that rests its answer on other facts than those.
+    main_answer_fact_ids_by_call: dict[int, list[str]] = field(default_factory=dict)
+    sharpened_question: str | None = None
+    main_answer_users: list[str] = field(default_factory=list)
+    # The second research: what its steps were given, and each new page's facts.
+    enriching_users: list[str] = field(default_factory=list)
+    on_enriching_queries: Callable[[], None] | None = None
+    enriching_extract_users: list[str] = field(default_factory=list)
+    enriching_fact_texts: list[str] = field(default_factory=lambda: ["A new fact."] * 2)
+    enriching_extract_error: Exception | None = None
+    attributions: dict[str, str] = field(default_factory=dict)  # source name by claim id
+    jobs: dict[str, str] = field(default_factory=dict)  # by claim id; "explains" when not named
 
     def structured[T: BaseModel](
         self, step: StepName, *, system: str, user: str, schema: type[T]
@@ -113,8 +141,42 @@ class FakeLLM:
             return self._choose_angle(user, schema)
         if step == "target_queries":
             return self._target_queries(user, schema)
+        if step == "choose_main_answer":
+            return self._choose_main_answer(user, schema)
+        if step == "enriching_queries":
+            return self._enriching_queries(user, schema)
         assert step == "plan"
         return self._plan(user, schema)
+
+    def _choose_main_answer[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        if self.second_research_has_started:
+            call = len(self.main_answer_users)
+            self.main_answer_users.append(user)
+            sentence = self.main_answers[min(call, len(self.main_answers) - 1)]
+            fact_ids = self.main_answer_fact_ids_by_call.get(call, self.main_answer_fact_ids)
+        else:
+            self.leading_answer_users.append(user)
+            sentence, fact_ids = LEADING_ANSWER, self.leading_answer_fact_ids
+        asked = user.split("<question>")[1].split("</question>")[0]
+        chosen = {
+            "question": self.sharpened_question or asked,
+            "main_answer": sentence,
+            "fact_ids": fact_ids,
+        }
+        others = [
+            {"question": asked, "main_answer": f"Another answer {n}.", "fact_ids": ["C1"]}
+            for n in (1, 2)
+        ]
+        return schema.model_validate(
+            {"candidates": [others[0], chosen, others[1]], "why": "It shows best.", "chosen": 2}
+        )
+
+    def _enriching_queries[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        self.second_research_has_started = True
+        self.enriching_users.append(user)
+        if self.on_enriching_queries is not None:
+            self.on_enriching_queries()
+        return schema.model_validate({"queries": ENRICHING_QUERIES})
 
     def _choose_angle[T: BaseModel](self, user: str, schema: type[T]) -> T:
         self.choose_users.append(user)
@@ -125,6 +187,7 @@ class FakeLLM:
         return schema.model_validate({"question": question})
 
     def _target_queries[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        self.second_research_has_started = False
         self.target_users.append(user)
         if self.on_target_queries is not None:
             self.on_target_queries()
@@ -195,18 +258,21 @@ class FakeLLM:
         summary_ids = self.summary_ids_by_call.get(call) or self.summary_claim_ids or ids[:1]
         return schema.model_validate(
             {
-                "claim_ids": ids,
+                "facts": [{"claim_id": i, "job": self.jobs.get(i, "explains")} for i in ids],
                 "summary": {"text": "S.", "claim_ids": summary_ids},
-                "answer": {"text": "A.", "claim_ids": ids[:1]},
                 "key_points": [{"text": "K.", "claim_ids": ids[:1]}] * 5,
                 "caveats": [],
-                "attributions": [],
+                "attributions": [
+                    {"claim_id": i, "source_name": name} for i, name in self.attributions.items()
+                ],
                 "hook_claim_ids": [],
             }
         )
 
     def _extract[T: BaseModel](self, user: str, schema: type[T]) -> T:
         assert schema is ExtractOutput
+        if "<main_answer>" in user:
+            return self._extract_for_main_answer(user, schema)
         self.extract_users.append(user)
         for source_id, error in self.extract_errors.items():
             if f'<source id="{source_id}"' in user:
@@ -222,6 +288,15 @@ class FakeLLM:
         claims = [{"text": text, "quote": QUOTE, "hedged": False} for text in texts]
         return schema.model_validate({"claims": claims})
 
+    def _extract_for_main_answer[T: BaseModel](self, user: str, schema: type[T]) -> T:
+        self.enriching_extract_users.append(user)
+        if self.enriching_extract_error is not None:
+            raise self.enriching_extract_error
+        claims = [
+            {"text": text, "quote": QUOTE, "hedged": False} for text in self.enriching_fact_texts
+        ]
+        return schema.model_validate({"claims": claims})
+
 
 def hit(url: str, rank: int, text: str | None = BODY) -> SearchHit:
     return SearchHit(
@@ -232,12 +307,14 @@ def hit(url: str, rank: int, text: str | None = BODY) -> SearchHit:
 @dataclass
 class FakeSearch:
     """Every query gets ``hits`` (the run dedupes them), except the quick scan's queries, which
-    get ``scan_hits`` when given."""
+    get ``scan_hits`` when given, and the second research's, which get ``enriching_hits`` when
+    given. So by default the second research finds no page that was not read already."""
 
     hits: list[SearchHit]
     error: Exception | None = None
     asked: list[str] = field(default_factory=list)
     scan_hits: list[SearchHit] | None = None
+    enriching_hits: list[SearchHit] | None = None
 
     def search(self, query: str) -> SearchResponse:
         self.asked.append(query)
@@ -245,6 +322,8 @@ class FakeSearch:
             raise self.error
         if query in SCAN_QUERIES and self.scan_hits is not None:
             return SearchResponse(self.scan_hits, 0.007)
+        if query in ENRICHING_QUERIES and self.enriching_hits is not None:
+            return SearchResponse(self.enriching_hits, 0.007)
         return SearchResponse(self.hits, 0.007)
 
 
@@ -254,6 +333,9 @@ PLAN_TEXT = "FAKE PLAN ANGLE PROMPT"
 CHOOSE_ANGLE_TEXT = "FAKE CHOOSE ANGLE PROMPT"
 TARGET_QUERIES_TEXT = "FAKE TARGET QUERIES PROMPT"
 EXTRACT_TEXT = "FAKE EXTRACT FOR QUESTION PROMPT"
+CHOOSE_MAIN_ANSWER_TEXT = "FAKE CHOOSE MAIN ANSWER PROMPT"
+ENRICHING_QUERIES_TEXT = "FAKE ENRICHING QUERIES PROMPT"
+EXTRACT_FOR_MAIN_ANSWER_TEXT = "FAKE EXTRACT FOR MAIN ANSWER PROMPT"
 CROSS_CHECK_TEXT = "FAKE CROSS-CHECK PROMPT"
 JUDGE_TEXT = "FAKE JUDGE-TRUE PROMPT v1"
 PROMPT_TEXTS = {
@@ -261,9 +343,12 @@ PROMPT_TEXTS = {
     "simone/choose_angle": (11, CHOOSE_ANGLE_TEXT),
     "simone/target_queries": (13, TARGET_QUERIES_TEXT),
     "simone/extract_for_question": (7, EXTRACT_TEXT),
+    "simone/choose_main_answer": (17, CHOOSE_MAIN_ANSWER_TEXT),
+    "simone/enriching_queries": (19, ENRICHING_QUERIES_TEXT),
+    "simone/extract_for_main_answer": (23, EXTRACT_FOR_MAIN_ANSWER_TEXT),
     "simone/cross_check": (9, CROSS_CHECK_TEXT),
     "simone/reflect": (3, REFLECT_TEXT),
-    "simone/revise": (5, REVISE_TEXT),
+    "simone/revise_for_main_answer": (5, REVISE_TEXT),
 }
 
 
@@ -344,7 +429,7 @@ def test_happy_path_completes_with_validated_brief(factory: SessionFactory) -> N
     assert len(record.brief.claims) == 8
     assert record.topic_type == "current"
     assert record.pins == PINS
-    assert search.asked == SCAN_QUERIES + QUERIES
+    assert search.asked == SCAN_QUERIES + QUERIES + ENRICHING_QUERIES
     assert len(llm.extract_users) == 2
     assert all(f"<topic>{TOPIC}</topic>" in user for user in llm.extract_users)
     assert f"<today>{NOW.date().isoformat()}</today>" in llm.users[0]
@@ -469,6 +554,7 @@ def test_insufficient_save_is_retried_once(
         rulebook_version: int | None,
         pins: Pins,
         judged: Judged | None = None,
+        verdicts: Sequence[VerdictRow] = (),
     ) -> bool:
         nonlocal calls
         calls += 1
@@ -477,7 +563,7 @@ def test_insufficient_save_is_retried_once(
         return real(
             session, brief_id, status=status, passed=passed, brief=brief,
             error_detail=error_detail, rulebook_version=rulebook_version, pins=pins,
-            judged=judged,
+            judged=judged, verdicts=verdicts,
         )  # fmt: skip
 
     monkeypatch.setattr("agents.research.pipeline.run.finish_brief", flaky_finish)
@@ -553,8 +639,11 @@ def test_a_prompt_that_cannot_be_fetched_ends_the_run_before_any_paid_call(
         "simone/choose_angle",
         "simone/target_queries",
         "simone/extract_for_question",
+        "simone/choose_main_answer",
+        "simone/enriching_queries",
+        "simone/extract_for_main_answer",
         "simone/cross_check",
-        "simone/revise",
+        "simone/revise_for_main_answer",
         "simone/judge-true",
     ],
 )
@@ -599,9 +688,12 @@ def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
         "simone/choose_angle",
         "simone/target_queries",
         "simone/extract_for_question",
+        "simone/choose_main_answer",
+        "simone/enriching_queries",
+        "simone/extract_for_main_answer",
         "simone/cross_check",
         "simone/reflect",
-        "simone/revise",
+        "simone/revise_for_main_answer",
         "simone/judge-true",
     ]
     assert prompts.versions == [("simone/judge-true", JUDGE_TRUE_PROMPT_VERSION)]
@@ -726,7 +818,7 @@ def test_failing_source_does_not_fail_the_run(factory: SessionFactory) -> None:
 
 
 def test_every_page_failing_extract_counts_as_no_usable_sources(factory: SessionFactory) -> None:
-    """Angle first (spec): a round in which every page's extract call failed found no usable
+    """Angle first (spec): an angle for which every page's extract call failed found no usable
     sources. It is a shortfall (``insufficient``), not an error, and the detail says why."""
     brief_id = new_brief(factory)
     llm = FakeLLM(
@@ -1008,9 +1100,11 @@ class TestJudgesGate:
         assert record.brief.summary is None  # it cited the removed C9
         assert [c.id for c in record.brief.claims] == [i for i in TEN_IDS if i != "C9"]
         assert "fact number 9" not in json.dumps(record.brief.model_dump(mode="json"))
-        # One M1 row, then one row per fact per judge, removed facts included.
+        # One M1 row, then one row per fact per judge, removed facts included, then the main
+        # answer's own two.
         assert [(v.criterion, v.source) for v in record.verdicts[:1]] == [("M1", "code")]
-        assert len(record.verdicts) == 1 + 2 * 10
+        assert len(record.verdicts) == 1 + 2 * 10 + 2
+        assert [v.claim_id for v in record.verdicts[-3:]] == ["C10", "answer", "answer"]
         c9 = judge_rows(record, "C9")
         assert [(v.criterion, v.verdict, v.outcome) for v in c9] == [
             ("M2", "pass", "removed"),
@@ -1061,7 +1155,8 @@ class TestJudgesGate:
                           text=JUDGE_TEXT)
         ]  # fmt: skip
         assert set(gate.llm.systems) == {JUDGE_TEXT}
-        assert sorted(gate.llm.asked) == sorted(TEN_FACTS)
+        # Each fact once, the main answer's included, and the answer's own sentence.
+        assert sorted(gate.llm.asked) == sorted([*TEN_FACTS, MAIN_ANSWER])
         assert sorted(gate.jev.asked) == sorted(TEN_FACTS)  # every quote was found on its page
 
     def test_an_experiment_brief_skips_the_gate(self, factory: SessionFactory) -> None:
@@ -1081,7 +1176,11 @@ class TestJudgesGate:
         _, record, _ = gated_run(factory, gate, summary_claim_ids=["C99"])
         assert (record.status, record.passed, record.schema_version) == ("complete", False, 3)
         assert record.judged_with is None
-        assert gate.llm.asked == []
+        # Only the main answer was judged (before the brief was written), and its rows are kept.
+        assert sorted(gate.llm.asked) == sorted([MAIN_ANSWER, "fact number 6"])
+        assert [(v.criterion, v.source, v.claim_id) for v in record.verdicts] == [
+            ("M1", "code", None), ("M3", "judge", "answer"), ("M2", "judge", "answer"),
+        ]  # fmt: skip
 
     def test_fewer_than_8_verified_facts_is_insufficient_with_the_judge_rows_saved(
         self, factory: SessionFactory
@@ -1091,7 +1190,7 @@ class TestJudgesGate:
         brief_id, record, _ = gated_run(factory, gate)
         assert (record.status, record.error_detail) == ("insufficient", "not enough verified facts")
         assert record.brief is None
-        assert len([v for v in record.verdicts if v.source == "judge"]) == 20
+        assert len([v for v in record.verdicts if v.source == "judge"]) == 20 + 2
         assert {v.outcome for v in judge_rows(record, "C1")} == {"removed"}
         assert record.judged_with is not None
         kinds = [kind for kind, _ in event_details(factory, brief_id)]
@@ -1159,7 +1258,7 @@ class TestJudgesGate:
         assert tracer.root is not None
         cost = tracer.root.metadata["cost_usd"]
         assert isinstance(cost, dict)
-        assert cost["jev"] == pytest.approx(0.01)  # only the gate calls Jev
+        assert cost["jev"] == pytest.approx(0.011)  # ten facts once each, and the answer's sentence
         stage = next(c for c in tracer.root.children if c.name == "judge-facts")
         assert stage.kind == "guardrail"
         assert stage.output == {
@@ -1429,6 +1528,11 @@ class TestRunTrace:
             ("extract-claims", "chain"),
             ("extract-claims", "chain"),
             ("widen-quotes", "chain"),
+            ("pick-leading-answer", "chain"),
+            ("enriching-queries", "chain"),
+            ("search-enriching-sources", "retriever"),  # no new page, so nothing to extract
+            ("choose-main-answer", "chain"),
+            ("check-main-answer", "guardrail"),
             ("cross-check-claims", "chain"),
             ("synthesize-brief", "chain"),
             ("reflect-draft", "chain"),
@@ -1492,9 +1596,13 @@ class TestRunTrace:
         assert widen.output == {"claims": 16, "widened": []}
         synth = root.child("synthesize-brief")
         assert synth.input == {
-            "topic": TOPIC, "topic_type": "evergreen", "merged_claim_ids": all_ids,
+            "topic": TOPIC, "topic_type": "evergreen", "main_answer": MAIN_ANSWER,
+            "main_answer_claim_ids": ["C6"], "merged_claim_ids": all_ids,
         }  # fmt: skip
-        assert synth.output == {"claims": 8, "key_points": 5, "sources": 1}
+        assert synth.output == {
+            "claims": 8, "key_points": 5, "sources": 1,
+            "jobs": {f"C{n}": "explains" for n in range(1, 9)},
+        }  # fmt: skip
         validate = root.child("validate-brief")
         assert validate.input == {"claim_ids": [f"C{n}" for n in range(1, 9)]}
         assert validate.output == {"m1_passed": True, "problems": []}
@@ -1524,6 +1632,8 @@ class TestRunTrace:
         assert synth.input == {
             "topic": TOPIC,
             "topic_type": "evergreen",
+            "main_answer": MAIN_ANSWER,
+            "main_answer_claim_ids": ["C6"],
             "merged_claim_ids": [
                 "C1",
                 *[f"C{n}" for n in range(2, 9)],
@@ -2021,7 +2131,7 @@ class TestReflectionTrace:
         _, tracer = run_two_sources(factory, reflecting([["M4"], []]))
         assert tracer.root is not None
         names = [(c.name, c.kind) for c in tracer.root.children if not c.name.startswith("fact ")]
-        assert names[9:] == [
+        assert names[names.index(("synthesize-brief", "chain")) :] == [
             ("synthesize-brief", "chain"),
             ("reflect-draft", "chain"),
             ("revise-draft", "chain"),
@@ -2053,7 +2163,7 @@ class TestReflectionTrace:
                 assert node.metadata["prompt"] == "simone/reflect"
                 assert node.metadata["prompt_version"] == 3
             if node.name == "revise-draft":
-                assert node.metadata["prompt"] == "simone/revise"
+                assert node.metadata["prompt"] == "simone/revise_for_main_answer"
                 assert node.metadata["prompt_version"] == 5
 
     def test_extract_and_cross_check_stages_name_the_prompt_version_they_used(
@@ -2216,7 +2326,7 @@ def test_each_stage_opens_with_its_board_step_already_saved(factory: SessionFact
             assert step == board.key, name
 
 
-def test_a_judged_run_goes_through_the_eight_steps_in_order_and_clears_the_step(
+def test_a_judged_run_goes_through_the_ten_steps_in_order_and_clears_the_step(
     factory: SessionFactory,
 ) -> None:
     brief_id, probe = probed_run(factory, FakeLLM(), two_sources())
@@ -2239,17 +2349,17 @@ def test_the_review_loop_stays_on_one_step(factory: SessionFactory) -> None:
     assert stored_step(factory, brief_id) is None
 
 
-def test_a_brief_failing_the_format_check_stops_at_step_seven(factory: SessionFactory) -> None:
+def test_a_brief_failing_the_format_check_stops_at_step_nine(factory: SessionFactory) -> None:
     brief_id, probe = probed_run(factory, FakeLLM(summary_claim_ids=["C99"]), two_sources())
     assert (load(factory, brief_id).status, load(factory, brief_id).passed) == ("complete", False)
-    assert probe.steps() == ALL_KEYS[:7]
+    assert probe.steps() == ALL_KEYS[:9]
     assert stored_step(factory, brief_id) is None
 
 
 def test_an_experiment_run_saves_its_steps_too(factory: SessionFactory) -> None:
     brief_id, probe = probed_run(factory, FakeLLM(), two_sources(), origin="experiment")
     assert load(factory, brief_id).status == "complete"
-    assert probe.steps() == ALL_KEYS[:7]
+    assert probe.steps() == ALL_KEYS[:9]
     assert stored_step(factory, brief_id) is None
 
 
@@ -2266,7 +2376,7 @@ def test_an_error_run_clears_the_step(factory: SessionFactory) -> None:
     llm = FakeLLM(cross_error=LLMCallError("cross_check", "http", "boom", 500))
     brief_id, probe = probed_run(factory, llm, two_sources())
     assert load(factory, brief_id).status == "error"
-    assert probe.steps() == ALL_KEYS[:4]
+    assert probe.steps() == ALL_KEYS[:6]
     assert stored_step(factory, brief_id) is None
 
 
@@ -2339,7 +2449,7 @@ class TestOwnersQuestion:
         assert (record.brief.angle_question, record.brief.angle_source) == (OWNER_TOPIC, "owner")
         assert record.brief.answer is not None and record.brief.angle is None
         assert llm.choose_users == []  # no scan, no angle choice
-        assert search.asked == QUERIES
+        assert search.asked == QUERIES + ENRICHING_QUERIES
 
     def test_the_owners_question_is_saved_before_any_model_call(
         self, factory: SessionFactory
@@ -2359,7 +2469,7 @@ class TestOwnersQuestion:
         brief_id = run_topic(factory, TOPIC, llm, search)
         assert stored_angle(factory, brief_id) == (TOPIC, "owner", 1)
         assert llm.choose_users == []
-        assert search.asked == QUERIES
+        assert search.asked == QUERIES + ENRICHING_QUERIES
         brief = load(factory, brief_id).brief
         assert brief is not None and brief.angle_question == TOPIC
 
@@ -2389,7 +2499,7 @@ class TestSimonesAngle:
         brief_id = run_topic(factory, TOPIC, llm, search)
         record = load(factory, brief_id)
         assert (record.status, record.passed) == ("complete", True)
-        assert search.asked == SCAN_QUERIES + QUERIES
+        assert search.asked == SCAN_QUERIES + QUERIES + ENRICHING_QUERIES
         [choose_user] = llm.choose_users
         assert f"<topic>{TOPIC}</topic>" in choose_user
         assert "<today>2026-11-24</today>" in choose_user
@@ -2545,7 +2655,7 @@ def board_card(factory: SessionFactory, brief_id: str) -> CardOut:
     return card_for(summary)
 
 
-def first_round_short() -> FakeLLM:
+def first_angle_short() -> FakeLLM:
     """Simone's first angle gets too few facts (3 per page); her second gets enough."""
     return FakeLLM(claims_per_source_by_question={ANGLE_QUESTION: 3})
 
@@ -2554,7 +2664,7 @@ class TestSecondAngle:
     def test_a_first_angle_with_too_few_facts_gets_a_second_try_that_passes(
         self, factory: SessionFactory
     ) -> None:
-        llm = first_round_short()
+        llm = first_angle_short()
         search = two_sources()
         brief_id, probe = probed_run(factory, llm, search)
         record = load(factory, brief_id)
@@ -2563,8 +2673,8 @@ class TestSecondAngle:
         assert stored_first_angle(factory, brief_id) == (ANGLE_QUESTION, "Not enough facts found")
         assert record.brief is not None
         assert record.brief.angle_question == SECOND_ANGLE_QUESTION
-        # The second angle comes from the same scan: no new scan, one more research round.
-        assert search.asked == SCAN_QUERIES + QUERIES + QUERIES
+        # The second angle comes from the same scan: no new scan, one more angle researched.
+        assert search.asked == SCAN_QUERIES + QUERIES + QUERIES + ENRICHING_QUERIES
         first_choice, second_choice = llm.choose_users
         assert "<first_angle>" not in first_choice
         assert (
@@ -2608,11 +2718,11 @@ class TestSecondAngle:
         assert stored_first_angle(factory, brief_id) == (ANGLE_QUESTION, "Not enough facts found")
         card = board_card(factory, brief_id)
         assert card.reason == f"Not enough facts to answer: {SECOND_ANGLE_QUESTION}"
-        # The cap is one retry: two angle choices and two research rounds, never a third.
+        # The cap is one retry: two angle choices and two angles researched, never a third.
         assert len(llm.choose_users) == 2
         assert len(llm.target_users) == 2
 
-    def test_the_second_rounds_shortfall_is_the_one_reported(self, factory: SessionFactory) -> None:
+    def test_the_second_angles_shortfall_is_the_one_reported(self, factory: SessionFactory) -> None:
         llm = FakeLLM(
             claims_per_source_by_question={ANGLE_QUESTION: 3},
             extract_errors_by_question={
@@ -2630,7 +2740,7 @@ class TestSecondAngle:
         )
         assert stored_first_angle(factory, brief_id) == (ANGLE_QUESTION, "Not enough facts found")
 
-    def test_an_owners_question_that_comes_up_short_gets_one_round_only(
+    def test_an_owners_question_that_comes_up_short_gets_one_angle_only(
         self, factory: SessionFactory
     ) -> None:
         llm = FakeLLM(claims_per_source=3)
@@ -2646,7 +2756,7 @@ class TestSecondAngle:
         assert len(llm.target_users) == 1
         assert search.asked == QUERIES
 
-    def test_a_model_error_in_the_first_round_is_an_error_with_no_retry(
+    def test_a_model_error_in_the_first_angle_is_an_error_with_no_retry(
         self, factory: SessionFactory
     ) -> None:
         llm = FakeLLM(cross_error=LLMCallError("cross_check", "http", "boom", 500))
@@ -2660,24 +2770,24 @@ class TestSecondAngle:
         assert len(llm.choose_users) == 1
         assert len(llm.target_users) == 1
 
-    def test_a_brief_that_stopped_running_gets_no_second_round(
+    def test_a_brief_that_stopped_running_gets_no_second_angle(
         self, factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def no_longer_running(*args: object, **kwargs: object) -> bool:
             return False
 
         monkeypatch.setattr("agents.research.pipeline.run.set_second_angle", no_longer_running)
-        llm = first_round_short()
+        llm = first_angle_short()
         brief_id = run_topic(factory, TOPIC, llm, two_sources())
         assert load(factory, brief_id).status == "running"  # left as it is: stopped quietly
         assert len(llm.choose_users) == 2
         assert len(llm.target_users) == 1
 
-    def test_the_second_rounds_stages_and_both_angles_are_on_the_trace(
+    def test_the_second_angles_stages_and_both_angles_are_on_the_trace(
         self, factory: SessionFactory
     ) -> None:
         tracer = RecordingTracer()
-        run_topic(factory, TOPIC, first_round_short(), two_sources(), tracer)
+        run_topic(factory, TOPIC, first_angle_short(), two_sources(), tracer)
         root = tracer.root
         assert root is not None
         names = [c.name for c in root.children]
@@ -2707,3 +2817,1066 @@ class TestSecondAngle:
         }
         assert isinstance(root.metadata["angle"], dict)
         assert root.metadata["angle"]["question"] == ANGLE_QUESTION
+
+
+# --- the leading answer, the second research it guides, and the main answer ----------------------
+
+SHARPENED_QUESTION = "Why does putting things off feel good?"
+ANSWER_FAILED = "main answer did not hold up"
+
+
+def new_pages() -> list[SearchHit]:
+    """Two pages the first research did not read."""
+    return [hit("https://c.com/1", 1), hit("https://d.com/1", 2)]
+
+
+def two_researches() -> FakeSearch:
+    search = two_sources()
+    search.enriching_hits = new_pages()
+    return search
+
+
+def run_main_answer(
+    factory: SessionFactory,
+    llm: FakeLLM,
+    *,
+    search: FakeSearch | None = None,
+    gate: FakeGate | None = None,
+    topic: str = TOPIC,
+    origin: Origin = "api",
+) -> tuple[BriefRecord, Node]:
+    tracer = RecordingTracer()
+    with factory() as db:
+        brief_id = create_running_brief(db, topic=topic, origin=origin, forced=False)
+    run_pipeline(
+        brief_id,
+        topic,
+        deps_for(factory, llm, two_researches() if search is None else search, tracer, gate=gate),
+    )
+    assert tracer.root is not None
+    return load(factory, brief_id), tracer.root
+
+
+def stage_names(root: Node) -> list[str]:
+    return [child.name for child in root.children]
+
+
+def complete_document(record: BriefRecord) -> Brief | GatedBrief:
+    assert (record.status, record.passed, record.error_detail) == ("complete", True, None)
+    assert record.brief is not None
+    return record.brief
+
+
+# One leading answer, the second research it guides, then one main answer.
+ORDER_OF_THE_ANSWERS = ["pick-leading-answer", "enriching-queries", "choose-main-answer"]
+
+
+class TestLeadingAnswer:
+    """Picked after the first research, only to guide the second."""
+
+    def test_it_is_picked_once_from_the_first_researchs_facts(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM()
+        _, root = run_main_answer(factory, llm)
+        [message] = llm.leading_answer_users
+        assert '<fact id="C16"' in message and '<fact id="C17"' not in message
+        assert f"<question>{ANGLE_QUESTION}</question>" in message
+        node = root.child("pick-leading-answer")
+        assert node.metadata == {"prompt": "simone/choose_main_answer", "prompt_version": 17}
+        assert node.input == {
+            "question": ANGLE_QUESTION, "asked_by": "simone",
+            "claim_ids": [f"C{n}" for n in range(1, 17)],
+        }  # fmt: skip
+        assert node.output == {
+            "candidates": [
+                {"question": ANGLE_QUESTION, "main_answer": "Another answer 1.",
+                 "fact_ids": ["C1"]},
+                {"question": ANGLE_QUESTION, "main_answer": LEADING_ANSWER, "fact_ids": ["C1"]},
+                {"question": ANGLE_QUESTION, "main_answer": "Another answer 2.",
+                 "fact_ids": ["C1"]},
+            ],
+            "chosen": 2, "why": "It shows best.",
+        }  # fmt: skip
+
+    def test_it_is_never_scored_judged_or_saved(self, factory: SessionFactory) -> None:
+        gate = FakeGate()
+        record, _ = run_main_answer(factory, FakeLLM(), gate=gate)
+        assert [sentence for sentence, _ in gate.jev.asked_sentences] == [MAIN_ANSWER]
+        assert MAIN_ANSWER in gate.llm.asked and LEADING_ANSWER not in gate.llm.asked
+        assert LEADING_ANSWER not in complete_document(record).model_dump_json()
+        saved_sentences = [
+            row.fact["text"]
+            for row in record.verdicts
+            if row.claim_id == "answer" and isinstance(row.fact, dict)
+        ]
+        assert saved_sentences == [MAIN_ANSWER, MAIN_ANSWER]
+
+    def test_the_main_answer_can_rest_on_a_fact_only_the_second_research_found(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(
+            enriching_fact_texts=["The real reason."],
+            main_answers=["People wait for the real reason."],
+            main_answer_fact_ids=["C17"],
+        )
+        gate = FakeGate()
+        brief = complete_document(run_main_answer(factory, llm, gate=gate)[0])
+        assert brief.answer is not None
+        assert (brief.answer.text, brief.answer.claim_ids) == (
+            "People wait for the real reason.", ["C17"],
+        )  # fmt: skip
+        assert brief.answer_is_checked is True
+        assert "The real reason." in gate.jev.asked  # checked against its own page
+
+    def test_the_main_answer_starts_from_the_question_as_asked_and_is_not_told_of_it(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(sharpened_question=SHARPENED_QUESTION)
+        run_main_answer(factory, llm)
+        [message] = llm.main_answer_users
+        assert f"<question>{ANGLE_QUESTION}</question>" in message
+        assert SHARPENED_QUESTION not in message and LEADING_ANSWER not in message
+
+    def test_each_of_simones_angles_gets_its_own_and_no_angle_goes_back_a_step(
+        self, factory: SessionFactory
+    ) -> None:
+        """The first angle comes up short only after its main answer passed, so both angles go
+        through the second research and both choices."""
+        llm = FakeLLM(cross_groups=[["C1", "C2"]], enriching_fact_texts=[])
+        search = FakeSearch([hit("https://a.com/1", 1)], enriching_hits=new_pages())
+        _, probe = probed_run(factory, llm, search)
+        first, second = llm.leading_answer_users
+        assert f"<question>{ANGLE_QUESTION}</question>" in first
+        assert f"<question>{SECOND_ANGLE_QUESTION}</question>" in second
+        assert f"<question>{SECOND_ANGLE_QUESTION}</question>" in llm.enriching_users[1]
+        assert len(llm.main_answer_users) == 2
+        opened = [name for name, _ in probe.seen if name in ORDER_OF_THE_ANSWERS]
+        assert opened == ORDER_OF_THE_ANSWERS * 2
+        assert probe.steps() == [*ALL_KEYS[:6], *ALL_KEYS[1:6]]
+
+
+def assert_finished_with_the_main_answer(record: BriefRecord) -> None:
+    """The brief is complete, with its 8 facts and the main answer, not the leading one."""
+    brief = complete_document(record)
+    assert len(brief.claims) == 8
+    assert brief.answer is not None and brief.answer.text == MAIN_ANSWER
+
+
+class TestSecondResearch:
+    def test_it_runs_before_the_main_answer_and_one_cross_check_covers_both_researches(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM()
+        record, root = run_main_answer(factory, llm)
+        complete_document(record)
+        names = stage_names(root)
+        assert names[names.index("widen-quotes") : names.index("synthesize-brief")] == [
+            "widen-quotes",
+            "pick-leading-answer",
+            "enriching-queries",
+            "search-enriching-sources",
+            "extract-enriching-claims",
+            "extract-enriching-claims",
+            "widen-enriching-quotes",
+            "choose-main-answer",
+            "check-main-answer",
+            "cross-check-claims",
+        ]
+        # 2 pages with 8 facts each, then 2 new pages with 2 facts each, numbered on from there.
+        assert root.child("cross-check-claims").input == {
+            "claim_ids": [f"C{n}" for n in range(1, 21)],
+            "source_ids": ["S1", "S2", "S3", "S4"],
+        }
+        assert root.child("widen-enriching-quotes").input == {
+            "claim_ids": ["C17", "C18", "C19", "C20"],
+            "source_ids": ["S3", "S4"],
+        }
+
+    def test_its_pages_are_added_to_the_first_researches(self, factory: SessionFactory) -> None:
+        record, _ = run_main_answer(factory, FakeLLM())
+        with factory() as db:
+            pages = get_source_pages(db, record.id)
+        assert {source_id: page.url for source_id, page in pages.items()} == {
+            "S1": "https://a.com/1", "S2": "https://b.com/1",
+            "S3": "https://c.com/1", "S4": "https://d.com/1",
+        }  # fmt: skip
+
+    def test_a_page_already_read_is_not_read_again(self, factory: SessionFactory) -> None:
+        search = two_sources()
+        search.enriching_hits = [hit("https://a.com/1", 1), hit("https://c.com/1", 2)]
+        llm = FakeLLM()
+        run_main_answer(factory, llm, search=search)
+        [new_page] = llm.enriching_extract_users
+        assert '<source id="S3"' in new_page and "https://a.com/1" not in new_page
+
+    def test_its_steps_are_given_the_leading_answer_the_question_as_asked_and_their_own_prompts(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(sharpened_question=SHARPENED_QUESTION)
+        _, root = run_main_answer(factory, llm)
+        assert (len(llm.enriching_users), len(llm.enriching_extract_users)) == (1, 2)
+        for user in (*llm.enriching_users, *llm.enriching_extract_users):
+            assert f"<main_answer>{LEADING_ANSWER}</main_answer>" in user
+            assert f"<question>{ANGLE_QUESTION}</question>" in user
+            assert SHARPENED_QUESTION not in user
+        assert ("enriching_queries", ENRICHING_QUERIES_TEXT) in llm.systems
+        assert llm.systems.count(("extract", EXTRACT_FOR_MAIN_ANSWER_TEXT)) == 2
+        assert root.child("enriching-queries").metadata == {
+            "prompt": "simone/enriching_queries", "prompt_version": 19,
+        }  # fmt: skip
+        assert root.child("enriching-queries").output == {"queries": ENRICHING_QUERIES}
+        extracts = [c for c in root.children if c.name == "extract-enriching-claims"]
+        assert [c.metadata for c in extracts] == [
+            {"prompt": "simone/extract_for_main_answer", "prompt_version": 23}
+        ] * 2
+
+    def test_a_new_fact_reaches_the_brief_and_is_judged_on_its_own_page(
+        self, factory: SessionFactory
+    ) -> None:
+        ids = [f"C{n}" for n in range(1, 9)] + ["C17"]
+        llm = FakeLLM(enriching_fact_texts=["A brand new fact."], synth_ids=ids)
+        gate = FakeGate()
+        brief = complete_document(run_main_answer(factory, llm, gate=gate)[0])
+        new_fact = next(claim for claim in brief.claims if claim.id == "C17")
+        assert (new_fact.text, new_fact.source_ids) == ("A brand new fact.", ["S3"])
+        assert "A brand new fact." in gate.llm.asked
+        assert "A brand new fact." in gate.jev.asked  # its page text was found
+
+    def test_no_usable_page_carries_on_with_the_first_research(
+        self, factory: SessionFactory
+    ) -> None:
+        search = two_sources()
+        search.enriching_hits = [hit("https://c.com/1", 1, text=None)]
+        record, root = run_main_answer(factory, FakeLLM(), search=search)
+        assert_finished_with_the_main_answer(record)
+        assert "extract-enriching-claims" not in stage_names(root)
+
+    def test_pages_with_no_facts_carry_on_with_the_first_research(
+        self, factory: SessionFactory
+    ) -> None:
+        record, root = run_main_answer(factory, FakeLLM(enriching_fact_texts=[]))
+        assert_finished_with_the_main_answer(record)
+        assert "widen-enriching-quotes" not in stage_names(root)
+
+    def test_every_new_page_failing_extract_carries_on_with_the_first_research(
+        self, factory: SessionFactory
+    ) -> None:
+        busy = LLMCallError("extract", "http", "busy", 503)
+        record, root = run_main_answer(factory, FakeLLM(enriching_extract_error=busy))
+        assert_finished_with_the_main_answer(record)
+        extracts = [c for c in root.children if c.name == "extract-enriching-claims"]
+        assert len(extracts) == 2 and all(c.error is not None for c in extracts)
+
+    def test_an_account_wide_error_still_ends_the_run(self, factory: SessionFactory) -> None:
+        no_credits = LLMCallError("extract", "credits", "no credits", 402)
+        record, _ = run_main_answer(factory, FakeLLM(enriching_extract_error=no_credits))
+        assert (record.status, record.error_detail) == (
+            "error", "openrouter:extract: credits (402)",
+        )  # fmt: skip
+
+
+class TestSharpenedQuestion:
+    def test_it_is_saved_once_the_check_passed_and_never_before(
+        self, factory: SessionFactory
+    ) -> None:
+        seen: list[tuple[str, tuple[object, ...]]] = []
+
+        @dataclass
+        class WatchingGate(FakeGate):
+            def __call__(self, prompt: FetchedPrompt) -> GateJudges:
+                judges = super().__call__(prompt)
+                return replace(judges, search=WatchingSearch())
+
+        class WatchingSearch(FakeJudgeSearch):
+            def search(self, query: str) -> SearchResponse:
+                with self.lock:
+                    seen.append(("judging", stored_angle(factory, brief_id)))
+                return super().search(query)
+
+        llm = FakeLLM(
+            sharpened_question=SHARPENED_QUESTION,
+            on_enriching_queries=lambda: seen.append(
+                ("second research", stored_angle(factory, brief_id))
+            ),
+            on_synthesize=lambda: seen.append(("writing", stored_angle(factory, brief_id))),
+        )
+        brief_id = new_brief(factory)
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_researches(), gate=WatchingGate()))
+        as_asked = (ANGLE_QUESTION, "simone", 1)
+        sharpened = (SHARPENED_QUESTION, "simone", 1)
+        assert seen[: seen.index(("writing", sharpened))] == [
+            ("second research", as_asked), ("judging", as_asked), ("judging", as_asked),
+        ]  # fmt: skip
+        brief = complete_document(load(factory, brief_id))
+        assert (brief.angle_question, brief.angle_source) == (SHARPENED_QUESTION, "simone")
+
+    def test_the_owners_question_is_never_changed(self, factory: SessionFactory) -> None:
+        llm = FakeLLM(sharpened_question=SHARPENED_QUESTION)
+        record, _ = run_main_answer(factory, llm, topic=OWNER_TOPIC)
+        assert stored_angle(factory, record.id) == (OWNER_TOPIC, "owner", 1)
+        assert complete_document(record).angle_question == OWNER_TOPIC
+
+    def test_it_is_not_saved_when_the_answer_failed(self, factory: SessionFactory) -> None:
+        llm = FakeLLM(sharpened_question=SHARPENED_QUESTION)
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={MAIN_ANSWER: "fail"}))
+        record, _ = run_main_answer(factory, llm, gate=gate)
+        assert stored_angle(factory, record.id) == (ANGLE_QUESTION, "simone", 1)
+
+    def test_a_second_angles_question_is_sharpened_as_attempt_two(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = first_angle_short()
+        llm.sharpened_question = SHARPENED_QUESTION
+        record, _ = run_main_answer(factory, llm)
+        complete_document(record)
+        assert stored_angle(factory, record.id) == (SHARPENED_QUESTION, "simone", 2)
+        assert stored_first_angle(factory, record.id) == (ANGLE_QUESTION, "Not enough facts found")
+
+    def test_a_brief_that_stopped_running_is_not_cross_checked_or_written(
+        self, factory: SessionFactory
+    ) -> None:
+        brief_id = new_brief(factory)
+
+        class StoppingJev(FakeJev):
+            def sentence_within_facts(self, sentence: str, facts: list[str]) -> float:
+                with factory() as db:
+                    finish_brief(
+                        db, brief_id, status="error", passed=None, brief=None,
+                        error_detail="interrupted", rulebook_version=None, pins=PINS,
+                    )  # fmt: skip
+                return super().sentence_within_facts(sentence, facts)
+
+        llm = FakeLLM(sharpened_question=SHARPENED_QUESTION)
+        gate = FakeGate(jev=StoppingJev())
+        run_pipeline(brief_id, TOPIC, deps_for(factory, llm, two_researches(), gate=gate))
+        assert (llm.cross_users, llm.synth_users) == ([], [])
+        assert load(factory, brief_id).error_detail == "interrupted"
+
+
+class TestFailedMainAnswer:
+    @pytest.mark.parametrize(
+        ("gate", "last_stage"),
+        [
+            (FakeGate(llm=FakeJudgeLLM(verdicts={"fact number 6": "fail"})), "check-main-answer"),
+            (FakeGate(llm=FakeJudgeLLM(verdicts={"fact number 6": "unsure"})), "check-main-answer"),
+            (FakeGate(llm=FakeJudgeLLM(verdicts={MAIN_ANSWER: "fail"})), "check-main-answer"),
+            (FakeGate(llm=FakeJudgeLLM(verdicts={MAIN_ANSWER: "unsure"})), "check-main-answer"),
+            # The paid judges are never called for a sentence that says more than its facts.
+            (FakeGate(jev=FakeJev(sentence_scores={MAIN_ANSWER: 0.59})), "choose-main-answer"),
+            (FakeGate(jev=FakeJev(scores={"fact number 6": 0.1})), "check-main-answer"),
+        ],
+        ids=["fact false", "fact unsure", "sentence false", "sentence unsure", "says more",
+             "quote does not back it"],
+    )  # fmt: skip
+    def test_two_failed_tries_end_the_run_there_naming_the_question(
+        self, factory: SessionFactory, gate: FakeGate, last_stage: str
+    ) -> None:
+        # The second try rests on the same words from the other page, so it fails the same way.
+        llm = FakeLLM(fact_texts=TEN_FACTS, main_answer_fact_ids_by_call={1: ["C16"]})
+        search = two_sources()
+        record, root = run_main_answer(factory, llm, search=search, gate=gate)
+        assert (record.status, record.error_detail) == ("insufficient", ANSWER_FAILED)
+        assert record.brief is None
+        # No cross-check, no brief, and no second angle either.
+        assert (llm.cross_users, llm.synth_users) == ([], [])
+        assert len(llm.choose_users) == 1
+        assert search.asked == SCAN_QUERIES + QUERIES + ENRICHING_QUERIES
+        assert stage_names(root)[-1] == last_stage
+        assert root.output == {"status": "insufficient", "error_detail": ANSWER_FAILED}
+        card = board_card(factory, record.id)
+        assert (card.state, card.reason) == (
+            "failed_checks", f"The main answer didn't hold up: {ANGLE_QUESTION}",
+        )  # fmt: skip
+
+    def test_its_rows_are_saved_and_the_event_counts_only_the_fact(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={MAIN_ANSWER: "fail"}))
+        record, _ = run_main_answer(factory, FakeLLM(fact_texts=TEN_FACTS), gate=gate)
+        assert [(v.claim_id, v.criterion, v.verdict, v.outcome) for v in record.verdicts] == [
+            ("C6", "M2", "pass", "kept"), ("C6", "M3", "pass", "kept"),
+            ("answer", "M3", "fail", None), ("answer", "M2", "pass", None),
+        ]  # fmt: skip
+        assert record.verdicts[2].fact == {
+            "text": MAIN_ANSWER, "quotes": [], "source_ids": [], "claim_ids": ["C6"],
+        }  # fmt: skip
+        assert record.judged_with is not None and set(record.judged_with) == {"M2", "M3"}
+        assert event_details(factory, record.id)[1] == (
+            "judged",
+            {"judged": 1, "removed": [], "unsure": [], "deleted_elements": []},
+        )
+
+    @pytest.mark.parametrize(
+        "gate",
+        [
+            FakeGate(jev=FakeJev(sentence_errors={MAIN_ANSWER})),
+            FakeGate(jev=FakeJev(errors={"fact number 6"})),
+            FakeGate(search=FakeJudgeSearch(error_for_fact="fact number 6")),
+            FakeGate(
+                llm=FakeJudgeLLM(
+                    errors={MAIN_ANSWER: LLMCallError("judge_true", "http", "down", 503)}
+                )
+            ),
+        ],
+        ids=["sentence score", "quote judge", "judge search", "truth judge"],
+    )
+    def test_a_judge_outage_is_an_error_not_a_failed_answer(
+        self, factory: SessionFactory, gate: FakeGate
+    ) -> None:
+        llm = FakeLLM(fact_texts=TEN_FACTS)
+        record, root = run_main_answer(factory, llm, gate=gate)
+        assert record.status == "error"
+        assert (record.error_detail or "").startswith("main answer check could not run: ")
+        assert root.error == record.error_detail
+        assert (llm.cross_users, llm.synth_users) == ([], [])
+        card = board_card(factory, record.id)
+        assert (card.state, card.reason) == ("couldnt_finish", "Fact-checking was unavailable")
+
+    @pytest.mark.parametrize(
+        "gate",
+        [
+            FakeGate(llm=FakeJudgeLLM(verdicts={MAIN_ANSWER: "fail"})),
+            FakeGate(jev=FakeJev(sentence_errors={MAIN_ANSWER})),
+        ],
+        ids=["failed answer", "outage"],
+    )
+    def test_retry_researches_the_topic_again_and_can_pass(
+        self, factory: SessionFactory, gate: FakeGate
+    ) -> None:
+        record, _ = run_main_answer(factory, FakeLLM(), gate=gate)
+        with factory() as db:
+            retried = retry_failed_research(db, record.id)
+        assert retried.outcome == "started"
+        assert retried.new_brief_id is not None and retried.topic == TOPIC
+        run_pipeline(
+            retried.new_brief_id, retried.topic, deps_for(factory, FakeLLM(), two_researches())
+        )
+        complete_document(load(factory, retried.new_brief_id))
+
+    def test_a_choice_the_code_refuses_ends_the_run_as_error(self, factory: SessionFactory) -> None:
+        record, _ = run_main_answer(factory, FakeLLM(main_answer_fact_ids=["C99"]))
+        assert (record.status, record.error_detail) == (
+            "error", "openrouter:choose_main_answer: schema (200)",
+        )  # fmt: skip
+
+
+class TestSecondWording:
+    def scored(
+        self, factory: SessionFactory, scores: dict[str, float]
+    ) -> tuple[BriefRecord, Node, FakeLLM, FakeGate]:
+        llm = FakeLLM(main_answers=list(scores))
+        gate = FakeGate(jev=FakeJev(sentence_scores=scores))
+        record, root = run_main_answer(factory, llm, gate=gate)
+        return record, root, llm, gate
+
+    def test_a_sentence_that_scores_high_enough_is_chosen_once(
+        self, factory: SessionFactory
+    ) -> None:
+        _, _, llm, gate = self.scored(factory, {"First.": 0.6, "Second.": 0.99})
+        assert len(llm.main_answer_users) == 1
+        assert [sentence for sentence, _ in gate.jev.asked_sentences] == ["First."]
+
+    def test_a_low_score_gets_a_second_choice_told_why_before_any_paid_judge(
+        self, factory: SessionFactory
+    ) -> None:
+        record, root, llm, gate = self.scored(factory, {"First.": 0.2, "Second.": 0.8})
+        answer = complete_document(record).answer
+        assert answer is not None and answer.text == "Second."
+        first_call, second_call = llm.main_answer_users
+        assert "<refused_answers>" not in first_call
+        refused = refused_answers_in(second_call)
+        assert '<main_answer cites="C6">First.</main_answer>' in refused
+        assert "says more than its facts" in refused
+        # Nothing else about the choice changed: the same question and the same facts.
+        assert second_call.replace(f"{refused}\n", "") == first_call
+        assert "First." not in gate.llm.asked
+        assert main_answer_stages(root) == [
+            "choose-main-answer", "choose-main-answer", "check-main-answer",
+        ]  # fmt: skip
+
+    def test_a_try_whose_two_wordings_score_low_has_failed_without_the_paid_judges(
+        self, factory: SessionFactory
+    ) -> None:
+        record, root, llm, gate = self.scored(
+            factory, {"First.": 0.5, "Second.": 0.3, "Third.": 0.8}
+        )
+        answer = complete_document(record).answer
+        assert answer is not None and answer.text == "Third."
+        assert {"First.", "Second."}.isdisjoint(gate.llm.asked)
+        assert main_answer_stages(root) == ["choose-main-answer"] * 3 + ["check-main-answer"]
+        refused = refused_answers_in(llm.main_answer_users[2])
+        assert refused.index("First.") < refused.index("Second.")
+
+    def test_four_low_scores_end_the_run_with_only_the_last_score_saved(
+        self, factory: SessionFactory
+    ) -> None:
+        scores = {"First.": 0.5, "Second.": 0.3, "Third.": 0.4, "Fourth.": 0.1}
+        record, root, llm, gate = self.scored(factory, scores)
+        assert (record.status, record.error_detail) == ("insufficient", ANSWER_FAILED)
+        assert len(llm.main_answer_users) == 4
+        assert main_answer_stages(root) == ["choose-main-answer"] * 4
+        assert (gate.llm.asked, gate.jev.asked) == ([], [])
+        # Each sentence is scored once.
+        assert [sentence for sentence, _ in gate.jev.asked_sentences] == list(scores)
+        [row] = record.verdicts
+        assert (row.claim_id, row.criterion, row.verdict) == ("answer", "M2", "fail")
+        assert row.fact == {
+            "text": "Fourth.", "quotes": [], "source_ids": [], "claim_ids": ["C6"],
+        }  # fmt: skip
+        assert event_details(factory, record.id)[1] == (
+            "judged",
+            {"judged": 0, "removed": [], "unsure": [], "deleted_elements": []},
+        )
+
+
+def refused_answers_in(message: str) -> str:
+    """The ``<refused_answers>`` block of a choose message."""
+    start = message.index("<refused_answers>")
+    end = message.index("</refused_answers>") + len("</refused_answers>")
+    return message[start:end]
+
+
+def main_answer_stages(root: Node) -> list[str]:
+    return [name for name in stage_names(root) if "main-answer" in name]
+
+
+EIGHT_FACTS = [f"fact number {n}" for n in range(1, 9)]
+SECOND_ANSWER = "Waiting feels safer than starting."
+
+
+def two_tries() -> FakeLLM:
+    """The first answer rests on C6 and C7, the second on C7 and C8. Each of the two pages gives
+    the same 8 facts, as C1 to C8 and C9 to C16."""
+    return FakeLLM(
+        fact_texts=EIGHT_FACTS,
+        main_answers=[MAIN_ANSWER, SECOND_ANSWER],
+        main_answer_fact_ids=["C7", "C8"],
+        main_answer_fact_ids_by_call={0: ["C6", "C7"]},
+        synth_ids=["C1", "C2", "C3", "C4", "C5", "C7", "C8", "C9"],
+    )
+
+
+def false_fact_gate(fact: str = "fact number 6", verdict: str = "fail") -> FakeGate:
+    """One fact does not pass, and the first answer says more than C7 alone: it can't be kept by
+    dropping C6, so a second try is needed."""
+    return FakeGate(
+        llm=FakeJudgeLLM(verdicts={fact: verdict}),
+        jev=FakeJev(scores_on_facts={(MAIN_ANSWER, ("fact number 7",)): 0.3}),
+    )
+
+
+class TestDroppingAFactThatDidNotPass:
+    """The sentence passed but a fact under it didn't: the answer is kept when the facts that did
+    pass still support it."""
+
+    @pytest.mark.parametrize("verdict", ["fail", "unsure"])
+    def test_the_answer_is_kept_on_the_facts_that_passed(
+        self, factory: SessionFactory, verdict: str
+    ) -> None:
+        llm = two_tries()
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={"fact number 6": verdict}))
+        record, root = run_main_answer(factory, llm, gate=gate)
+        brief = complete_document(record)
+        assert brief.answer is not None and brief.answer_is_checked is True
+        assert (brief.answer.text, brief.answer.claim_ids) == (MAIN_ANSWER, ["C7"])
+        assert len(llm.main_answer_users) == 1
+        assert root.child("drop-facts-that-did-not-pass").output == {
+            "dropped": ["C6"], "sentence_score": 0.9, "answer_is_kept": True,
+        }  # fmt: skip
+
+    def test_the_sentence_is_scored_again_on_the_remaining_facts_and_nothing_is_paid_twice(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={"fact number 6": "unsure"}))
+        run_main_answer(factory, two_tries(), gate=gate)
+        assert gate.jev.asked_sentences == [
+            (MAIN_ANSWER, ["fact number 6", "fact number 7"]),
+            (MAIN_ANSWER, ["fact number 7"]),
+        ]
+        assert gate.llm.asked.count(MAIN_ANSWER) == 1
+        assert gate.llm.asked.count("fact number 7") == 1
+
+    def test_the_dropped_fact_never_reaches_the_writer_even_when_only_unsure(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = two_tries()
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={"fact number 6": "unsure"}))
+        run_main_answer(factory, llm, gate=gate)
+        assert '<claim id="C6"' not in llm.synth_users[0]
+        assert '<claim id="C7"' in llm.synth_users[0]
+
+    def test_the_second_answer_can_be_kept_the_same_way(self, factory: SessionFactory) -> None:
+        llm = two_tries()
+        llm.synth_ids = ["C1", "C2", "C3", "C4", "C5", "C7", "C9", "C10"]
+        gate = false_fact_gate()
+        gate.llm.verdicts["fact number 8"] = "unsure"
+        record, _ = run_main_answer(factory, llm, gate=gate)
+        answer = complete_document(record).answer
+        assert answer is not None
+        assert (answer.text, answer.claim_ids) == (SECOND_ANSWER, ["C7"])
+        assert '<claim id="C6"' not in llm.synth_users[0]
+        assert '<claim id="C8"' not in llm.synth_users[0]
+
+    def test_an_answer_the_remaining_facts_do_not_support_gets_the_second_try(
+        self, factory: SessionFactory
+    ) -> None:
+        record, root = run_main_answer(factory, two_tries(), gate=false_fact_gate())
+        answer = complete_document(record).answer
+        assert answer is not None and answer.text == SECOND_ANSWER
+        assert root.child("drop-facts-that-did-not-pass").output == {
+            "dropped": ["C6"], "sentence_score": 0.3, "answer_is_kept": False,
+        }  # fmt: skip
+
+    @pytest.mark.parametrize(
+        "verdicts",
+        [
+            {"fact number 6": "fail", MAIN_ANSWER: "unsure"},
+            {"fact number 6": "fail", "fact number 7": "fail"},
+        ],
+        ids=["sentence not true", "no fact passed"],
+    )
+    def test_a_sentence_that_is_not_true_or_has_no_fact_left_is_not_scored_again(
+        self, factory: SessionFactory, verdicts: dict[str, str]
+    ) -> None:
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts=verdicts))
+        run_main_answer(factory, two_tries(), gate=gate)
+        sentences = [sentence for sentence, _ in gate.jev.asked_sentences]
+        assert sentences.count(MAIN_ANSWER) == 1
+
+
+class TestSecondTry:
+    """The first main answer failed its check: Simone chooses once more, told why."""
+
+    def test_the_run_finishes_with_the_second_answer(self, factory: SessionFactory) -> None:
+        record, root = run_main_answer(factory, two_tries(), gate=false_fact_gate())
+        brief = complete_document(record)
+        assert brief.answer is not None and brief.answer.text == SECOND_ANSWER
+        assert brief.answer_is_checked is True
+        assert main_answer_stages(root) == ["choose-main-answer", "check-main-answer"] * 2
+
+    def test_the_second_choice_is_told_what_was_refused_and_why(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = two_tries()
+        run_main_answer(factory, llm, gate=false_fact_gate())
+        first_call, second_call = llm.main_answer_users
+        assert "<refused_answers>" not in first_call
+        refused = refused_answers_in(second_call)
+        assert f'<main_answer cites="C6, C7">{MAIN_ANSWER}</main_answer>' in refused
+        assert "fact C6" in refused and "was found false: reason for fact number 6" in refused
+        assert "fact C7" not in refused  # it passed
+
+    @pytest.mark.parametrize("verdict", ["fail", "unsure"])
+    def test_the_second_choice_is_only_offered_facts_the_check_kept_or_has_not_read(
+        self, factory: SessionFactory, verdict: str
+    ) -> None:
+        llm = two_tries()
+        gate = false_fact_gate(verdict=verdict)
+        run_main_answer(factory, llm, gate=gate)
+        offered = llm.main_answer_users[1].split("<facts>")[1]
+        assert '<fact id="C6"' not in offered
+        assert '<fact id="C7"' in offered and '<fact id="C5"' in offered
+
+    def test_the_same_sentence_may_pass_on_other_facts_and_nothing_is_judged_twice(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = two_tries()
+        llm.main_answers = [MAIN_ANSWER]
+        gate = false_fact_gate()
+        record, _ = run_main_answer(factory, llm, gate=gate)
+        brief = complete_document(record)
+        assert brief.answer is not None
+        assert (brief.answer.text, brief.answer.claim_ids) == (MAIN_ANSWER, ["C7", "C8"])
+        assert gate.llm.asked.count(MAIN_ANSWER) == 1
+        # C7 was in both answers and is in the brief; only C15 (the other page) repeats its words.
+        assert gate.llm.asked.count("fact number 7") == 1
+        assert gate.jev.asked.count("fact number 7") == 1
+
+    def test_a_fact_found_false_never_reaches_the_writer(self, factory: SessionFactory) -> None:
+        llm = two_tries()
+        _, root = run_main_answer(factory, llm, gate=false_fact_gate())
+        assert '<claim id="C6"' not in llm.synth_users[0]
+        assert root.child("cross-check-claims").input == {
+            "claim_ids": [f"C{n}" for n in range(1, 21) if n != 6],
+            "source_ids": ["S1", "S2", "S3", "S4"],
+        }
+
+    def test_a_fact_the_judges_were_unsure_about_can_still_be_written_and_is_not_judged_again(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = two_tries()
+        llm.synth_ids = [f"C{n}" for n in range(1, 10)]
+        gate = false_fact_gate(verdict="unsure")
+        record, _ = run_main_answer(factory, llm, gate=gate)
+        assert "C6" in [claim.id for claim in complete_document(record).claims]
+        assert gate.llm.asked.count("fact number 6") == 1
+        assert [v.outcome for v in judge_rows(record, "C6")] == ["unsure", "unsure"]
+
+    def test_removing_the_last_fact_never_gives_its_number_to_a_new_one(
+        self, factory: SessionFactory
+    ) -> None:
+        """C16 is the first research's highest number: the second research numbers its facts after
+        it, and leaving it out later changes no other fact's number."""
+        llm = two_tries()
+        llm.main_answer_fact_ids_by_call = {0: ["C16"]}
+        llm.main_answer_fact_ids = ["C7"]
+        llm.synth_ids = [*(f"C{n}" for n in range(1, 8)), "C17"]
+        record, root = run_main_answer(factory, llm, gate=false_fact_gate("fact number 8"))
+        assert "C17" in [claim.id for claim in complete_document(record).claims]
+        assert root.child("widen-enriching-quotes").input == {
+            "claim_ids": ["C17", "C18", "C19", "C20"],
+            "source_ids": ["S3", "S4"],
+        }
+        assert root.child("cross-check-claims").input == {
+            "claim_ids": [f"C{n}" for n in range(1, 21) if n != 16],
+            "source_ids": ["S1", "S2", "S3", "S4"],
+        }
+
+    def test_simones_question_is_sharpened_again_from_the_one_she_asked(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = two_tries()
+        llm.sharpened_question = SHARPENED_QUESTION
+        record, _ = run_main_answer(factory, llm, gate=false_fact_gate())
+        for message in llm.main_answer_users:
+            assert f"<question>{ANGLE_QUESTION}</question>" in message
+            assert SHARPENED_QUESTION not in message
+        assert stored_angle(factory, record.id) == (SHARPENED_QUESTION, "simone", 1)
+
+    def test_the_owners_question_stays_as_typed(self, factory: SessionFactory) -> None:
+        llm = two_tries()
+        llm.sharpened_question = SHARPENED_QUESTION
+        record, _ = run_main_answer(factory, llm, gate=false_fact_gate(), topic=OWNER_TOPIC)
+        assert f"<question>{OWNER_TOPIC}</question>" in llm.main_answer_users[1]
+        assert complete_document(record).angle_question == OWNER_TOPIC
+
+    def test_a_reworded_answer_resting_on_a_false_fact_still_gets_its_second_try(
+        self, factory: SessionFactory
+    ) -> None:
+        """The run that led to this: a low score, a wording that scores well, then a false fact."""
+        llm = two_tries()
+        llm.main_answers = ["Too bold.", MAIN_ANSWER, SECOND_ANSWER]
+        llm.main_answer_fact_ids_by_call = {0: ["C6", "C7"], 1: ["C6", "C7"]}
+        gate = false_fact_gate()
+        gate.jev.sentence_scores["Too bold."] = 0.27
+        record, root = run_main_answer(factory, llm, gate=gate)
+        answer = complete_document(record).answer
+        assert answer is not None and answer.text == SECOND_ANSWER
+        assert main_answer_stages(root) == [
+            "choose-main-answer", "choose-main-answer", "check-main-answer",
+            "choose-main-answer", "check-main-answer",
+        ]  # fmt: skip
+        refused = refused_answers_in(llm.main_answer_users[2])
+        assert refused.index("Too bold.") < refused.index(MAIN_ANSWER)
+
+    def test_the_saved_answer_rows_are_the_passing_answers(self, factory: SessionFactory) -> None:
+        record, _ = run_main_answer(factory, two_tries(), gate=false_fact_gate())
+        rows = [v for v in record.verdicts if v.claim_id == "answer"]
+        assert [(v.criterion, v.verdict) for v in rows] == [("M3", "pass"), ("M2", "pass")]
+        snapshot = rows[0].fact
+        assert isinstance(snapshot, dict) and snapshot["text"] == SECOND_ANSWER
+        assert judge_rows(record, "C6") == []
+
+    def test_two_judged_failures_save_the_second_answers_rows(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = false_fact_gate()
+        gate.llm.verdicts["fact number 8"] = "fail"
+        gate.jev.scores_on_facts[(SECOND_ANSWER, ("fact number 7",))] = 0.3
+        record, _ = run_main_answer(factory, two_tries(), gate=gate)
+        assert (record.status, record.error_detail) == ("insufficient", ANSWER_FAILED)
+        assert [(v.claim_id, v.criterion, v.verdict) for v in record.verdicts] == [
+            ("C7", "M2", "pass"), ("C7", "M3", "pass"),
+            ("C8", "M2", "pass"), ("C8", "M3", "fail"),
+            ("answer", "M3", "pass"), ("answer", "M2", "pass"),
+        ]  # fmt: skip
+
+    def test_a_second_try_that_never_reached_the_judges_saves_the_first_answers_rows(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = false_fact_gate()
+        gate.jev.sentence_scores[SECOND_ANSWER] = 0.2
+        record, root = run_main_answer(factory, two_tries(), gate=gate)
+        assert (record.status, record.error_detail) == ("insufficient", ANSWER_FAILED)
+        assert main_answer_stages(root) == [
+            "choose-main-answer", "check-main-answer", "choose-main-answer", "choose-main-answer",
+        ]  # fmt: skip
+        assert [v.claim_id for v in record.verdicts] == ["C6", "C6", "C7", "C7", "answer", "answer"]
+        snapshot = record.verdicts[-1].fact
+        assert isinstance(snapshot, dict) and snapshot["text"] == MAIN_ANSWER
+
+    def test_a_judge_that_goes_down_on_the_second_try_is_an_error(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = false_fact_gate()
+        gate.jev.sentence_errors.add(SECOND_ANSWER)
+        record, _ = run_main_answer(factory, two_tries(), gate=gate)
+        assert (record.status, record.error_detail) == (
+            "error", "main answer check could not run: jev: http 503",
+        )  # fmt: skip
+        assert record.verdicts == []
+
+    def test_the_board_stays_on_the_same_step_and_never_goes_back(
+        self, factory: SessionFactory
+    ) -> None:
+        _, probe = probed_run(factory, two_tries(), two_researches(), gate=false_fact_gate())
+        assert [name for name, _ in probe.seen].count("check-main-answer") == 2
+        assert probe.steps() == ALL_KEYS
+
+    def test_the_trace_shows_why_each_answer_was_refused(self, factory: SessionFactory) -> None:
+        gate = false_fact_gate()
+        gate.jev.sentence_scores[SECOND_ANSWER] = 0.2
+        _, root = run_main_answer(factory, two_tries(), gate=gate)
+        first, second, last = [c for c in root.children if c.name == "choose-main-answer"]
+        why_false = 'fact C6 ("fact number 6") was found false: reason for fact number 6'
+        assert isinstance(first.input, dict) and "refused_answers" not in first.input
+        assert isinstance(first.output, dict) and "refused_because" not in first.output
+        assert root.child("check-main-answer").output == {
+            "passed": False,
+            "facts": {
+                "C6": {"outcome": "removed", "quote_supports_fact": "pass", "fact_is_true": "fail"},
+                "C7": {"outcome": "kept", "quote_supports_fact": "pass", "fact_is_true": "pass"},
+            },
+            "sentence_is_true": "pass",
+            "sentence_is_true_reason": f"reason for {MAIN_ANSWER}",
+            "sentence_score": 0.9,
+            "problems": [why_false],
+        }
+        refused_first: JsonValue = {
+            "main_answer": MAIN_ANSWER, "claim_ids": ["C6", "C7"], "reasons": [why_false],
+        }  # fmt: skip
+        says_more = "the sentence says more than its facts"
+        assert isinstance(second.input, dict) and isinstance(last.input, dict)
+        assert second.input["refused_answers"] == [refused_first]
+        assert last.input["refused_answers"] == [
+            refused_first,
+            {"main_answer": SECOND_ANSWER, "claim_ids": ["C7", "C8"], "reasons": [says_more]},
+        ]
+        for choice in (second, last):
+            assert isinstance(choice.output, dict)
+            assert choice.output["refused_because"] == [says_more]
+
+
+class TestLockedAnswer:
+    """Nothing after the check rewords the answer or drops a fact under it."""
+
+    def test_code_puts_the_checked_answer_in_the_brief(self, factory: SessionFactory) -> None:
+        brief = complete_document(run_main_answer(factory, FakeLLM())[0])
+        assert brief.answer is not None
+        assert (brief.answer.text, brief.answer.claim_ids) == (MAIN_ANSWER, ["C6"])
+        assert brief.answer_is_checked is True
+
+    def test_the_writer_cannot_leave_out_its_facts(self, factory: SessionFactory) -> None:
+        ids = [f"C{n}" for n in range(1, 10) if n != 6]
+        brief = complete_document(run_main_answer(factory, FakeLLM(synth_ids=ids))[0])
+        assert [c.id for c in brief.claims] == ["C6", *ids]
+
+    def test_a_merge_keeps_its_fact_id_and_words_and_the_gate_reuses_the_verdict(
+        self, factory: SessionFactory
+    ) -> None:
+        # C6 (first page) and C14 (second page) are one fact, and the model prefers C14.
+        llm = FakeLLM(fact_texts=[f"fact number {n}" for n in range(1, 9)])
+        llm.cross_groups = [["C14", "C6"]]
+        gate = FakeGate()
+        record, root = run_main_answer(factory, llm, gate=gate)
+        brief = complete_document(record)
+        c6 = next(c for c in brief.claims if c.id == "C6")
+        assert (c6.text, c6.source_ids, c6.support) == (
+            "fact number 6", ["S1", "S2"], "corroborated",
+        )  # fmt: skip
+        assert gate.llm.asked.count("fact number 6") == 1
+        assert gate.jev.asked.count("fact number 6") == 1
+        assert [(v.criterion, v.outcome) for v in judge_rows(record, "C6")] == [
+            ("M2", "kept"), ("M3", "kept"),
+        ]  # fmt: skip
+        assert root.child("judge-facts").metadata["judged_with_main_answer"] == ["C6"]
+
+    def test_two_of_its_facts_merged_leave_it_citing_the_one_that_remains(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(main_answer_fact_ids=["C6", "C14"], cross_groups=[["C6", "C14"]])
+        brief = complete_document(run_main_answer(factory, llm)[0])
+        assert brief.answer is not None and brief.answer.claim_ids == ["C6"]
+        assert "C14" not in [c.id for c in brief.claims]
+
+    def test_a_disputed_fact_of_the_answer_is_credited_and_still_passes(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(
+            fact_texts=[f"fact number {n}" for n in range(1, 9)],
+            cross_contradictions=[(["C2", "C6"], "They disagree.")],
+            attributions={"C6": "The Journal"},
+        )
+        gate = FakeGate()
+        brief = complete_document(run_main_answer(factory, llm, gate=gate)[0])
+        c6 = next(c for c in brief.claims if c.id == "C6")
+        assert (c6.text, c6.disputed) == ("According to The Journal, fact number 6", True)
+        assert c6.text not in gate.llm.asked  # its verdict is reused, by id and not by text
+        assert brief.answer is not None and brief.answer.claim_ids == ["C6"]
+
+    @pytest.mark.parametrize("problem", ["M4:answer", "M3:answer", "M2:C6", "M3:C6", "M4:C6"])
+    def test_a_reviewer_problem_with_it_starts_no_revision(
+        self, factory: SessionFactory, problem: str
+    ) -> None:
+        llm = FakeLLM(reflect_script=[[problem]])
+        record, root = run_main_answer(factory, llm)
+        assert "C6" in [c.id for c in complete_document(record).claims]
+        assert len(llm.synth_users) == 1
+        reviewed = root.child("reflect-draft")
+        assert isinstance(reviewed.output, dict) and reviewed.output["total"] == 0
+        assert len(strings_in(reviewed.metadata["problems_with_locked_answer"])) == 4
+
+    def test_a_revision_for_another_problem_is_not_told_about_it_and_still_gets_its_fact(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(
+            reflect_script=[["M2:C6", "M3:C8"], ["M4:answer"]],
+            synth_ids_by_call={1: ["C1", "C2", "C3", "C4", "C5", "C7", "C9", "C10"]},
+        )
+        brief = complete_document(run_main_answer(factory, llm)[0])
+        _, revision = llm.synth_users  # the second review's problem did not prolong it
+        problems = revision.split("<problems>")[1]
+        assert "C8" in problems and "C6" not in problems
+        offered = revision.split("<claims>")[1].split("</claims>")[0]
+        assert '<claim id="C6"' in offered and '<claim id="C8"' not in offered
+        assert "C6" in [c.id for c in brief.claims]
+        assert brief.answer is not None and brief.answer.text == MAIN_ANSWER
+
+    def test_jobs_are_saved_and_a_challenging_fact_gets_a_caveat(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(jobs={"C1": "proves", "C2": "challenges"})
+        brief = complete_document(run_main_answer(factory, llm)[0])
+        jobs = {c.id: c.job for c in brief.claims}
+        assert (jobs["C1"], jobs["C2"], jobs["C3"]) == ("proves", "challenges", "explains")
+        assert [c.claim_ids for c in brief.caveats] == [["C2"]]
+
+
+class TestAnswerVerdictRows:
+    def test_they_never_become_a_fact_on_the_trace(self, factory: SessionFactory) -> None:
+        tracer = RecordingTracer()
+        gated_trace(factory, FakeGate(), tracer)
+        assert list(fact_nodes(tracer)) == TEN_IDS
+        assert len(step_scores_by(tracer)) == 2 * 10
+
+    def test_they_are_kept_when_too_few_facts_survive_the_cross_check(
+        self, factory: SessionFactory
+    ) -> None:
+        """The check passed, then the run came up short: not judged, but the rows are there."""
+        llm = FakeLLM(cross_groups=[["C1", "C2"]], enriching_fact_texts=[])
+        search = FakeSearch([hit("https://a.com/1", 1)])
+        record, _ = run_main_answer(factory, llm, search=search, topic=OWNER_TOPIC)
+        assert (record.status, record.error_detail) == (
+            "insufficient", "7 claims after cross-check (needs 8)",
+        )  # fmt: skip
+        assert [(v.claim_id, v.criterion) for v in record.verdicts] == [
+            ("answer", "M3"), ("answer", "M2"),
+        ]  # fmt: skip
+        assert record.judged_with is None
+
+    def test_a_second_angle_is_told_the_sharpened_question_that_came_up_short(
+        self, factory: SessionFactory
+    ) -> None:
+        llm = FakeLLM(cross_groups=[["C1", "C2"]], sharpened_question=SHARPENED_QUESTION)
+        search = FakeSearch([hit("https://a.com/1", 1)])
+        record, _ = run_main_answer(factory, llm, search=search)
+        assert record.status == "insufficient"
+        assert len(llm.choose_users) == 2
+        assert f"<question>{SHARPENED_QUESTION}</question>" in llm.choose_users[1]
+        assert stored_first_angle(factory, record.id)[0] == SHARPENED_QUESTION
+
+
+class TestSecondAngleAfterASecondResearch:
+    def test_its_pages_replace_both_of_the_first_angles_researches(
+        self, factory: SessionFactory
+    ) -> None:
+        """Both angles get as far as the second research, so each adds pages; the second angle
+        starts its source numbers again, and only its own pages stay."""
+        llm = FakeLLM(cross_groups=[["C1", "C2"]], enriching_fact_texts=[])
+        search = FakeSearch([hit("https://a.com/1", 1)], enriching_hits=new_pages())
+        record, _ = run_main_answer(factory, llm, search=search)
+        assert len(llm.enriching_users) == 2
+        assert (record.status, record.error_detail) == (
+            "insufficient", "7 claims after cross-check (needs 8)",
+        )  # fmt: skip
+        with factory() as db:
+            pages = get_source_pages(db, record.id)
+        assert {source_id: page.url for source_id, page in pages.items()} == {
+            "S1": "https://a.com/1", "S2": "https://c.com/1", "S3": "https://d.com/1",
+        }  # fmt: skip
+
+
+class TestExperimentMainAnswer:
+    def test_an_answer_is_chosen_but_left_unchecked(self, factory: SessionFactory) -> None:
+        llm = FakeLLM(sharpened_question=SHARPENED_QUESTION)
+        gate = FakeGate()
+        record, root = run_main_answer(factory, llm, gate=gate, origin="experiment")
+        brief = complete_document(record)
+        assert brief.answer is not None and brief.answer.text == MAIN_ANSWER
+        assert brief.answer_is_checked is False
+        names = stage_names(root)
+        assert "check-main-answer" not in names
+        assert [name for name in names if name in ORDER_OF_THE_ANSWERS] == ORDER_OF_THE_ANSWERS
+        assert (gate.prompts, gate.jev.asked_sentences) == ([], [])
+        # A question is only sharpened to fit an answer that passed its check.
+        assert brief.angle_question == ANGLE_QUESTION
+        assert stored_angle(factory, record.id) == (ANGLE_QUESTION, "simone", 1)
+
+
+class TestMainAnswerTrace:
+    def test_the_choice_shows_every_candidate_the_pick_and_why(
+        self, factory: SessionFactory
+    ) -> None:
+        _, root = run_main_answer(factory, FakeLLM())
+        node = root.child("choose-main-answer")
+        assert node.metadata == {"prompt": "simone/choose_main_answer", "prompt_version": 17}
+        assert node.input == {
+            "question": ANGLE_QUESTION, "asked_by": "simone",
+            "claim_ids": [f"C{n}" for n in range(1, 21)],  # the facts of both researches
+        }  # fmt: skip
+        assert node.output == {
+            "candidates": [
+                {"question": ANGLE_QUESTION, "main_answer": "Another answer 1.",
+                 "fact_ids": ["C1"]},
+                {"question": ANGLE_QUESTION, "main_answer": MAIN_ANSWER, "fact_ids": ["C6"]},
+                {"question": ANGLE_QUESTION, "main_answer": "Another answer 2.",
+                 "fact_ids": ["C1"]},
+            ],
+            "chosen": 2, "why": "It shows best.", "sentence_score": 0.9,
+        }  # fmt: skip
+
+    def test_the_check_shows_every_verdict_and_names_the_judge_prompt(
+        self, factory: SessionFactory
+    ) -> None:
+        gate = FakeGate(llm=FakeJudgeLLM(verdicts={MAIN_ANSWER: "fail"}))
+        _, root = run_main_answer(factory, FakeLLM(), gate=gate)
+        node = next(child for child in root.children if child.name == "check-main-answer")
+        assert node.kind == "guardrail"
+        assert node.metadata == {
+            "prompt": "simone/judge-true", "prompt_version": JUDGE_TRUE_PROMPT_VERSION,
+        }  # fmt: skip
+        assert node.output == {
+            "passed": False,
+            "facts": {
+                "C6": {"outcome": "kept", "quote_supports_fact": "pass", "fact_is_true": "pass"}
+            },
+            "sentence_is_true": "fail",
+            "sentence_is_true_reason": f"reason for {MAIN_ANSWER}",
+            "sentence_score": 0.9,
+            "problems": [f"the sentence was not judged true: reason for {MAIN_ANSWER}"],
+        }
+
+    def test_the_second_research_puts_no_full_page_text_on_the_trace(
+        self, factory: SessionFactory
+    ) -> None:
+        search = two_sources()
+        search.enriching_hits = [hit("https://c.com/1", 1, text=BODY + " long" * 400)]
+        _, root = run_main_answer(factory, FakeLLM(), search=search)
+        shown = [
+            text
+            for node in root.walk()
+            for value in (node.input, node.output, node.metadata)
+            for text in strings_in(value)
+        ]
+        assert max(len(text) for text in shown) <= 520

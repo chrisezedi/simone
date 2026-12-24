@@ -8,21 +8,29 @@ translated into plain words and never shown raw. A brief that came up short name
 """
 
 import re
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
-from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
 from agents.publisher.youtube_upload import youtube_address_of
+from agents.research.pipeline.check_main_answer import (
+    MAIN_ANSWER_CHECK_ERROR,
+    MAIN_ANSWER_FAILED,
+)
+from agents.research.pipeline.find_facts import NO_USABLE_SOURCES
 from agents.research.pipeline.gate import MIN_VERIFIED, NOT_ENOUGH
-from agents.research.pipeline.run import GATE_ERROR, NO_USABLE_SOURCES, SCAN_NO_USABLE_SOURCES
+from agents.research.pipeline.run import GATE_ERROR, SCAN_NO_USABLE_SOURCES
 from agents.research.pipeline.schemas import AngleSource
 from agents.research.pipeline.steps import TOTAL_STEPS, step_for_key
 from agents.video.cards.card_steps import CARD_STEP_LABELS, CARD_STEPS_IN_ORDER, card_step_number
 from core.db.briefs_repo import INTERRUPTED, BriefSummary
+from core.finished_video_store import video_file_state_on_this_computer
 
-CardColumn = Literal["researching", "brief_ready", "script_ready", "video_ready"]
+CardColumn = Literal[
+    "researching", "brief_ready", "script_ready", "video_ready", "published", "issues"
+]
 CardState = Literal[
     "running",
     "failed_checks",
@@ -71,6 +79,7 @@ WENT_WRONG = "Something went wrong"
 # found nothing to choose a question from, the topic).
 NOT_ENOUGH_SOURCES_FOR = "Not enough usable sources for: "
 NOT_ENOUGH_FACTS_TO_ANSWER = "Not enough facts to answer: "
+MAIN_ANSWER_DID_NOT_HOLD_UP = "The main answer didn't hold up"
 
 RETIRED_PREFIX = "Retired: "  # written for the owner to read, so shown as it is
 # "<n> claims extracted (needs 8)" / "<n> claims after cross-check (needs 8)", maybe followed by
@@ -82,6 +91,16 @@ class CardStep(BaseModel):
     number: int
     total: int
     label: str
+
+
+class CardTimes(BaseModel):
+    """How long Simone worked on each finished stage, in seconds; ``None`` for a stage that
+    hasn't finished. The time a card waits for the owner between stages isn't counted."""
+
+    research_seconds: float | None
+    script_seconds: float | None
+    video_seconds: float | None  # every try of the video
+    total_seconds: float  # the finished stages added up
 
 
 class CardOut(BaseModel):
@@ -101,10 +120,15 @@ class CardOut(BaseModel):
     # Dollars spent so far on this brief's video: every try of the video PLUS every draft of its
     # post. (``BriefSummary.video_cost_usd`` is the video alone.) None when nothing was spent.
     video_cost_usd: float | None = None
+    times: CardTimes | None = None  # None until a stage has finished
     is_writing_post: bool = False  # a draft of the video's post is being written
     is_posting: bool = False  # the video is on its way to YouTube
     youtube_address: str | None = None  # the video on YouTube, once posted
     posting_failure_reason: str | None = None  # why the last try to post failed, in plain words
+    # In Issues: the owner moved it there, or its research failed. It keeps its state and buttons.
+    in_issues: bool = False
+    note: str | None = None  # the owner's note on the card; None when there is none
+    note_addressed: bool = False  # the owner ticked the note Addressed
 
 
 def card_state(summary: BriefSummary) -> CardState:
@@ -138,12 +162,33 @@ def _video_state(summary: BriefSummary) -> CardState:
     if summary.video_status == "failed":
         return "video_failed"
     if summary.video_status == "ready":
-        file_present = summary.video_path is not None and Path(summary.video_path).is_file()
-        return "video_ready" if file_present else "video_missing"
+        playable = (
+            summary.video_path is not None
+            and video_file_state_on_this_computer(summary.video_path) == "ready"
+        )
+        return "video_ready" if playable else "video_missing"
     return "script_ready"
 
 
-def _column(state: CardState) -> CardColumn:
+# Research that didn't pass goes to Issues by itself (the owner's request, 2026-12-23).
+RESEARCH_FAILED_STATES: frozenset[CardState] = frozenset({"failed_checks", "couldnt_finish"})
+
+
+def _board_column(summary: BriefSummary, state: CardState) -> CardColumn:
+    """The board column: Issues once the owner moved the card there or its research failed (it
+    wins over every other column, so a card never shows twice), else Published once the video is
+    on YouTube (even if its file has since gone from disk), else the column its state belongs in.
+    A Retry of failed research is a new, running card, so it shows under Researching again."""
+    if summary.moved_to_issues_at is not None or state in RESEARCH_FAILED_STATES:
+        return "issues"
+    if summary.youtube_video_id is not None:
+        return "published"
+    return _column_for_state(state)
+
+
+def _column_for_state(state: CardState) -> CardColumn:
+    """The column a card's state belongs in, before the owner's Issues move or a YouTube post is
+    considered."""
     if state in ("video_ready", "video_missing"):
         return "video_ready"
     if state in SCRIPT_READY_COLUMN_STATES:
@@ -157,8 +202,9 @@ def card_reason(
     error_detail: str | None, *, angle_question: str | None = None, topic: str | None = None
 ) -> str:
     """The plain-words reason for an ``error_detail`` (never the raw text). A brief short of
-    sources or facts names its ``angle_question``; a quick scan that found no usable pages
-    names the ``topic``. Every other reason is the same with or without a question."""
+    sources or facts, or whose main answer failed its check, names its
+    ``angle_question``; a quick scan that found no usable pages names the ``topic``.
+    Every other reason is the same with or without a question."""
     if error_detail == SCAN_NO_USABLE_SOURCES and topic is not None:
         return f"{NOT_ENOUGH_SOURCES_FOR}{topic}"
     reason = _plain_reason(error_detail)
@@ -166,6 +212,8 @@ def card_reason(
         return f"{NOT_ENOUGH_SOURCES_FOR}{angle_question}"
     if angle_question is not None and reason == NOT_ENOUGH_FACTS:
         return f"{NOT_ENOUGH_FACTS_TO_ANSWER}{angle_question}"
+    if angle_question is not None and reason == MAIN_ANSWER_DID_NOT_HOLD_UP:
+        return f"{MAIN_ANSWER_DID_NOT_HOLD_UP}: {angle_question}"
     return reason
 
 
@@ -180,7 +228,10 @@ def _plain_reason(error_detail: str | None) -> str:
         return NOT_ENOUGH_FACTS
     if error_detail == NOT_ENOUGH:
         return FACTS_FAILED
-    if error_detail.startswith(GATE_ERROR):  # bare, or "fact check could not run: ..."
+    if error_detail == MAIN_ANSWER_FAILED:
+        return MAIN_ANSWER_DID_NOT_HOLD_UP
+    # Bare, or followed by the judge that was down: "fact check could not run: ...".
+    if error_detail.startswith((GATE_ERROR, MAIN_ANSWER_CHECK_ERROR)):
         return FACT_CHECK_UNAVAILABLE
     if error_detail == INTERRUPTED:
         return SHOWN_INTERRUPTED
@@ -220,8 +271,9 @@ def _step(summary: BriefSummary, state: CardState) -> CardStep | None:
 
 def card_for(summary: BriefSummary) -> CardOut:
     state = card_state(summary)
+    column = _board_column(summary, state)
     return CardOut(
-        column=_column(state),
+        column=column,
         state=state,
         step=_step(summary, state),
         reason=_reason(summary, state),
@@ -232,6 +284,7 @@ def card_for(summary: BriefSummary) -> CardOut:
         first_angle_question=summary.first_angle_question,
         first_angle_failure=summary.first_angle_failure,
         video_cost_usd=_cost_so_far(summary),
+        times=_times(summary),
         is_writing_post=summary.is_writing_post,
         is_posting=summary.is_posting,
         youtube_address=(
@@ -240,6 +293,9 @@ def card_for(summary: BriefSummary) -> CardOut:
             else youtube_address_of(summary.youtube_video_id)
         ),
         posting_failure_reason=summary.posting_failure_reason,
+        in_issues=column == "issues",
+        note=summary.owner_note,
+        note_addressed=summary.owner_note_addressed,
     )
 
 
@@ -253,6 +309,29 @@ def _cost_so_far(summary: BriefSummary) -> float | None:
     """The video's cost plus its post drafts' cost; None when nothing was spent."""
     total = (summary.video_cost_usd or Decimal(0)) + (summary.post_draft_cost_usd or Decimal(0))
     return dollars_as_shown(total) if total else None
+
+
+def _times(summary: BriefSummary) -> CardTimes | None:
+    research = _seconds_between(summary.created_at, summary.finished_at)
+    script = _seconds_between(summary.script_started_at, summary.script_finished_at)
+    video = _seconds_between(summary.video_started_at, summary.video_finished_at)
+    if video is not None:
+        video += summary.video_earlier_tries_seconds or 0.0
+    finished = [seconds for seconds in (research, script, video) if seconds is not None]
+    if not finished:
+        return None
+    return CardTimes(
+        research_seconds=research,
+        script_seconds=script,
+        video_seconds=video,
+        total_seconds=sum(finished),
+    )
+
+
+def _seconds_between(started_at: datetime | None, finished_at: datetime | None) -> float | None:
+    if started_at is None or finished_at is None:
+        return None
+    return max((finished_at - started_at).total_seconds(), 0.0)
 
 
 def _video_step(summary: BriefSummary) -> CardStep | None:

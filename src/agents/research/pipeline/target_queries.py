@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agents.research.pipeline.llm_protocol import StructuredLLM
 from agents.research.pipeline.plan import check_search_queries
-from agents.research.pipeline.untrusted import question_block
+from agents.research.pipeline.untrusted import main_answer_block, question_block
 from core.prompt_store import FetchedPrompt
 
 
@@ -33,6 +33,31 @@ def write_target_queries(
         user=(
             f"{question_block(question)}\n<topic>{topic}</topic>\n"
             f"<today>{today.isoformat()}</today>"
+        ),
+        schema=TargetQueriesOutput,
+    )
+    return output.queries
+
+
+def write_enriching_queries(
+    question: str,
+    leading_answer_sentence: str,
+    *,
+    topic: str,
+    today: date,
+    llm: StructuredLLM,
+    prompt: FetchedPrompt,
+) -> list[str]:
+    """The second research's searches (``simone/enriching_queries``): for a better answer to the
+    question if there is one, and for what makes the leading answer rich (how it works, real
+    examples of it, striking details and numbers, and anything that seriously challenges it). They
+    follow the same query rules as the first ones."""
+    output = llm.structured(
+        "enriching_queries",
+        system=prompt.text,
+        user=(
+            f"{question_block(question)}\n{main_answer_block(leading_answer_sentence)}\n"
+            f"<topic>{topic}</topic>\n<today>{today.isoformat()}</today>"
         ),
         schema=TargetQueriesOutput,
     )

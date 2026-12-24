@@ -67,17 +67,18 @@ describe("screen readers", () => {
       .getAllByRole("article")
       .map((article) => article.getAttribute("aria-label"))
     expect(names).toEqual([
-      "Octopus brains: running, step 3 of 8, Extracting claims",
+      "Octopus brains: running, step 3 of 10, Extracting claims",
       "Tides: running, waiting to start",
-      "El nino: failed checks",
-      "Lost cities: couldn't finish",
       "Whale song: unknown status",
       "Honey bees: ready",
+      // Research that didn't pass waits in Issues, the last column.
+      "El nino: failed checks",
+      "Lost cities: couldn't finish",
     ])
     // Each card opens the panel; its button says what it opens.
     expect(
       screen.getByRole("button", {
-        name: "Octopus brains: running, step 3 of 8, Extracting claims",
+        name: "Octopus brains: running, step 3 of 10, Extracting claims",
       })
     ).toBeTruthy()
   })

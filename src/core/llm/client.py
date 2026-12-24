@@ -66,6 +66,9 @@ MAX_TOKENS: dict[StepName, int] = {
     "plan": 4000,
     "choose_angle": 4000,
     "target_queries": 4000,
+    "enriching_queries": 4000,
+    # Three candidate answers and a short reason at medium reasoning, like synthesize's brief.
+    "choose_main_answer": 16000,
     "extract": 4000,
     "cross_check": 16000,
     "synthesize": 16000,
@@ -82,6 +85,8 @@ MAX_TOKENS: dict[StepName, int] = {
     # reasoning) and one photo pick (a short answer at low reasoning).
     "video_plan_cards": 24000,
     "video_pick_photo": 6000,
+    # The photos worth a closer look: up to ten numbers, at low reasoning.
+    "video_shortlist_photos": 4000,
     # An arrow's tip and its check: one short answer each, at low reasoning.
     "video_place_arrow": 4000,
     "video_check_arrow": 4000,
@@ -89,6 +94,8 @@ MAX_TOKENS: dict[StepName, int] = {
     "video_check_ai_image": 4000,
     # The check of a card's AI clip from three frames: one yes or no with a sentence.
     "video_check_ai_clip": 4000,
+    # A card's animated diagram: about 7,000 tokens of SVG and motion at medium reasoning.
+    "video_draw_diagram": 20000,
     # The pick of a card's real Pexels clip: a number and a sentence.
     "video_pick_real_clip": 4000,
 }

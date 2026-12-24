@@ -307,7 +307,7 @@ def place_card_arrows(
     photo_by_card = {
         picture.card_id: picture.file
         for picture in pictures
-        if picture.file and not picture.is_ai_image()
+        if picture.file and not picture.is_ai_image() and not picture.stand_in
     }
     placer = _ArrowPlacer(script, tools, arrows_dir, fetch_prompt, ledger, cost_limit_usd, progress)
     arrows: list[CardArrow] = []

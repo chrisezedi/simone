@@ -15,6 +15,7 @@ import {
   readyCard,
   runningCard,
 } from "@/mocks/fixtures"
+import { panelHeadingsWithoutNoteBox } from "@/test/panelHeadings"
 import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
 
@@ -59,9 +60,7 @@ describe("the panel of a ready brief", () => {
     expect(
       await within(panel).findByText(/^Octopuses have two hearts/)
     ).toBeTruthy()
-    const headings = within(panel)
-      .getAllByRole("heading", { level: 3 })
-      .map((heading) => heading.textContent)
+    const headings = panelHeadingsWithoutNoteBox(panel)
     expect(headings).toEqual([
       "Summary",
       "Angle",
@@ -142,11 +141,7 @@ describe("the panel of a ready brief", () => {
     expect(
       await within(panel).findByText(/^An octopus has three hearts/)
     ).toBeTruthy()
-    expect(
-      within(panel)
-        .getAllByRole("heading", { level: 3 })
-        .map((heading) => heading.textContent)
-    ).toEqual(["Facts"])
+    expect(panelHeadingsWithoutNoteBox(panel)).toEqual(["Facts"])
     expect(within(panel).queryByText("null")).toBeNull()
   })
 
@@ -227,7 +222,7 @@ describe("the panel of a ready brief", () => {
     )
     renderWithQuery(<BoardPage />)
     const tides = await openCard("Tides")
-    expect(within(tides.panel).queryByRole("heading", { level: 3 })).toBeNull()
+    expect(panelHeadingsWithoutNoteBox(tides.panel)).toEqual([])
     await tides.user.keyboard("{Escape}")
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
 
@@ -235,7 +230,7 @@ describe("the panel of a ready brief", () => {
     expect(
       within(nino.panel).getByText(REASONS.NOT_ENOUGH_SOURCES)
     ).toBeTruthy()
-    expect(within(nino.panel).queryByRole("heading", { level: 3 })).toBeNull()
+    expect(panelHeadingsWithoutNoteBox(nino.panel)).toEqual([])
     expect(requests).toEqual([])
   })
 })

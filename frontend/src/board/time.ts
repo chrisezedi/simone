@@ -75,6 +75,16 @@ export function duration(fromIso: string, toIso: string): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
 }
 
+/** "50 s", "4 min" or "1 h 5 min": how long a stage of a card took. */
+export function secondsAsTime(seconds: number): string {
+  if (seconds < 59.5) return `${Math.round(seconds)} s`
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `${minutes} min`
+  const rest = minutes % 60
+  const hours = Math.floor(minutes / 60)
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
+}
+
 /** "Finished 29 Nov, 14:36 (took 4 min)", from `finished_at` (never `updated_at`). */
 export function finishedLine(createdAt: string, finishedAt: string): string {
   return `Finished ${dayAndTime(finishedAt)} (took ${duration(createdAt, finishedAt)})`

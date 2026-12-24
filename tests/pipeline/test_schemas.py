@@ -234,3 +234,36 @@ def test_unknown_fields_are_still_rejected(model: type[Brief] | type[GatedBrief]
     document["question"] = "Why?"
     with pytest.raises(ValidationError):
         model.model_validate(document)
+
+
+# --- the main answer's fields (all optional, so stored briefs still read) ----------------------
+
+
+@pytest.mark.parametrize("model", [Brief, GatedBrief])
+def test_an_old_brief_has_no_answer_check_flag_and_its_facts_have_no_job(
+    model: type[Brief] | type[GatedBrief],
+) -> None:
+    parsed = model.model_validate(make_brief().model_dump(mode="json"))
+    assert parsed.answer_is_checked is False
+    assert all(claim.job is None for claim in parsed.claims)
+
+
+@pytest.mark.parametrize("job", ["explains", "proves", "enriches", "challenges"])
+def test_a_fact_may_have_one_of_the_four_jobs(job: str) -> None:
+    document = make_claim(1).model_dump(mode="json")
+    document["job"] = job
+    assert Claim.model_validate(document).job == job
+
+
+def test_a_fact_job_must_be_one_of_the_four() -> None:
+    document = make_claim(1).model_dump(mode="json")
+    document["job"] = "decorates"
+    with pytest.raises(ValidationError):
+        Claim.model_validate(document)
+
+
+@pytest.mark.parametrize("model", [Brief, GatedBrief])
+def test_a_brief_can_say_its_answer_was_checked(model: type[Brief] | type[GatedBrief]) -> None:
+    document = question_document()
+    document["answer_is_checked"] = True
+    assert model.model_validate(document).answer_is_checked is True

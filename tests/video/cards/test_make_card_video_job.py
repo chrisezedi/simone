@@ -26,6 +26,7 @@ from agents.video.cards.make_card_video_job import (
 )
 from agents.video.cards.photo_picking import PhotoPick
 from agents.video.frame_timing import saved_frame_timings
+from agents.video.video_cost_ledger import CostLedger
 from agents.video.video_outcome import VideoOutcome
 from agents.video.video_steps import VideoStep
 from agents.video.video_working_folder import VideoWorkingFolder
@@ -33,6 +34,7 @@ from agents.video.voice_transcript import SpokenWord, VoiceTranscript
 from agents.video.wikimedia_client import CommonsFile
 from core.config import VIDEO_VOICE, VideoVoice
 from core.costs import add_cost
+from core.finished_video_store import LocalFolderVideoStore
 from core.llm.client import StructuredResult
 from core.llm.errors import LLMCallError, StepName
 from core.prompt_store import FetchedPrompt
@@ -41,6 +43,7 @@ from tests.video.cards.test_ai_card_images import FakeImageMaker
 from tests.video.cards.test_arrow_placing import fake_crop, fake_mark
 from tests.video.cards.test_card_plan import HYDRO_LINES, good_hydro_plan, make_script, with_card
 from tests.video.cards.test_card_planning import USAGE
+from tests.video.cards.test_diagram_drawing import drawing
 from tests.video.cards.test_photo_picking import FakeCommons, commons_photo, fake_shrink
 from tests.video.test_audio_mix import FakeMixer
 from tests.video.test_media_checks import fake_probe
@@ -55,6 +58,7 @@ VOICE_SECONDS = round(len(SPOKEN_WORDS) * SECONDS_PER_WORD + 0.5, 2)
 PLAN_COST_USD = 0.08
 PICK_COST_USD = 0.04
 ARROW_CALL_COST_USD = 0.02
+DRAWING_COST_USD = 0.17
 # The good hydro plan's photo cards, in order, and what each searches Commons for.
 PHOTO_SEARCHES = ["dam power station", "dam penstock pipe", "hydroelectric dam spillway"]
 
@@ -110,6 +114,7 @@ class FakeCardLlm:
     ai_image_checks: list[AiImageCheck] = field(default_factory=list)
     steps: list[StepName] = field(default_factory=list)
     pick_requests: list[str] = field(default_factory=list)
+    drawing_error: LLMCallError | None = None
 
     def structured_with_usage[T: BaseModel](
         self,
@@ -124,6 +129,11 @@ class FakeCardLlm:
         if step == "video_plan_cards":
             add_cost("llm", PLAN_COST_USD)
             return StructuredResult(schema.model_validate(self.plans.pop(0).model_dump()), USAGE)
+        if step == "video_draw_diagram":
+            add_cost("llm", DRAWING_COST_USD)
+            if self.drawing_error is not None:
+                raise self.drawing_error
+            return StructuredResult(schema.model_validate(drawing().model_dump()), USAGE)
         if step == "video_check_ai_image":
             add_cost("llm", ARROW_CALL_COST_USD)
             check = self.ai_image_checks.pop(0)
@@ -228,10 +238,12 @@ class Setup:
                 shrink=fake_shrink,
                 crop_to_card_view=fake_crop,
                 mark_the_tip=fake_mark,
+                sleep=lambda seconds: None,
+                take_diagram_frames=lambda video_path, seconds: [b"jpeg" for _ in seconds],
             ),
             tracer=NoopVideoTracer(),
             voice=VIDEO_VOICE,
-            videos_dir=self.tmp_path / "Simone Videos",
+            video_store=LocalFolderVideoStore(self.tmp_path / "Simone Videos"),
             video_work_dir=self.tmp_path / "work",
             cost_limit_usd=self.cost_limit_usd,
             today=lambda: date(2026, 12, 9),
@@ -282,6 +294,22 @@ def test_a_full_run_saves_the_video_and_its_credits(setup: Setup) -> None:
     assert "Music" not in credits_text
     assert (setup.work_dir / "card-plan.json").is_file()
     assert (setup.work_dir / "cost-ledger.json").is_file()
+
+
+def test_a_saved_video_leaves_no_second_copy_in_the_working_folder(setup: Setup) -> None:
+    # The library holds the video; the working folder keeps only what a re-make reuses.
+    outcome = setup.run()
+    assert outcome.status == "ready", outcome.reason
+    assert not (setup.work_dir / "render").exists()
+    assert not (setup.work_dir / "mixed-audio.wav").exists()
+    assert (setup.work_dir / "voice.mp3").is_file()
+
+
+def test_a_video_that_could_not_be_saved_keeps_its_render_for_retry(setup: Setup) -> None:
+    (setup.tmp_path / "Simone Videos").write_text("a file where the library should be")
+    outcome = setup.run()
+    assert outcome.failed_step == "saving"
+    assert (setup.work_dir / "render" / "video.mp4").is_file()
 
 
 def test_the_outcome_carries_the_credits_as_data_and_the_cost_split(setup: Setup) -> None:
@@ -424,7 +452,7 @@ def test_a_card_with_no_fitting_photo_is_a_text_card_with_a_note(setup: Setup) -
     assert outcome.status == "ready", outcome.reason
     assert (
         "No fitting free photo of dam penstock pipe, and the AI images didn't pass the check; "
-        "shown as a text card"
+        "shown with another card's photo"
     ) in outcome.notes
     assert "photos/pipe.jpg" not in setup.renderer.pages[0]
     assert [entry.get("subject") for entry in outcome.credits[:-1]] == [
@@ -665,3 +693,48 @@ def test_a_rerun_after_a_saved_video_starts_fresh_but_keeps_the_voice(setup: Set
         PLAN_COST_USD + 3 * PICK_COST_USD + 2 * ARROW_CALL_COST_USD
     )
     assert second.video_path is not None and second.video_path.parent.name.endswith("(2)")
+
+
+# --- animated diagrams ------------------------------------------------------------------------
+
+
+def explain_the_first_photo_card(setup: Setup) -> int:
+    """Plan the first photo card as one no camera could film; its place in the plan."""
+    plan = good_hydro_plan()
+    station = next(i for i, card in enumerate(plan.cards) if card.kind == "photo")
+    plan = with_card(
+        plan, station, hidden_process="Water spins a wheel.",
+        arrow_part=None, arrow_draw_word=None, key=False,
+    )  # fmt: skip
+    setup.llm = FakeCardLlm(plans=[plan], picks=three_picks()[1:])
+    return station
+
+
+def test_a_hidden_process_is_drawn_and_shown_on_the_page(setup: Setup) -> None:
+    station = explain_the_first_photo_card(setup)
+    assert setup.run().status == "ready"
+    assert setup.llm.steps.count("video_draw_diagram") == 2  # drawn, then looked at and fixed
+    assert f'drawDiagram("diagram-{station}", ' in setup.renderer.pages[-1]
+    ledger = CostLedger(setup.work_dir / "cost-ledger.json")
+    assert ledger.anthropic_usd() >= 2 * DRAWING_COST_USD
+
+
+def test_a_diagram_that_couldnt_be_drawn_leaves_a_note(setup: Setup) -> None:
+    explain_the_first_photo_card(setup)
+    setup.llm.picks = three_picks()
+    setup.llm.drawing_error = LLMCallError("video_draw_diagram", "timeout", "slow")
+    outcome = setup.run()
+    assert outcome.status == "ready", outcome.reason
+    assert any("No diagram could be drawn" in note for note in outcome.notes)
+
+
+def test_a_failed_render_keeps_the_diagrams_already_paid_for(setup: Setup) -> None:
+    explain_the_first_photo_card(setup)
+    setup.renderer.seconds_off = 5.0
+    assert setup.run().failed_step == "rendering"
+    setup.renderer.seconds_off = 0.0
+    setup.llm.steps.clear()
+    outcome = setup.run()
+    assert outcome.status == "ready", outcome.reason
+    assert setup.llm.steps == []
+    assert [entry["kind"] for entry in outcome.credits] == ["commons_photo"] * 2 + ["voice"]

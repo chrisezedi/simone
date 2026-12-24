@@ -35,8 +35,10 @@ async function openPanel(topic: string) {
     name: "Researching",
   })
   const briefReady = screen.getByRole("region", { name: "Brief ready" })
+  const issues = screen.getByRole("region", { name: "Issues" })
   const card =
     within(researching).queryByRole("button", { name: new RegExp(topic) }) ??
+    within(issues).queryByRole("button", { name: new RegExp(topic) }) ??
     within(briefReady).getByRole("button", { name: new RegExp(topic) })
   await user.click(card)
   return { user, panel: await screen.findByRole("dialog") }
@@ -181,7 +183,7 @@ describe("the summary panel", () => {
     const { panel } = await openPanel("Octopus brains")
 
     expect(
-      within(panel).getByText("Step 3 of 8: Extracting claims")
+      within(panel).getByText("Step 3 of 10: Extracting claims")
     ).toBeTruthy()
     expect(within(panel).getByText("Started 3 min ago")).toBeTruthy()
     expect(within(panel).queryByText(/^Finished/)).toBeNull()
@@ -233,7 +235,7 @@ describe("the summary panel", () => {
       const { panel } = await openPanel("Tides")
       const poll = { timeout: BOARD_POLL_MS + 2000 }
 
-      expect(within(panel).getByText("Step 1 of 8: Planning")).toBeTruthy()
+      expect(within(panel).getByText("Step 1 of 10: Planning")).toBeTruthy()
 
       state.step = "done"
       expect(await within(panel).findByText("Ready", {}, poll)).toBeTruthy()

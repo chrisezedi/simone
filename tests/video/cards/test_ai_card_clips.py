@@ -159,6 +159,7 @@ class Run:
     progress: Progress = field(default_factory=Progress)
     limit: float = 3.0
     stop: bool = False
+    kept: dict[str, MadeClip | NoClip] = field(default_factory=dict)
 
     @property
     def ledger(self) -> CostLedger:
@@ -176,6 +177,7 @@ class Run:
             cost_limit_usd=self.limit,
             pictures_dir=self.tmp_path,
             progress=self.progress,
+            keep_outcome=self.kept.__setitem__,
             should_stop=lambda: self.stop,
             sleep=self.clock.sleep,
             clock=lambda: self.clock.now,
@@ -302,3 +304,71 @@ def test_clips_stop_at_the_clip_budget_so_photos_keep_room(
     made = run.go(request("sofa"), request("bowl"), request("yarn"))  # $0.12 each
     assert isinstance(made["sofa"], MadeClip) and isinstance(made["bowl"], MadeClip)
     assert made["yarn"] == NoClip("the clip budget is used up", worth_trying_later=True)
+
+
+def test_a_turned_down_clip_with_no_money_for_a_remake_isnt_paid_for_again_on_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A dragon video bought the same turned-down clips on every Retry (2026-12-17).
+    monkeypatch.setattr("agents.video.cards.ai_card_clips.AI_CLIP_MOST_USD_PER_RUN", 0.12)
+    run = Run(tmp_path)
+    run.checker.answers = [yes(False)]
+    made = run.go(request())
+    assert made["sofa"] == NoClip("the clip budget is used up", worth_trying_later=False)
+
+
+def test_a_turned_down_clip_with_no_credit_for_a_remake_isnt_tried_later(tmp_path: Path) -> None:
+    run = Run(tmp_path, maker=CreditRunsOutMaker(room=1))
+    run.checker.answers = [yes(False)]
+    made = run.go(request())
+    assert isinstance(made["sofa"], NoClip) and not made["sofa"].worth_trying_later
+
+
+def test_each_finished_clip_is_kept_before_the_others_are_remade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = Run(tmp_path)
+    run.checker.answers = [yes(), yes(False)]
+    kept_when_the_remake_started: list[str] = []
+    start = run.maker.start_card_clip
+
+    def start_and_look(prompt: str, *, model: str, seconds: int) -> str:
+        if len(run.maker.prompts) == 2:
+            kept_when_the_remake_started.extend(run.kept)
+            raise KeyboardInterrupt  # the server is closed here
+        return start(prompt, model=model, seconds=seconds)
+
+    monkeypatch.setattr(run.maker, "start_card_clip", start_and_look)
+    with pytest.raises(KeyboardInterrupt):
+        run.go(request("sofa"), request("bowl"))
+    assert kept_when_the_remake_started == ["sofa"]
+
+
+def test_a_remake_picked_up_on_retry_is_the_last_one(tmp_path: Path) -> None:
+    stopped = Run(tmp_path)
+    stopped.checker.answers = [yes(False)]
+
+    def stop_once_the_remake_started() -> bool:
+        return len(stopped.maker.prompts) == 2
+
+    stopped_outcomes = make_checked_ai_clips(
+        [request()],
+        maker=stopped.maker,
+        checker=stopped.checker,
+        take_frames=fake_frames,
+        fetch_prompt=check_prompt,
+        ledger=stopped.ledger,
+        cost_limit_usd=3.0,
+        pictures_dir=tmp_path,
+        progress=stopped.progress,
+        keep_outcome=stopped.kept.__setitem__,
+        should_stop=stop_once_the_remake_started,
+        sleep=stopped.clock.sleep,
+        clock=lambda: stopped.clock.now,
+    )
+    assert stopped_outcomes == {}
+    again = Run(tmp_path)
+    again.checker.answers = [yes(False)]
+    made = again.go(request())
+    assert isinstance(made["sofa"], NoClip) and not made["sofa"].worth_trying_later
+    assert again.maker.prompts == []

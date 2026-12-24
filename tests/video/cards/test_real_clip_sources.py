@@ -81,7 +81,7 @@ def source(commons: FakeCommons, converted: list[bytes] | None = None) -> Common
 
 def test_commons_clips_follow_the_photo_licence_rules() -> None:
     commons = FakeCommons(
-        videos=[commons_video("File:Cat.webm"), commons_video("File:SA.webm", "CC BY-SA 4.0")]
+        videos=[commons_video("File:Cat.webm"), commons_video("File:NC.webm", "CC BY-NC 4.0")]
     )
     clips = source(commons).search_clips("cat sofa")
     assert [clip.key for clip in clips] == ["File:Cat.webm"]

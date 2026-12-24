@@ -6,8 +6,9 @@ scriptwriter's own code -> the card moves to "Script ready".
 
 What one job does, in order:
 1. reads the brief exactly as stored (JSON data, never a ``GatedBrief``);
-2. fetches the ``production`` scriptwriter prompt (a failed fetch fails only this script);
-3. records the prompt version and model on the script row;
+2. fetches the ``production`` scriptwriter prompt files and joins the ones that fit this brief's
+   question (a failed fetch fails only this script);
+3. records the prompt and model on the script row;
 4. calls ``write_script_for_brief`` (unchanged) inside one Langfuse trace, counting its cost;
 5. saves the script and its storyboard, or marks it failed with a plain-words reason.
 
@@ -19,11 +20,14 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
 
 from agents.scriptwriter.brief_to_model_input import InvalidBriefError
+from agents.scriptwriter.script_prompt import (
+    ProductionPromptSource,
+    build_script_prompt,
+    fetch_script_prompt_parts,
+)
 from agents.scriptwriter.write_script import (
-    WRITE_SCRIPT_PROMPT_NAME,
     ScriptOutput,
     ScriptwriterLLMClient,
     write_script_for_brief,
@@ -52,12 +56,6 @@ _REASON_BY_MODEL_ERROR: dict[ErrorKind, str] = {
 def reason_for_model_error(kind: ErrorKind) -> str:
     """The plain-words reason for a failed model call."""
     return _REASON_BY_MODEL_ERROR.get(kind, WENT_WRONG_REASON)
-
-
-class ProductionPromptSource(Protocol):
-    """Fetches the ``production`` version of a prompt (``LangfusePromptSource`` does)."""
-
-    def get(self, name: str) -> FetchedPrompt: ...
 
 
 @dataclass(frozen=True)
@@ -92,14 +90,19 @@ def _write_board_script(brief_id: str, deps: BoardScriptJobDeps) -> None:
         _fail(deps, brief_id, BRIEF_UNREADABLE_REASON)
         return
     try:
-        prompt = deps.prompts.get(WRITE_SCRIPT_PROMPT_NAME)
+        prompt_parts = fetch_script_prompt_parts(deps.prompts)
     except PromptUnavailableError as prompt_error:
         logger.error("script job for brief %s: %s", brief_id, prompt_error.error_detail())
         _fail(deps, brief_id, PROMPT_UNREADABLE_REASON)
         return
+    prompt = build_script_prompt(stored_brief.brief_json, prompt_parts)
     with deps.sessions() as session:
         still_writing = record_script_prompt_and_model(
-            session, brief_id, prompt_version=prompt.version, model=deps.model
+            session,
+            brief_id,
+            prompt_name=prompt.name,
+            prompt_version=prompt.version,
+            model=deps.model,
         )
     if not still_writing:
         return  # failed meanwhile (e.g. shutdown): nothing to write

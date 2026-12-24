@@ -1,15 +1,17 @@
-"""Stage 6, Synthesize: one LLM call picks claims and writes cited text; code builds the Brief.
+"""Synthesize: one LLM call picks claims and writes cited text; code builds the Brief.
 
 The model never sees page text or quotes and never writes quotes, source ids, support,
 disputed or hook_potential: code fills those from the cross-checked claims. The model only
 names hook candidates; contradiction caveats are written by code.
 
-It is given the question the brief answers and writes ``answer``, one plain sentence citing its
-facts, in place of the old ``angle`` (ADR 0040). The question and who asked it are copied onto
-the Brief by code.
+The brief is built around one main answer, which is locked before this stage: the model sees it and
+gives every chosen fact a job for it, but never writes it. Code copies the sentence, its fact ids
+and the question onto the Brief, puts back any of the answer's facts the model left out, and makes
+sure a fact that challenges the answer has a caveat.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from html import escape
@@ -20,22 +22,25 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from agents.research.pipeline.angle import AngleQuestion
 from agents.research.pipeline.cross_check import Contradiction, CrossCheckResult, MergedClaim
 from agents.research.pipeline.llm_protocol import StructuredLLM
+from agents.research.pipeline.main_answer import LockedMainAnswer
 from agents.research.pipeline.prompts import load_prompt
 from agents.research.pipeline.quotes import normalise
-from agents.research.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Source
+from agents.research.pipeline.schemas import Brief, Cited, Claim, FactJob, KeyPoint, Source
 from agents.research.pipeline.search_stage import SourceDoc
-from agents.research.pipeline.untrusted import question_block
+from agents.research.pipeline.untrusted import main_answer_block, question_block
 from core.prompt_store import FetchedPrompt
 
 MIN_CLAIMS = 8
 MAX_CLAIMS = 15
 MAX_HOOKS = 3
 MAX_CAVEATS = 6
+# The job of a fact the answer rests on when the model gave it none, or one it cannot have.
+JOB_OF_ANSWER_FACT: FactJob = "proves"
+CHALLENGE_CAVEAT_PREFIX = "This challenges the main answer: "
 
 _CLOSING_TAG = re.compile(r"</(\s*claim)", re.IGNORECASE)
 _FEEDBACK_CLOSING_TAG = re.compile(
-    r"</(\s*(?:previous_draft|problems|problem|claim_ids|hooks|summary|angle|answer|key_point"
-    r"|caveat))",
+    r"</(\s*(?:previous_draft|problems|problem|facts|hooks|summary|angle|key_point|caveat))",
     re.IGNORECASE,
 )
 
@@ -205,24 +210,32 @@ class Attribution(BaseModel):
         return name
 
 
+class ChosenFact(BaseModel):
+    """A fact the model chose for the brief, and what it does for the main answer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    claim_id: str
+    job: FactJob
+
+
 class SynthOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # Counts are strict-mode compatible; uniqueness and blank text are enforced by validators.
-    claim_ids: list[str] = Field(min_length=MIN_CLAIMS, max_length=MAX_CLAIMS)
+    facts: list[ChosenFact] = Field(min_length=MIN_CLAIMS, max_length=MAX_CLAIMS)
     summary: CitedOut
-    answer: CitedOut
     key_points: list[CitedOut] = Field(min_length=5, max_length=8)
     caveats: list[CitedOut] = Field(max_length=MAX_CAVEATS)
     attributions: list[Attribution]
     hook_claim_ids: list[str] = Field(max_length=MAX_HOOKS)
 
-    @field_validator("claim_ids")
+    @field_validator("facts")
     @classmethod
-    def _check_unique(cls, ids: list[str]) -> list[str]:
-        if len(set(ids)) != len(ids):
-            raise ValueError("claim_ids must be unique")
-        return ids
+    def _check_facts_unique(cls, facts: list[ChosenFact]) -> list[ChosenFact]:
+        if len({fact.claim_id for fact in facts}) != len(facts):
+            raise ValueError("facts must be different claims")
+        return facts
 
     @field_validator("hook_claim_ids")
     @classmethod
@@ -280,6 +293,7 @@ def _claim_element(
 def _user_message(
     topic: str,
     question: AngleQuestion,
+    locked_answer: LockedMainAnswer,
     researched_at: datetime,
     merged: list[MergedClaim],
     sources: dict[str, SourceDoc],
@@ -289,6 +303,7 @@ def _user_message(
     return (
         f"<topic>{topic}</topic>\n"
         f"{question_block(question.text)}\n"
+        f"{main_answer_block(locked_answer.text, locked_answer.claim_ids)}\n"
         f"<today>{researched_at.date().isoformat()}</today>\n"
         f"<claims>\n{elements}\n</claims>"
     )
@@ -300,7 +315,7 @@ def _feedback_text(value: str) -> str:
 
 def _optional_cited_element(tag: str, cited: Cited | None) -> list[str]:
     """``<tag cites="..">text</tag>`` for a part of the draft that may be missing (an old
-    brief's angle, or a new brief's answer); nothing when the draft has none."""
+    brief's angle); nothing when the draft has none."""
     if cited is None:
         return []
     claim_ids = escape(", ".join(cited.claim_ids))
@@ -309,22 +324,28 @@ def _optional_cited_element(tag: str, cited: Cited | None) -> list[str]:
 
 def _feedback_message(feedback: Revision, contradictions: list[Contradiction]) -> str:
     draft = feedback.draft
-    # Code re-adds contradiction caveats on every draft, so only the model's own are shown.
-    # They keep their number in the Brief ("caveat <n>"), which is what the reflector targets.
-    code_written = {normalise(c.explanation) for c in contradictions}
+    # Contradiction caveats are left out, because code adds them again to every draft. The model's
+    # own caveats are shown, and so are the ones code wrote for facts that challenge the answer.
+    # Each keeps its number in the Brief ("caveat <n>"), which is what the reflector targets.
+    contradiction_caveats = {normalise(c.explanation) for c in contradictions}
 
     def cites(ids: list[str]) -> str:
         return escape(", ".join(ids))
 
+    # The answer is not shown as part of the draft: it is locked, and the message already has it.
     hooks = [claim.id for claim in draft.claims if claim.hook_potential]
     lines = [
         "<previous_draft>",
-        f"<claim_ids>{cites([claim.id for claim in draft.claims])}</claim_ids>",
+        "<facts>",
+        *(
+            f'<fact claim_id="{escape(claim.id)}" job="{claim.job or ""}"/>'
+            for claim in draft.claims
+        ),
+        "</facts>",
         f"<hooks>{cites(hooks)}</hooks>",
         f'<summary cites="{cites(draft.summary.claim_ids)}">'
         f"{_feedback_text(draft.summary.text)}</summary>",
         *_optional_cited_element("angle", draft.angle),
-        *_optional_cited_element("answer", draft.answer),
         *(
             f'<key_point id="{kp.id}" cites="{cites(kp.claim_ids)}">'
             f"{_feedback_text(kp.text)}</key_point>"
@@ -334,7 +355,7 @@ def _feedback_message(feedback: Revision, contradictions: list[Contradiction]) -
             f'<caveat id="caveat {i}" cites="{cites(caveat.claim_ids)}">'
             f"{_feedback_text(caveat.text)}</caveat>"
             for i, caveat in enumerate(draft.caveats, start=1)
-            if normalise(caveat.text) not in code_written
+            if normalise(caveat.text) not in contradiction_caveats
         ),
         "</previous_draft>",
         "<problems>",
@@ -342,6 +363,160 @@ def _feedback_message(feedback: Revision, contradictions: list[Contradiction]) -
         "</problems>",
     ]
     return "\n".join(lines)
+
+
+def _cited_claim_ids(output: SynthOutput) -> set[str]:
+    """Every claim id the model's own texts cite."""
+    cited = [output.summary, *output.key_points, *output.caveats]
+    return {claim_id for text in cited for claim_id in text.claim_ids}
+
+
+def _drop_facts_over_the_limit(
+    facts: list[ChosenFact], answer_ids: Sequence[str], cited_ids: set[str]
+) -> list[ChosenFact]:
+    """At most ``MAX_CLAIMS`` facts. The last fact that no text cites goes first. A fact that
+    challenges the answer goes only when nothing else can, and the answer's own facts never do."""
+
+    def reasons_to_keep(fact: ChosenFact) -> tuple[bool, bool, int]:
+        """Sorts the fact with the weakest reasons first; the strongest reason is compared first.
+        Between equals, the model's order counts: the earlier fact is worth more."""
+        challenges_the_answer = fact.job == "challenges"
+        is_cited = fact.claim_id in cited_ids
+        return (challenges_the_answer, is_cited, -facts.index(fact))
+
+    can_go = [fact for fact in facts if fact.claim_id not in answer_ids]
+    too_many = max(0, len(facts) - MAX_CLAIMS)
+    going = {fact.claim_id for fact in sorted(can_go, key=reasons_to_keep)[:too_many]}
+    return [fact for fact in facts if fact.claim_id not in going]
+
+
+def _add_missing_answer_facts(
+    chosen: list[ChosenFact], answer_ids: Sequence[str]
+) -> list[ChosenFact]:
+    """The model's chosen facts, after any fact the answer rests on that it left out: those come
+    first, as the answer needs them."""
+    chosen_ids = {fact.claim_id for fact in chosen}
+    left_out = [
+        ChosenFact(claim_id=claim_id, job=JOB_OF_ANSWER_FACT)
+        for claim_id in answer_ids
+        if claim_id not in chosen_ids
+    ]
+    return [*left_out, *chosen]
+
+
+def _correct_jobs_of_answer_facts(
+    facts: list[ChosenFact], answer_ids: Sequence[str]
+) -> list[ChosenFact]:
+    """A fact the answer rests on cannot also challenge it, whatever the model said."""
+    return [
+        ChosenFact(claim_id=fact.claim_id, job=JOB_OF_ANSWER_FACT)
+        if fact.claim_id in answer_ids and fact.job == "challenges"
+        else fact
+        for fact in facts
+    ]
+
+
+def _build_claim(
+    merged: MergedClaim, job: FactJob, source_name: str | None, *, is_hook: bool
+) -> Claim:
+    """The brief's claim: the cross-checked one, word for word, with "According to X, " in front
+    when it is disputed and the model named its source."""
+    text = merged.text
+    if merged.disputed and source_name:
+        text = f"According to {source_name}, {lower_first(merged.text)}"
+    return Claim(
+        id=merged.id,
+        text=text,
+        quotes=merged.quotes,
+        source_ids=merged.source_ids,
+        support=merged.support,
+        disputed=merged.disputed,
+        hook_potential=is_hook and merged.support == "corroborated" and not merged.disputed,
+        job=job,
+    )
+
+
+def _build_claims(
+    output: SynthOutput,
+    locked_answer: LockedMainAnswer,
+    merged_by_id: dict[str, MergedClaim],
+    source_by_id: dict[str, SourceDoc],
+) -> list[Claim]:
+    """The brief's claims, in order. Raises ``SynthesisError`` when too few are usable."""
+    # An unknown id is skipped here but left in summary/key_points/caveats, so Validate (M1)
+    # flags the dangling reference.
+    usable = [
+        fact
+        for fact in output.facts
+        if fact.claim_id in merged_by_id
+        and all(sid in source_by_id for sid in merged_by_id[fact.claim_id].source_ids)
+    ]
+    answer_ids = locked_answer.claim_ids
+    facts = _correct_jobs_of_answer_facts(_add_missing_answer_facts(usable, answer_ids), answer_ids)
+    facts = _drop_facts_over_the_limit(facts, answer_ids, _cited_claim_ids(output))
+    if len(facts) < MIN_CLAIMS:
+        raise SynthesisError()
+    source_names: dict[str, str] = {}
+    for attribution in output.attributions:
+        source_names.setdefault(attribution.claim_id, attribution.source_name)
+    return [
+        _build_claim(
+            merged_by_id[fact.claim_id],
+            fact.job,
+            source_names.get(fact.claim_id),
+            is_hook=fact.claim_id in output.hook_claim_ids,
+        )
+        for fact in facts
+    ]
+
+
+def _without_repeats(caveats: Sequence[Cited]) -> list[Cited]:
+    first_with_text: dict[str, Cited] = {}
+    for caveat in caveats:
+        first_with_text.setdefault(normalise(caveat.text), caveat)
+    return list(first_with_text.values())
+
+
+def _build_caveats(
+    written: Sequence[CitedOut], contradictions: Sequence[Contradiction], claims: Sequence[Claim]
+) -> list[Cited]:
+    """The contradictions' caveats (written by code), then the model's, at most ``MAX_CAVEATS``.
+    Then one for each fact that challenges the answer and that no caveat cites yet: these are
+    never capped, because the script must know every limit on the answer."""
+    # Only when every claim in the contradiction is in the brief, so a caveat never cites a claim
+    # the brief does not have.
+    chosen = {claim.id for claim in claims}
+    contradiction_caveats = [
+        Cited(
+            text=contradiction.explanation, claim_ids=list(dict.fromkeys(contradiction.claim_ids))
+        )
+        for contradiction in contradictions
+        if chosen.issuperset(contradiction.claim_ids)
+    ]
+    models_caveats = [Cited(text=c.text, claim_ids=c.claim_ids) for c in written]
+    caveats = _without_repeats([*contradiction_caveats, *models_caveats])[:MAX_CAVEATS]
+    with_caveat = {claim_id for caveat in caveats for claim_id in caveat.claim_ids}
+    return caveats + [
+        Cited(text=f"{CHALLENGE_CAVEAT_PREFIX}{claim.text}", claim_ids=[claim.id])
+        for claim in claims
+        if claim.job == "challenges" and claim.id not in with_caveat
+    ]
+
+
+def _build_sources(claims: Sequence[Claim], source_by_id: dict[str, SourceDoc]) -> list[Source]:
+    """The sources the claims cite, in the order they are first cited, without page text."""
+    cited_ids = dict.fromkeys(sid for claim in claims for sid in claim.source_ids)
+    return [
+        Source(
+            id=s.id,
+            title=s.title,
+            url=s.url,
+            publisher=s.publisher,
+            author=s.author,
+            published_date=s.published_date,
+        )
+        for s in (source_by_id[sid] for sid in cited_ids)
+    ]
 
 
 def synthesize(
@@ -355,13 +530,20 @@ def synthesize(
     revise_prompt: FetchedPrompt | None = None,
     *,
     question: AngleQuestion,
+    locked_answer: LockedMainAnswer,
 ) -> Brief:
-    """Write a Brief that answers ``question``; with ``feedback``, revise it using
-    ``revise_prompt`` (``simone/revise``)."""
+    """Write a Brief built around ``locked_answer``, which answers ``question``; with ``feedback``,
+    revise it using ``revise_prompt`` (``simone/revise_for_main_answer``)."""
     source_by_id = {source.id: source for source in sources}
     system = load_prompt("synthesize")
     user = _user_message(
-        topic, question, researched_at, cross.claims, source_by_id, cross.contradictions
+        topic,
+        question,
+        locked_answer,
+        researched_at,
+        cross.claims,
+        source_by_id,
+        cross.contradictions,
     )
     if feedback is not None:
         if revise_prompt is None:
@@ -369,73 +551,7 @@ def synthesize(
         system = f"{system}\n\n{revise_prompt.text}"
         user = f"{user}\n{_feedback_message(feedback, cross.contradictions)}"
     output = llm.structured("synthesize", system=system, user=user, schema=SynthOutput)
-    merged_by_id = {c.id: c for c in cross.claims}
-    source_names: dict[str, str] = {}
-    for attribution in output.attributions:
-        source_names.setdefault(attribution.claim_id, attribution.source_name)
-    hooks = set(output.hook_claim_ids)
-
-    # An unknown id is skipped here but left in summary/key_points/caveats, so Validate (M1)
-    # flags the dangling reference.
-    claims: list[Claim] = []
-    for claim_id in output.claim_ids:
-        merged = merged_by_id.get(claim_id)
-        if merged is None or any(sid not in source_by_id for sid in merged.source_ids):
-            continue
-        text = merged.text
-        name = source_names.get(claim_id)
-        if merged.disputed and name:
-            text = f"According to {name}, {lower_first(merged.text)}"
-        claims.append(
-            Claim(
-                id=merged.id,
-                text=text,
-                quotes=merged.quotes,
-                source_ids=merged.source_ids,
-                support=merged.support,
-                disputed=merged.disputed,
-                hook_potential=(
-                    merged.id in hooks and merged.support == "corroborated" and not merged.disputed
-                ),
-            )
-        )
-    if len(claims) < MIN_CLAIMS:
-        raise SynthesisError()
-
-    # Contradiction caveats are written by code, and only when every claim in the contradiction
-    # is in the brief, so a caveat never cites a claim the brief does not have.
-    chosen = {claim.id for claim in claims}
-    contradiction_caveats = [
-        Cited(
-            text=contradiction.explanation, claim_ids=list(dict.fromkeys(contradiction.claim_ids))
-        )
-        for contradiction in cross.contradictions
-        if all(cid in chosen for cid in contradiction.claim_ids)
-    ]
-    caveats: list[Cited] = []
-    seen_caveats: set[str] = set()
-    for caveat in [
-        *contradiction_caveats,
-        *(Cited(text=c.text, claim_ids=c.claim_ids) for c in output.caveats),
-    ]:
-        key = normalise(caveat.text)
-        if key not in seen_caveats:
-            seen_caveats.add(key)
-            caveats.append(caveat)
-    caveats = caveats[:MAX_CAVEATS]
-
-    cited_ids = list(dict.fromkeys(sid for claim in claims for sid in claim.source_ids))
-    brief_sources = [
-        Source(
-            id=s.id,
-            title=s.title,
-            url=s.url,
-            publisher=s.publisher,
-            author=s.author,
-            published_date=s.published_date,
-        )
-        for s in (source_by_id[sid] for sid in cited_ids)
-    ]
+    claims = _build_claims(output, locked_answer, {c.id: c for c in cross.claims}, source_by_id)
     return Brief(
         topic=topic,
         topic_type=topic_type,
@@ -447,9 +563,10 @@ def synthesize(
             KeyPoint(id=f"K{i}", text=kp.text, claim_ids=kp.claim_ids)
             for i, kp in enumerate(output.key_points, start=1)
         ],
-        caveats=caveats,
-        sources=brief_sources,
+        caveats=_build_caveats(output.caveats, cross.contradictions, claims),
+        sources=_build_sources(claims, source_by_id),
         angle_question=question.text,
         angle_source=question.source,
-        answer=Cited(text=output.answer.text, claim_ids=output.answer.claim_ids),
+        answer=Cited(text=locked_answer.text, claim_ids=list(locked_answer.claim_ids)),
+        answer_is_checked=locked_answer.is_checked,
     )

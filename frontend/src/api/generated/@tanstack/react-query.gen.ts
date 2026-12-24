@@ -3,8 +3,8 @@
 import { type DefaultError, type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { getConnectedAccountsConnectedAccountsGet, getOneBriefsBriefIdGet, getPostBriefsBriefIdPostGet, getVideoFileBriefsBriefIdVideoFileGet, listAllBriefsGet, type Options, postBriefBriefsPost, postEditBriefsBriefIdPostEditPost, postOpenBriefsBriefIdPostOpenPost, postPostToYoutubeBriefsBriefIdPostPostToYoutubePost, postRetryResearchBriefsBriefIdRetryPost, postScriptBriefsBriefIdScriptPost, postShowInFolderBriefsBriefIdVideoShowInFolderPost, postStopVideoBriefsBriefIdVideoStopPost, postVideoBriefsBriefIdVideoPost, postWriteAgainBriefsBriefIdPostWriteAgainPost, postYoutubeDisconnectConnectedAccountsYoutubeDisconnectPost, postYoutubeLoginConnectedAccountsYoutubeLoginPost, postYoutubeSwitchConnectedAccountsYoutubeSwitchPost } from '../sdk.gen';
-import type { GetConnectedAccountsConnectedAccountsGetData, GetConnectedAccountsConnectedAccountsGetResponse, GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, GetPostBriefsBriefIdPostGetData, GetPostBriefsBriefIdPostGetError, GetPostBriefsBriefIdPostGetResponse, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostEditBriefsBriefIdPostEditPostData, PostEditBriefsBriefIdPostEditPostError, PostEditBriefsBriefIdPostEditPostResponse, PostOpenBriefsBriefIdPostOpenPostData, PostOpenBriefsBriefIdPostOpenPostError, PostOpenBriefsBriefIdPostOpenPostResponse, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostError, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponse, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostError, PostRetryResearchBriefsBriefIdRetryPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostError, PostStopVideoBriefsBriefIdVideoStopPostResponse, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostError, PostVideoBriefsBriefIdVideoPostResponse, PostWriteAgainBriefsBriefIdPostWriteAgainPostData, PostWriteAgainBriefsBriefIdPostWriteAgainPostError, PostWriteAgainBriefsBriefIdPostWriteAgainPostResponse, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostData, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostError, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostResponse, PostYoutubeLoginConnectedAccountsYoutubeLoginPostData, PostYoutubeLoginConnectedAccountsYoutubeLoginPostError, PostYoutubeLoginConnectedAccountsYoutubeLoginPostResponse, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostData, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostError, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostResponse } from '../types.gen';
+import { getConnectedAccountsConnectedAccountsGet, getOneBriefsBriefIdGet, getPostBriefsBriefIdPostGet, getVideoFileBriefsBriefIdVideoFileGet, listAllBriefsGet, type Options, postBriefBriefsPost, postEditBriefsBriefIdPostEditPost, postMoveToIssuesBriefsBriefIdMoveToIssuesPost, postOpenBriefsBriefIdPostOpenPost, postPostToYoutubeBriefsBriefIdPostPostToYoutubePost, postRetryResearchBriefsBriefIdRetryPost, postScriptBriefsBriefIdScriptPost, postShowInFolderBriefsBriefIdVideoShowInFolderPost, postStopVideoBriefsBriefIdVideoStopPost, postVideoBriefsBriefIdVideoPost, postWriteAgainBriefsBriefIdPostWriteAgainPost, postYoutubeDisconnectConnectedAccountsYoutubeDisconnectPost, postYoutubeLoginConnectedAccountsYoutubeLoginPost, postYoutubeSwitchConnectedAccountsYoutubeSwitchPost, putOwnerNoteBriefsBriefIdNotePut } from '../sdk.gen';
+import type { GetConnectedAccountsConnectedAccountsGetData, GetConnectedAccountsConnectedAccountsGetResponse, GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, GetPostBriefsBriefIdPostGetData, GetPostBriefsBriefIdPostGetError, GetPostBriefsBriefIdPostGetResponse, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostEditBriefsBriefIdPostEditPostData, PostEditBriefsBriefIdPostEditPostError, PostEditBriefsBriefIdPostEditPostResponse, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostError, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponse, PostOpenBriefsBriefIdPostOpenPostData, PostOpenBriefsBriefIdPostOpenPostError, PostOpenBriefsBriefIdPostOpenPostResponse, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostError, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponse, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostError, PostRetryResearchBriefsBriefIdRetryPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostError, PostStopVideoBriefsBriefIdVideoStopPostResponse, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostError, PostVideoBriefsBriefIdVideoPostResponse, PostWriteAgainBriefsBriefIdPostWriteAgainPostData, PostWriteAgainBriefsBriefIdPostWriteAgainPostError, PostWriteAgainBriefsBriefIdPostWriteAgainPostResponse, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostData, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostError, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostResponse, PostYoutubeLoginConnectedAccountsYoutubeLoginPostData, PostYoutubeLoginConnectedAccountsYoutubeLoginPostError, PostYoutubeLoginConnectedAccountsYoutubeLoginPostResponse, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostData, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostError, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostResponse, PutOwnerNoteBriefsBriefIdNotePutData, PutOwnerNoteBriefsBriefIdNotePutError, PutOwnerNoteBriefsBriefIdNotePutResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -172,6 +172,46 @@ export const getOneBriefsBriefIdGetOptions = (options: Options<GetOneBriefsBrief
 });
 
 /**
+ * Post Move To Issues
+ *
+ * Move a card to the Issues column, where it stays (there is no way back yet). It
+ * keeps its state and buttons. Pressing it again changes nothing.
+ */
+export const postMoveToIssuesBriefsBriefIdMoveToIssuesPostMutation = (options?: Partial<Options<PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData>>): UseMutationOptions<PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponse, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostError, Options<PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData>> => {
+    const mutationOptions: UseMutationOptions<PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponse, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostError, Options<PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await postMoveToIssuesBriefsBriefIdMoveToIssuesPost({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+/**
+ * Put Owner Note
+ *
+ * Save the owner's one note on a card and whether it was addressed. Empty text
+ * clears the note.
+ */
+export const putOwnerNoteBriefsBriefIdNotePutMutation = (options?: Partial<Options<PutOwnerNoteBriefsBriefIdNotePutData>>): UseMutationOptions<PutOwnerNoteBriefsBriefIdNotePutResponse, PutOwnerNoteBriefsBriefIdNotePutError, Options<PutOwnerNoteBriefsBriefIdNotePutData>> => {
+    const mutationOptions: UseMutationOptions<PutOwnerNoteBriefsBriefIdNotePutResponse, PutOwnerNoteBriefsBriefIdNotePutError, Options<PutOwnerNoteBriefsBriefIdNotePutData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await putOwnerNoteBriefsBriefIdNotePut({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
+
+/**
  * Post Script
  *
  * Write the script of a passed board brief that has none, or whose script failed (the
@@ -236,7 +276,8 @@ export const getVideoFileBriefsBriefIdVideoFileGetQueryKey = (options: Options<G
 /**
  * Get Video File
  *
- * The made video, for the panel's player (Range requests let it seek).
+ * The made video, for the panel's player (Range requests let it seek), or with
+ * ``download=true`` as a file the browser saves, named after the topic.
  */
 export const getVideoFileBriefsBriefIdVideoFileGetOptions = (options: Options<GetVideoFileBriefsBriefIdVideoFileGetData>) => queryOptions<GetVideoFileBriefsBriefIdVideoFileGetResponse, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ReturnType<typeof getVideoFileBriefsBriefIdVideoFileGetQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {

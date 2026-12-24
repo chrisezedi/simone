@@ -508,3 +508,37 @@ def test_prompt_merges_by_meaning(phrase: str) -> None:
 )
 def test_prompt_drops_the_overly_strict_merge_rules(phrase: str) -> None:
     assert phrase not in repo_prompt("cross_check").lower()
+
+
+# --- protected facts: the main answer's ---------------------------------------------------------
+
+
+def run_protecting(llm: FakeLLM, protected_ids: tuple[str, ...]) -> CrossCheckResult:
+    return cross_check(
+        CLAIMS, SOURCES, "why we procrastinate", llm, prompt=PROMPT, protected_ids=protected_ids
+    )
+
+
+def test_a_protected_fact_keeps_its_id_and_text_whatever_the_model_picks() -> None:
+    llm = FakeLLM(out(claim_groups=[group(["C1", "C2", "C5"], canonical="C1")]))
+    result = run_protecting(llm, ("C5",))
+    [merged] = [c for c in result.claims if len(c.source_ids) > 1]
+    assert (merged.id, merged.text) == ("C5", "Fact 5.")
+    assert merged.quotes[0] == Quote(source_id="S5", text=CLAIMS[4].quote)
+    assert merged.source_ids == ["S5", "S1", "S2"]
+    assert {"C1", "C2"}.isdisjoint(c.id for c in result.claims)
+
+
+def test_when_two_protected_facts_merge_the_first_stays_and_the_other_can_be_traced() -> None:
+    llm = FakeLLM(out(claim_groups=[group(["C1", "C2", "C5"], canonical="C1")]))
+    result = run_protecting(llm, ("C5", "C2"))
+    assert "C5" in {c.id for c in result.claims}
+    assert "C2" not in {c.id for c in result.claims}
+    assert result.merged_into["C2"] == "C5"
+
+
+def test_merged_into_names_where_every_fact_ended_up() -> None:
+    llm = FakeLLM(out(claim_groups=[group(["C1", "C2"], canonical="C2")]))
+    assert run(llm).merged_into == {
+        "C1": "C2", "C2": "C2", "C3": "C3", "C4": "C4", "C5": "C5", "C6": "C6", "C7": "C7",
+    }  # fmt: skip

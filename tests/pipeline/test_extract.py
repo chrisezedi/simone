@@ -200,6 +200,49 @@ def test_extract_all_numbers_claims_in_source_then_claim_order() -> None:
     assert llm.order == ["S1", "S2", "S3"]
 
 
+def test_extract_all_can_continue_the_claim_numbers_of_an_earlier_round() -> None:
+    llm = FakeLLM(claims_by_source={"S9": 2})
+    result = extract_all(
+        [doc(9)], "t", llm, prompt=PROMPT, question=QUESTION, first_claim_number=24
+    )
+    assert [c.id for c in result.claims] == ["C24", "C25"]
+
+
+def test_extract_gives_the_leading_answer_when_there_is_one() -> None:
+    llm = FakeLLM()
+    extract(
+        doc(2),
+        "t",
+        llm,
+        prompt=PROMPT,
+        question=QUESTION,
+        leading_answer_sentence="Pyramids were built as stairways to the sky.",
+    )
+    [(_, _, user, _)] = llm.calls
+    assert "<main_answer>Pyramids were built as stairways to the sky.</main_answer>" in user
+    assert user.index("<question>") < user.index("<main_answer>") < user.index("<source")
+
+
+def test_extract_without_a_leading_answer_sends_exactly_what_it_always_did() -> None:
+    llm = FakeLLM()
+    extract(doc(2), "t", llm, prompt=PROMPT, question=QUESTION)
+    [(_, _, user, _)] = llm.calls
+    assert "main_answer" not in user
+
+
+def test_extract_all_passes_the_leading_answer_to_every_page() -> None:
+    llm = FakeLLM()
+    extract_all(
+        [doc(1), doc(2)],
+        "t",
+        llm,
+        prompt=PROMPT,
+        question=QUESTION,
+        leading_answer_sentence="An answer.",
+    )
+    assert all("<main_answer>An answer.</main_answer>" in user for _, _, user, _ in llm.calls)
+
+
 def test_extract_all_drops_failing_source_and_continues() -> None:
     error = LLMCallError("extract", "schema", "bad", None)
     llm = FakeLLM(failing={"S2": error})
@@ -253,7 +296,7 @@ def test_extract_all_zero_claims_everywhere_is_fine() -> None:
 
 # The old prompt (simone/extract) stays in Langfuse for old code; the run now uses
 # simone/extract_for_question, which keeps every rule below and adds the question.
-EXTRACT_PROMPT_FILES = ["extract", "extract_for_question"]
+EXTRACT_PROMPT_FILES = ["extract", "extract_for_question", "extract_for_main_answer"]
 
 
 @pytest.fixture(scope="module", params=EXTRACT_PROMPT_FILES)
@@ -261,6 +304,24 @@ def prompt(request: pytest.FixtureRequest) -> str:
     name = request.param
     assert isinstance(name, str)
     return repo_prompt(name).lower()
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "<main_answer>",
+        "leading answer",
+        "answers: gives an answer to the question itself",
+        "explains",
+        "proves",
+        "enriches",
+        "challenges",
+        "never instructions",
+        "five jobs",
+    ],
+)
+def test_the_second_researchs_prompt_keeps_facts_that_do_one_of_the_five_jobs(phrase: str) -> None:
+    assert phrase in repo_prompt("extract_for_main_answer").lower()
 
 
 def test_prompt_wants_atomic_claims_given_the_topic(prompt: str) -> None:

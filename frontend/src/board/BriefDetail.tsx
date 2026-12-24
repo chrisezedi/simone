@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 
 import type {
   BriefDocOut,
@@ -74,10 +74,13 @@ function useRefetchWhenCardChanges(
 export function BriefDetail({
   id,
   card,
+  belowScript,
 }: {
   id: string
   /** The card on the board: the brief is refetched while active and when its state or cost changes. */
   card: CardOut
+  /** Shown under the script and above the brief (the owner's note box; owner, 2026-12-24). */
+  belowScript: ReactNode
 }) {
   const brief = useQuery(briefQueryOptions(id, isActiveState(card.state)))
   useRefetchWhenCardChanges(id, card, brief.data?.card)
@@ -105,6 +108,7 @@ export function BriefDetail({
             question={brief.data.brief?.angle_question ?? null}
           />
         )}
+        {belowScript}
         {brief.data.brief === null ? (
           <p className="px-4 pb-6 text-sm text-ink-soft">
             This brief has no content to show
@@ -125,23 +129,31 @@ export function BriefDetail({
   }
   if (brief.isError && !brief.isFetching) {
     return (
-      <div
-        role="alert"
-        className="mx-4 mb-6 flex flex-col items-start gap-3 rounded-lg border border-hairline bg-surface px-4 py-3.5"
-      >
-        <p className="text-sm text-ink">Couldn't load the brief</p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => void brief.refetch()}
+      <>
+        {belowScript}
+        <div
+          role="alert"
+          className="mx-4 mb-6 flex flex-col items-start gap-3 rounded-lg border border-hairline bg-surface px-4 py-3.5"
         >
-          Retry
-        </Button>
-      </div>
+          <p className="text-sm text-ink">Couldn't load the brief</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void brief.refetch()}
+          >
+            Retry
+          </Button>
+        </div>
+      </>
     )
   }
-  return <BriefSkeleton />
+  return (
+    <>
+      {belowScript}
+      <BriefSkeleton />
+    </>
+  )
 }
 
 /**
@@ -242,13 +254,7 @@ function BriefBody({
           )}
         </Section>
       )}
-      {doc.answer !== null && (
-        <Section title="Answer">
-          <p className="text-[0.9375rem] leading-relaxed text-ink">
-            {doc.answer.text}
-          </p>
-        </Section>
-      )}
+      {/* The answer sits in the panel's summary, under the angle (owner, 2026-12-24). */}
       {doc.summary !== null && (
         <Section title="Summary">
           <p className="text-[0.9375rem] leading-relaxed text-ink">

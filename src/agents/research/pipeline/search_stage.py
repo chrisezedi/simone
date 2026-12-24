@@ -1,5 +1,6 @@
 """Stage 2, Search: run every planned query, dedupe, drop empty pages, pick up to 8 sources."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Protocol
@@ -57,7 +58,19 @@ def _interleave(per_query: list[list[SearchHit]]) -> list[SearchHit]:
     return ordered
 
 
-def run_search(queries: list[str], search: SearchProvider) -> SearchStageResult:
+def run_search(
+    queries: list[str],
+    search: SearchProvider,
+    *,
+    first_source_number: int = 1,
+    already_read: Sequence[SourceDoc] = (),
+) -> SearchStageResult:
+    """Run every query and pick up to ``MAX_SOURCES`` pages.
+
+    The second research passes the pages the first research read as ``already_read``, which are
+    skipped (by address or title, like duplicates within one research), and carries on numbering
+    from ``first_source_number`` (S9, S10...) so no id means two pages.
+    """
     responses = [search.search(query) for query in queries]
     costs = [r.cost_dollars for r in responses if r.cost_dollars is not None]
     total_cost = sum(costs) if costs else None
@@ -66,8 +79,8 @@ def run_search(queries: list[str], search: SearchProvider) -> SearchStageResult:
         [h for h in sorted(r.hits, key=lambda h: h.rank) if h.text is not None and h.text.strip()]
         for r in responses
     ]
-    seen_urls: set[str] = set()
-    seen_titles: set[str] = set()
+    seen_urls = {_normalise_url(page.url) for page in already_read}
+    seen_titles = {_normalise_title(page.title) for page in already_read}
     sources: list[SourceDoc] = []
     for hit in _interleave(usable):
         url_key = _normalise_url(hit.url)
@@ -81,7 +94,7 @@ def run_search(queries: list[str], search: SearchProvider) -> SearchStageResult:
         text = hit.text or ""
         sources.append(
             SourceDoc(
-                id=f"S{len(sources) + 1}",
+                id=f"S{first_source_number + len(sources)}",
                 title=hit.title if hit.title and hit.title.strip() else hit.url,
                 url=hit.url,
                 publisher=publisher_of(hit.url),

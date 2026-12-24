@@ -60,6 +60,8 @@ def card_credit_entries(
     entries: list[CreditEntry] = []
     for picture in _shown_pictures(pictures):
         subject = headlines.get(picture.card_id, picture.card_id)
+        if picture.stand_in:
+            subject = picture.place_label  # the headline names something else
         credit = picture.credit
         if credit is None:
             entries.append(

@@ -22,6 +22,11 @@ from tests.scripts.test_build_scriptwriter_review_page import (
     make_review_page_langfuse,
     moved_into_run,
 )
+from tests.scriptwriter.small_script_prompts import (
+    SCRIPT_PROMPT_FILES,
+    SCRIPT_PROMPTS_IN_PRODUCTION,
+    WHY_STORY_TEXT,
+)
 from tests.scriptwriter.test_review_page_data import (
     RUN_METADATA,
     STRESS_TEST_DATASET_ID,
@@ -40,7 +45,6 @@ from tests.scriptwriter.test_run_on_dataset import (
 from tests.test_prompt_sync import FakeLangfuse as FakePromptLangfuse
 from tests.test_prompt_sync import make_agent_folder, write
 
-PROMPT_TEXT = "You write scripts for reels."
 SIMONE_PROMPT_TEXT = "You extract facts."
 RUN_LABEL = "scriptwriter-v2"
 # The fake Langfuse experiment adds this timestamp to every run name, as the real one does.
@@ -113,7 +117,7 @@ class FakeServices:
     # One fake for both pushing and fetching prompts, so a pushed prompt is what the run reads.
     prompt_langfuse: FakePromptLangfuse = field(
         default_factory=lambda: FakePromptLangfuse(
-            live={"scriptwriter/write_script": (1, "an older prompt")}
+            live={**SCRIPT_PROMPTS_IN_PRODUCTION, "scriptwriter/why_story": (2, "an older story")}
         )
     )
     experiment_langfuse: FakeExperimentLangfuse = field(
@@ -157,7 +161,7 @@ def prompts_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     prompts_folder = tmp_path / "prompts"
     prompts_folder.mkdir()
     write(prompts_folder, {"extract.md": SIMONE_PROMPT_TEXT})
-    write(make_agent_folder(prompts_folder, "scriptwriter"), {"write_script.md": PROMPT_TEXT})
+    write(make_agent_folder(prompts_folder, "scriptwriter"), SCRIPT_PROMPT_FILES)
     monkeypatch.setattr("scripts.run_scriptwriter_experiment.PROMPTS_FOLDER", prompts_folder)
     monkeypatch.chdir(tmp_path)
     return prompts_folder
@@ -223,24 +227,22 @@ def test_only_the_scriptwriter_prompt_is_pushed_never_simones(
         (created_prompt.name, created_prompt.prompt, created_prompt.commit_message)
         for created_prompt in services.prompt_langfuse.created
     ]
-    assert pushed_prompts == [("scriptwriter/write_script", PROMPT_TEXT, COMMIT_MESSAGE)]
+    assert pushed_prompts == [("scriptwriter/why_story", WHY_STORY_TEXT, COMMIT_MESSAGE)]
     printed = capsys.readouterr().out
-    assert "scriptwriter/write_script: pushed v2" in printed
+    assert "scriptwriter/why_story: pushed v3" in printed
     assert "simone/" not in printed
 
 
 def test_an_unchanged_prompt_is_reported_and_the_run_goes_on(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    services = FakeServices(
-        prompt_langfuse=FakePromptLangfuse(live={"scriptwriter/write_script": (4, PROMPT_TEXT)})
-    )
+    services = FakeServices(prompt_langfuse=FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION))
 
     exit_code = run_command(["--name", RUN_LABEL], services)
 
     assert exit_code == 0
     assert services.prompt_langfuse.created == []
-    assert "scriptwriter/write_script: unchanged v4" in capsys.readouterr().out
+    assert "scriptwriter/script_rules: unchanged v4" in capsys.readouterr().out
     assert len(services.experiment_langfuse.experiment_calls) == 1
 
 

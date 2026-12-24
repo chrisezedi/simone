@@ -12,6 +12,7 @@ from agents.video.media_checks import ProbedMedia, ProbedStream
 MOVED = "The video file was moved or deleted"
 WRONG_SHAPE = "YouTube Shorts must be vertical or square"
 TOO_LONG = "YouTube Shorts can be at most 3 minutes"
+CANNOT_OPEN = "Simone isn't allowed to open the video file"
 
 
 def probed(width: int, height: int, seconds: float | None) -> ProbedMedia:
@@ -56,6 +57,21 @@ def test_a_folder_in_place_of_the_file_is_moved_or_deleted(
 ) -> None:
     use_ffprobe(monkeypatch, probed(1080, 1920, 30))
     assert reason_video_file_cannot_be_posted(tmp_path) == MOVED
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open any file")
+def test_a_file_that_cannot_be_opened_cannot_be_posted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Like the videos macOS blocks: the upload would fail halfway, so it is refused up front.
+    fake = use_ffprobe(monkeypatch, probed(1080, 1920, 30))
+    blocked = video_file(tmp_path)
+    blocked.chmod(0o000)
+    try:
+        assert reason_video_file_cannot_be_posted(blocked) == CANNOT_OPEN
+    finally:
+        blocked.chmod(0o644)
+    assert fake.asked_paths == []
 
 
 def test_a_vertical_short_video_can_be_posted(

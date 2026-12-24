@@ -90,6 +90,7 @@ class ModelFact(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str
     text: str
+    job: str | None = None
     is_hook_candidate: bool
     is_disputed: bool
     quotes: list[ModelQuote]
@@ -102,10 +103,17 @@ class ModelCaveat(BaseModel):
     fact_ids: list[str]
 
 
+class ModelMainAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str
+    fact_ids: list[str]
+
+
 class ModelBrief(BaseModel):
     model_config = ConfigDict(extra="forbid")
     topic: str
     question: str | None = None
+    main_answer: ModelMainAnswer | None = None
     topic_type: str
     facts: list[ModelFact]
     caveats: list[ModelCaveat]
@@ -402,3 +410,57 @@ def test_a_brief_with_an_empty_question_sends_the_old_input() -> None:
     brief["angle_question"] = "  "
 
     assert build_model_input_from_brief(brief) == old_model_input
+
+
+# --- the checked main answer and each fact's job (main answer first) ------------------------------
+
+
+def built_around_a_main_answer(
+    brief: dict[str, JsonValue], *, is_checked: bool
+) -> dict[str, JsonValue]:
+    """The brief as main-answer research saves it: an answer, and a job on the first fact."""
+    answering_a_question(brief)
+    brief["answer_is_checked"] = is_checked
+    facts = brief["claims"]
+    assert isinstance(facts, list)
+    first_fact = facts[0]
+    assert isinstance(first_fact, dict)
+    first_fact["job"] = "proves"
+    return brief
+
+
+def test_a_checked_main_answer_is_sent_with_its_fact_ids() -> None:
+    brief = built_around_a_main_answer(airplane_mode_brief(), is_checked=True)
+
+    model_brief = read_brief_block(build_model_input_from_brief(brief))
+
+    assert model_brief.main_answer == ModelMainAnswer(
+        text="Simone's own answer sentence.", fact_ids=["C1"]
+    )
+
+
+def test_the_main_answer_comes_right_after_the_question() -> None:
+    brief = built_around_a_main_answer(airplane_mode_brief(), is_checked=True)
+    json_text = build_model_input_from_brief(brief).split("<brief>", 1)[1].rsplit("</brief>", 1)[0]
+
+    assert list(json.loads(json_text))[:4] == ["topic", "question", "main_answer", "topic_type"]
+
+
+def test_an_unchecked_main_answer_is_never_sent() -> None:
+    brief = built_around_a_main_answer(airplane_mode_brief(), is_checked=False)
+
+    model_input_text = build_model_input_from_brief(brief)
+
+    assert "Simone's own answer sentence." not in model_input_text
+    assert "main_answer" not in model_input_text
+
+
+def test_jobs_are_sent_only_with_the_main_answer_they_are_for() -> None:
+    checked = built_around_a_main_answer(airplane_mode_brief(), is_checked=True)
+    unchecked = built_around_a_main_answer(airplane_mode_brief(), is_checked=False)
+
+    with_answer = read_brief_block(build_model_input_from_brief(checked))
+    without_answer = read_brief_block(build_model_input_from_brief(unchecked))
+
+    assert [fact.job for fact in with_answer.facts][:2] == ["proves", None]
+    assert all(fact.job is None for fact in without_answer.facts)

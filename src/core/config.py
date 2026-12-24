@@ -25,13 +25,16 @@ REQUIRED_VARIABLES = (
 )
 
 DEFAULT_MAX_CONCURRENT_RUNS = 2
-# The video agent's folders (ADRs 0035, 0038): finished videos go to Downloads for the owner to
-# pick up; each video's working folder sits outside Downloads, one subfolder per brief.
-DEFAULT_VIDEOS_DIR = Path.home() / "Downloads" / "Simone Videos"
-DEFAULT_VIDEO_WORK_DIR = Path.home() / "Library" / "Application Support" / "Simone" / "video-work"
+# The video agent's folders (ADRs 0035, 0038): finished videos go to the video library in
+# Simone's own folder (``core.finished_video_store``), not Downloads, which macOS can stop the
+# server reading; the owner takes a copy with Download. Each video's working folder sits beside
+# it, one subfolder per brief.
+SIMONE_APP_FOLDER = Path.home() / "Library" / "Application Support" / "Simone"
+DEFAULT_VIDEOS_DIR = SIMONE_APP_FOLDER / "videos"
+DEFAULT_VIDEO_WORK_DIR = SIMONE_APP_FOLDER / "video-work"
 # The optional music library (Incompetech tracks and their tracks.json); without it, videos are
 # made without music.
-DEFAULT_MUSIC_DIR = Path.home() / "Library" / "Application Support" / "Simone" / "music"
+DEFAULT_MUSIC_DIR = SIMONE_APP_FOLDER / "music"
 # How long one HyperFrames render may take before it is stopped.
 DEFAULT_RENDER_TIME_LIMIT_SECONDS = 15 * 60
 # The most one video may spend, across everything it calls (ADR 0048).
@@ -68,6 +71,12 @@ PINS = Pins(
         # the plan step's model.
         "choose_angle": StepPin(model="openai/gpt-6-luna", provider="openai"),
         "target_queries": StepPin(model="openai/gpt-6-luna", provider="openai"),
+        # The second research's searches are written like the first ones. The leading answer that
+        # guides them and the main answer are both chosen like the brief is written.
+        "enriching_queries": StepPin(model="openai/gpt-6-luna", provider="openai"),
+        "choose_main_answer": StepPin(
+            model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
+        ),
         "extract": StepPin(model="openai/gpt-6-luna", provider="openai"),
         "cross_check": StepPin(
             model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
@@ -77,8 +86,12 @@ PINS = Pins(
         ),
         # The reviewer is a different family from the writer, so it doesn't review its own
         # model's work (owner decision 2026-11-24). Judges will use Anthropic models.
+        # Pinned to Google's global Vertex endpoint: on 2026-12-16 OpenRouter served this model
+        # only there (the step failed with a 404 when pinned to ``google-ai-studio``).
         "reflect": StepPin(
-            model="google/gemini-4-argon", provider="google-ai-studio", reasoning_effort="medium"
+            model="google/gemini-4-argon",
+            provider="google-vertex/global",
+            reasoning_effort="medium",
         ),
         "judge_true": JUDGE_TRUE_PIN,
     },
@@ -94,13 +107,14 @@ JUDGE_PINS = Pins(
 )
 
 # The scriptwriter (a separate agent fed by Simone's gated briefs): one step, ``write_script``,
-# on the same model as Simone's writer steps, so Anthropic stays free for judging the script.
+# on Claude Opus 5.5: the owner ranked its script first in a blind test of four models on one
+# topic (2026-12-16). It runs through OpenRouter on the owner's own Anthropic key (BYOK).
 # Kept apart from PINS on purpose: PINS is copied into briefs.pins on every Simone run, and the
 # scriptwriter's model never produced a brief.
 SCRIPTWRITER_PINS = Pins(
     steps={
         "write_script": StepPin(
-            model="openai/gpt-6.2-sol", provider="openai", reasoning_effort="medium"
+            model="anthropic/claude-opus-5.5", provider="anthropic", reasoning_effort="medium"
         ),
     },
 )
@@ -115,10 +129,11 @@ PUBLISHER_PINS = Pins(
 )
 
 # The scriptwriter's judges (ADR 0028): one step per judge, so each judge's cost and model show
-# separately in Langfuse. All are Anthropic, on the same pin as the M3 judge, so no model grades
-# its own family's work: the scriptwriter writes with OpenAI and the answer key's grades are
-# Gemini's (and the owner's). Kept apart from PINS like SCRIPTWRITER_PINS: PINS is copied into
-# briefs.pins on every Simone run, and these judges never touch a brief.
+# separately in Langfuse. All are Anthropic, on the same pin as the M3 judge. The scriptwriter is
+# Anthropic too since 2026-12-16, so these judges now grade their own family's work: check them
+# against the owner's grades before trusting their scores on new scripts. Kept apart from PINS
+# like SCRIPTWRITER_PINS: PINS is copied into briefs.pins on every Simone run, and these judges
+# never touch a brief.
 SCRIPT_JUDGE_PINS = Pins(
     steps={
         "judge_easy_to_understand": JUDGE_TRUE_PIN,
@@ -154,6 +169,10 @@ VIDEO_SCENE_PINS = Pins(
         "video_pick_photo": StepPin(
             model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
         ),
+        # The photos worth a closer look, from a long list of titles.
+        "video_shortlist_photos": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
+        ),
         # The arrow on a photo card: the tip's point, then a check of the marked tip (vision).
         "video_place_arrow": StepPin(
             model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
@@ -172,6 +191,11 @@ VIDEO_SCENE_PINS = Pins(
         # The check of a card's AI video clip, from three of its frames (vision).
         "video_check_ai_clip": StepPin(
             model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="low"
+        ),
+        # The animated diagram of a card that explains something no camera could film (vision,
+        # when it looks at its own drawing).
+        "video_draw_diagram": StepPin(
+            model=VIDEO_SCENE_MODEL, provider="anthropic", reasoning_effort="medium"
         ),
     }
 )
@@ -197,7 +221,7 @@ AI_CLIP_MODEL_NAMES = {AI_CLIP_MODEL: "Veo 3.1 Lite"}
 AI_CLIP_USD_PER_SECOND = 0.03
 AI_CLIP_SECOND_CHOICES = (4, 6, 8)
 # What one run may spend on clips (remakes included): about eight 4 s clips. The photo picks,
-# arrows and checks after them keep room under the video's cost limit ($3 by default).
+# arrows and checks after them keep room under the video's cost limit.
 AI_CLIP_MOST_USD_PER_RUN = 1.20
 
 # The exact Langfuse versions the card video uses, so a pushed edit changes nothing until it is
@@ -206,10 +230,25 @@ VIDEO_CARD_PROMPT_VERSIONS: dict[str, int] = {
     # v2 (2026-12-09): a card whose photo search names a country, place or person names it in
     # named_place_or_person too, photo searches are lower case except for names, and the
     # title's words come from the topic or the script's lines.
-    "video/plan_cards": 3,
+    # v4 (2026-12-16): each photo card has a backup photo search, for when its own finds nothing.
+    # v6 (2026-12-17): each photo card first says which person, animal, place or thing it must
+    # show, from the whole script when the line doesn't say, and searches for that. (v5 only
+    # asked for it in words, and "fossil bones" still came back for a video about humans.)
+    # v8 (2026-12-21): all the lines of one process no camera could film share a card, and an
+    # animated diagram explains it (owner: real photos for things, diagrams for processes).
+    "video/plan_cards": 8,
+    # v3 (2026-12-21): given the video's other diagrams, so shared things look the same in each;
+    # bigger labels.
+    "video/draw_diagram": 3,
     # v2 (2026-12-09): a "none" still gives a place label when the candidates' Commons text
     # clearly shows the search is about one real place.
-    "video/pick_photo": 2,
+    # v3 (2026-12-16): how to pick a stand-in, the next closest thing to what the line names.
+    # v4 (2026-12-16): a stand-in is no longer also asked to show what the line talks about.
+    # v5 (2026-12-17): told the video's topic, and turns down whatever gives a wrong idea of it.
+    # v6 (2026-12-17): knows a tall photo is shown whole, with a blurred copy of it at the sides.
+    "video/pick_photo": 6,
+    # v1 (2026-12-17): the photos worth a closer look, from every result's title and description.
+    "video/shortlist_photos": 1,
     "video/place_arrow": 1,
     "video/check_arrow": 1,
     # v1 (2026-12-09): yes or no on a card's AI image (subject clear, no text, no real person,
@@ -222,7 +261,8 @@ VIDEO_CARD_PROMPT_VERSIONS: dict[str, int] = {
     # v2 (2026-12-10): picks a card's real clip (Commons or Pexels) from a strip of three
     # stills of each candidate, or none; turns down shaky home videos; a named place or
     # person must clearly be them.
-    "video/pick_real_clip": 2,
+    # v3 (2026-12-17): told the video's topic, as the photo pick is.
+    "video/pick_real_clip": 3,
 }
 
 

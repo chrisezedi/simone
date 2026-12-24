@@ -198,6 +198,31 @@ describe("videos on the board", () => {
     ).toBeTruthy()
   })
 
+  it("shows how long each finished stage took, and the total", async () => {
+    serve(() => [
+      item({
+        ...videoReadyCard(12),
+        times: {
+          research_seconds: 360,
+          script_seconds: 50,
+          video_seconds: 1680,
+          total_seconds: 2090,
+        },
+      }),
+    ])
+    renderWithQuery(<BoardPage />)
+
+    const videoReady = await region("Video ready")
+    for (const shown of [
+      "Research 6 min",
+      "Script 50 s",
+      "Video 28 min",
+      "Total 35 min",
+    ]) {
+      expect(within(videoReady).getByText(shown)).toBeTruthy()
+    }
+  })
+
   it("shows no cost on a card whose video hasn't spent anything", async () => {
     serve(() => [item(videoInScriptReadyCard("waiting_for_video", 14))])
     renderWithQuery(<BoardPage />)

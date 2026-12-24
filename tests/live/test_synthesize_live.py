@@ -10,6 +10,7 @@ import pytest
 from agents.research.pipeline.angle import AngleQuestion
 from agents.research.pipeline.cross_check import cross_check
 from agents.research.pipeline.extract import extract_all
+from agents.research.pipeline.main_answer import LockedMainAnswer
 from agents.research.pipeline.plan import plan
 from agents.research.pipeline.quotes import widen_all
 from agents.research.pipeline.search_stage import run_search
@@ -54,8 +55,17 @@ def test_synthesize_on_a_real_topic() -> None:
     cross = cross_check(
         widened.claims, found.sources, TOPIC, client, prompt=prompts.get(CROSS_CHECK_PROMPT)
     )
+    # A stand-in for the chosen main answer: one of the facts, word for word.
+    stand_in = LockedMainAnswer(cross.claims[0].text, (cross.claims[0].id,), is_checked=False)
     brief = synthesize(
-        TOPIC, planned.topic_type, now, cross, found.sources, client, question=question
+        TOPIC,
+        planned.topic_type,
+        now,
+        cross,
+        found.sources,
+        client,
+        question=question,
+        locked_answer=stand_in,
     )
     client.flush()
 

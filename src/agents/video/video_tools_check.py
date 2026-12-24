@@ -4,8 +4,8 @@
 - FFmpeg and FFprobe;
 - HyperFrames' own Chrome: read from the "Chrome" check of ``hyperframes doctor --json``, not
   its overall ``ok``, which fails on optional tools Simone doesn't use;
-- that ``videos_dir`` and ``video_work_dir`` can be written to (macOS may block ``~/Downloads``
-  for a program without access, which would otherwise only show at the Saving step);
+- that ``videos_dir`` and ``video_work_dir`` can be written to (macOS may block a folder like
+  ``~/Downloads`` for a program without access, which would otherwise only show at Saving);
 - the music library (optional): when it is missing the check fails but isn't ``required``, so
   videos are still made, without music, and the hint says how to add it.
 

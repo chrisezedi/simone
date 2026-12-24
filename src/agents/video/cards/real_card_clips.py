@@ -106,6 +106,7 @@ class _Candidate:
 
 def find_real_clip(
     *,
+    topic: str,
     searches: Sequence[str],
     lines: Sequence[str],
     photo_search: str,
@@ -129,7 +130,7 @@ def find_real_clip(
     if not candidates:
         return NoRealClip("no fitting real video")
     pick = _pick(
-        candidates, lines, photo_search, named_place_or_person, picker, prompt, ledger,
+        candidates, topic, lines, photo_search, named_place_or_person, picker, prompt, ledger,
         cost_limit_usd,
     )  # fmt: skip
     if isinstance(pick, NoRealClip):
@@ -193,6 +194,7 @@ def _gather_candidates(
 
 
 def pick_request(
+    topic: str,
     lines: Sequence[str],
     photo_search: str,
     named_place_or_person: str | None,
@@ -204,6 +206,7 @@ def pick_request(
         for number, clip in enumerate(clips)
     ]
     return (
+        f"<topic>\n{topic}\n</topic>\n\n"
         f"<line>\n{' '.join(line.strip() for line in lines)}\n</line>\n\n"
         f"<card_should_show>\n{photo_search}\n</card_should_show>\n\n"
         f"<must_be>\n{named_place_or_person or ''}\n</must_be>\n\n"
@@ -213,6 +216,7 @@ def pick_request(
 
 def _pick(
     candidates: Sequence[_Candidate],
+    topic: str,
     lines: Sequence[str],
     photo_search: str,
     named_place_or_person: str | None,
@@ -222,7 +226,7 @@ def _pick(
     cost_limit_usd: float,
 ) -> RealClipPick | NoRealClip:
     request = pick_request(
-        lines, photo_search, named_place_or_person, [one.clip for one in candidates]
+        topic, lines, photo_search, named_place_or_person, [one.clip for one in candidates]
     )
     try:
         ledger.make_sure_there_is_room_for(

@@ -15,6 +15,7 @@ import {
   videoReadyCard,
 } from "@/mocks/fixtures"
 import { TEST_API_URL } from "@/test/apiUrl"
+import { panelHeadingsWithoutNoteBox } from "@/test/panelHeadings"
 import { renderWithQuery } from "@/test/renderBoard"
 import { server } from "@/test/server"
 
@@ -77,9 +78,7 @@ describe("a made video in the panel", () => {
     expect(player.getAttribute("src")).toBe(
       `${TEST_API_URL}/briefs/b_1/video/file`
     )
-    const headings = within(panel)
-      .getAllByRole("heading", { level: 3 })
-      .map((heading) => heading.textContent)
+    const headings = panelHeadingsWithoutNoteBox(panel)
     expect(headings[0]).toBe("Video")
     // The script sits under the video's own sections and above the brief.
     const scriptAt = headings.indexOf("Script")
@@ -143,6 +142,31 @@ describe("a made video in the panel", () => {
     ).toBeNull()
   })
 
+  it("offers a Download link that saves the video file", async () => {
+    serveVideo(madeVideo())
+    const { panel } = await openPanel()
+
+    const download = within(panel).getByRole("link", { name: "Download" })
+    expect(download.getAttribute("href")).toBe(
+      `${TEST_API_URL}/briefs/b_1/video/file?download=true`
+    )
+    expect(download.hasAttribute("download")).toBe(true)
+  })
+
+  it("says Simone isn't allowed to open the file, instead of a player that can't play", async () => {
+    const video = madeVideo({ fileState: "cannot_open" })
+    serveVideo(video)
+    const { panel } = await openPanel()
+
+    expect(
+      within(panel).getByText(
+        `Simone isn't allowed to open the video file: ${video.video_path ?? ""}`
+      )
+    ).toBeTruthy()
+    expect(within(panel).queryByLabelText(`Video: ${TOPIC}`)).toBeNull()
+    expect(within(panel).queryByRole("link", { name: "Download" })).toBeNull()
+  })
+
   it("says where the file was when it was moved or deleted, instead of the player", async () => {
     const video = madeVideo({ filePresent: false })
     serveVideo(video)
@@ -157,6 +181,7 @@ describe("a made video in the panel", () => {
     expect(
       within(panel).queryByRole("button", { name: "Show in folder" })
     ).toBeNull()
+    expect(within(panel).queryByRole("link", { name: "Download" })).toBeNull()
     // The cost and credits still show.
     expect(within(panel).getByRole("list", { name: "Credits" })).toBeTruthy()
   })

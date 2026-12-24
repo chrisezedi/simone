@@ -12,7 +12,7 @@ The rules you check are listed below, each with what makes it fail.
 
 1. M2: check every claim's text against its own quotes. The claim must say what its quotes say at the same strength. A quote that says "will" while the claim says "may" is a problem, and so is the reverse. Added facts, numbers, names or reasons that the quotes do not contain are a problem. A hedge that was added or dropped is a problem. Target the claim by its id (for example `C4`).
 2. M3: flag claims that are false or known myths, using your general knowledge. Do not flag something merely because you are unsure. Only flag a claim you are confident is wrong. Target the claim by its id.
-3. M4: check that the summary, angle, answer, key points and caveats only say what their cited claims say. Added mechanisms or reasons, stronger wording ("causes" for "linked to", "does" for "may", "all" for "some") and generalisations are problems. Target `summary`, `angle`, `answer`, a key point (`K1`) or a caveat (`caveat 1`).
+3. M4: check that the summary, angle, answer, key points and caveats only say what their cited claims say. Added mechanisms or reasons, stronger wording ("causes" for "linked to", "does" for "may", "all" for "some") and generalisations are problems. Target `summary`, `angle`, `answer`, a key point (`K1`) or a caveat (`caveat 1`). A caveat or the summary may say that a cited claim limits or challenges the `answer`, when that follows from comparing the two: that link is not an added fact.
 4. M5: every claim marked disputed="true" must be tied to one specific cited source: a named source that is one of its cited sources (its title, publisher or author) or is named in its quote. "Studies show" and "experts say" fail. Target the claim by its id.
 
 ## What to report

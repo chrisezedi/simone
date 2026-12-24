@@ -27,7 +27,9 @@ describe("mock mode's fake API", () => {
       name: /How bees choose a new home/,
     })
     expect(within(bees).getByText("Waiting to start")).toBeTruthy()
-    expect(within(researching).getAllByText(REASONS.RETIRED)).toHaveLength(2)
+    // Research that didn't pass waits in Issues.
+    const issues = screen.getByRole("region", { name: "Issues" })
+    expect(within(issues).getAllByText(REASONS.RETIRED)).toHaveLength(2)
     const briefReady = screen.getByRole("region", { name: "Brief ready" })
     expect(
       within(briefReady).getByRole("heading", {
@@ -46,20 +48,22 @@ describe("mock mode's fake API", () => {
       name: "Researching",
     })
     const briefReady = screen.getByRole("region", { name: "Brief ready" })
+    // Research that didn't pass waits in Issues.
+    const issues = screen.getByRole("region", { name: "Issues" })
     expect(
       await within(briefReady).findByRole("heading", {
         name: "How bees choose a new home",
       })
     ).toBeTruthy()
-    expect(within(researching).getByText(REASONS.FACTS_FAILED)).toBeTruthy()
+    expect(within(issues).getByText(REASONS.FACTS_FAILED)).toBeTruthy()
     // A shortfall names the question the brief was answering.
     expect(
-      within(researching).getByText(
+      within(issues).getByText(
         `${REASONS.NOT_ENOUGH_SOURCES_FOR}Is there really a lost city under the Kalahari sand?`
       )
     ).toBeTruthy()
     // Simone's second try that also came up short names the second question.
-    const trolley = within(researching).getByRole("article", {
+    const trolley = within(issues).getByRole("article", {
       name: /The 1923 Tokyo trolley strike/,
     })
     expect(within(trolley).getByText("Simone's angle (2nd try):")).toBeTruthy()
@@ -68,10 +72,8 @@ describe("mock mode's fake API", () => {
         `${REASONS.NOT_ENOUGH_FACTS_TO_ANSWER}Why did Tokyo's trolley workers strike in 1923?`
       )
     ).toBeTruthy()
-    expect(
-      within(researching).getByText(REASONS.SHOWN_INTERRUPTED)
-    ).toBeTruthy()
-    expect(within(researching).getByText(REASONS.WENT_WRONG)).toBeTruthy()
+    expect(within(issues).getByText(REASONS.SHOWN_INTERRUPTED)).toBeTruthy()
+    expect(within(issues).getByText(REASONS.WENT_WRONG)).toBeTruthy()
     const whale = within(researching).getByRole("article", {
       name: /Whale song dialects/,
     })
@@ -93,7 +95,7 @@ describe("mock mode's fake API", () => {
 
     // Every scripted flow is under way at load; the day-one briefs are not running.
     expect(await running()).toMatchObject({
-      items: Array.from({ length: 7 }, () => ({ status: "running" })),
+      items: Array.from({ length: 8 }, () => ({ status: "running" })),
     })
     now = LATER
     expect(await running()).toEqual({ items: [], next_cursor: null })
@@ -237,5 +239,64 @@ describe("mock mode's fake API", () => {
     expect((await stop("b_mock_0006")).status).toBe(409)
     expect((await make("b_mock_0006")).status).toBe(202)
     expect(await stateOf("b_mock_0006")).toBe("waiting_for_video")
+  })
+
+  it("has a published card and a card in Issues, and moves cards and saves notes as the API does", async () => {
+    server.use(
+      ...mockHandlers({ mode: null, loadedAt: LOADED_AT, now: () => LATER })
+    )
+    const cardOf = async (id: string) => {
+      const { data } = await listAllBriefsGet()
+      return data?.items.find((item) => item.id === id)?.card
+    }
+    const columns = async () => {
+      const { data } = await listAllBriefsGet()
+      return data?.items.map((item) => item.card.column) ?? []
+    }
+    expect(await columns()).toContain("published")
+    expect(await columns()).toContain("issues")
+
+    const moveToIssues = (id: string) =>
+      fetch(`${TEST_API_URL}/briefs/${id}/move-to-issues`, { method: "POST" })
+    expect((await moveToIssues("b_mock_0001")).status).toBe(200)
+    expect((await cardOf("b_mock_0001"))?.column).toBe("issues")
+    // Moving it again changes nothing.
+    expect((await moveToIssues("b_mock_0001")).status).toBe(200)
+    expect((await moveToIssues("b_nobody")).status).toBe(404)
+
+    const saveOwnerNote = (id: string, body: unknown) =>
+      fetch(`${TEST_API_URL}/briefs/${id}/note`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      })
+    expect(
+      (
+        await saveOwnerNote("b_mock_0003", {
+          text: "  Check it  ",
+          addressed: true,
+        })
+      ).status
+    ).toBe(200)
+    const noted = await cardOf("b_mock_0003")
+    expect([noted?.note, noted?.note_addressed]).toEqual(["Check it", true])
+    expect(
+      (await saveOwnerNote("b_mock_0003", { text: " ", addressed: true }))
+        .status
+    ).toBe(200)
+    const cleared = await cardOf("b_mock_0003")
+    expect([cleared?.note, cleared?.note_addressed]).toEqual([null, false])
+    expect(
+      (
+        await saveOwnerNote("b_mock_0003", {
+          text: "x".repeat(5001),
+          addressed: false,
+        })
+      ).status
+    ).toBe(400)
+    expect((await saveOwnerNote("b_mock_0003", { text: 3 })).status).toBe(400)
+    expect(
+      (await saveOwnerNote("b_nobody", { text: "Hi", addressed: false })).status
+    ).toBe(404)
   })
 })

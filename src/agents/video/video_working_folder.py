@@ -91,6 +91,13 @@ class VideoWorkingFolder:
         ):
             path.unlink(missing_ok=True)
 
+    def remove_what_a_saved_video_no_longer_needs(self) -> None:
+        """Once the video is safely in the video library: the render (the HyperFrames page, its
+        copies of the pictures, and the video) and the mixed audio go. The voice, timings,
+        plan and pictures stay, for a re-make and for looking at."""
+        shutil.rmtree(self.render_dir, ignore_errors=True)
+        self.mixed_audio_path.unlink(missing_ok=True)
+
     def empty(self) -> None:
         """Start fresh: remove everything, keep the folder."""
         self.delete()

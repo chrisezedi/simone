@@ -17,6 +17,10 @@ from langfuse.model import ChatPromptClient, TextPromptClient
 from core.config import ConfigError
 from core.llm.errors import LLMCallError
 from scripts.run_scriptwriter import ScriptwriterConnections, main
+from tests.scriptwriter.small_script_prompts import (
+    SCRIPT_PROMPT_FILES,
+    SCRIPT_PROMPTS_IN_PRODUCTION,
+)
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief, weathernext_brief
 from tests.scriptwriter.test_run_on_dataset import (
     AIRPLANE_MODE_TOPIC,
@@ -31,8 +35,6 @@ from tests.scriptwriter.test_run_on_dataset import (
 from tests.test_prompt_sync import FakeLangfuse as FakePromptLangfuse
 from tests.test_prompt_sync import make_agent_folder, write
 
-PROMPT_TEXT = "You write scripts for reels."
-PROMPT_IN_PRODUCTION = {"scriptwriter/write_script": (4, PROMPT_TEXT)}
 NOW = datetime(2026, 11, 30, 14, 30, 59)
 
 
@@ -45,7 +47,7 @@ class FakeServices:
     )
     llm_client: FakeLLMClient = field(default_factory=FakeLLMClient)
     prompt_fetcher: FakePromptLangfuse = field(
-        default_factory=lambda: FakePromptLangfuse(live=PROMPT_IN_PRODUCTION)
+        default_factory=lambda: FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION)
     )
     send_count: int = 0
 
@@ -64,7 +66,7 @@ class FakeServices:
 @pytest.fixture(autouse=True)
 def prompts_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Every run reads its prompt files from a temporary folder, never the repository's."""
-    write(make_agent_folder(tmp_path, "scriptwriter"), {"write_script.md": PROMPT_TEXT})
+    write(make_agent_folder(tmp_path, "scriptwriter"), SCRIPT_PROMPT_FILES)
     monkeypatch.setattr("scripts.run_scriptwriter.PROMPTS_FOLDER", tmp_path)
     return tmp_path
 
@@ -229,9 +231,9 @@ def test_the_prompt_is_fetched_once_for_the_whole_run_not_once_per_brief() -> No
 
     assert run_command([], services) == 0
 
-    # One read for the prompt-file check and one for the run, whatever the number of briefs.
-    assert len(services.prompt_fetcher.fetches) == 2
-    assert services.llm_client.system_messages == [PROMPT_TEXT, PROMPT_TEXT]
+    # One read of each file for the check and one for the run, whatever the number of briefs.
+    assert len(services.prompt_fetcher.fetches) == 2 * len(SCRIPT_PROMPT_FILES)
+    assert services.llm_client.system_messages == ["You write scripts for reels. Say why."] * 2
 
 
 def test_pending_traces_are_sent_to_langfuse_once_after_a_run() -> None:
@@ -259,14 +261,16 @@ def test_a_stale_prompt_stops_the_run_before_any_model_call(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = FakeServices(
-        prompt_fetcher=FakePromptLangfuse(live={"scriptwriter/write_script": (4, "older text")})
+        prompt_fetcher=FakePromptLangfuse(
+            live={**SCRIPT_PROMPTS_IN_PRODUCTION, "scriptwriter/why_story": (2, "older text")}
+        )
     )
 
     assert run_command([], services) == 2
 
     printed = capsys.readouterr().out
     assert "Couldn't start: " in printed
-    assert "scriptwriter/write_script" in printed
+    assert "scriptwriter/why_story" in printed
     assert "uv run python -m scripts.push_prompts" in printed
     assert services.langfuse_client.datasets_asked_for == []
     assert services.llm_client.system_messages == []
@@ -284,7 +288,8 @@ def test_a_prompt_missing_from_langfuse_stops_the_run_before_any_model_call() ->
 def test_a_missing_prompt_file_stops_the_run_before_any_model_call(
     prompts_folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (prompts_folder / "scriptwriter" / "write_script.md").unlink()
+    for file_name in SCRIPT_PROMPT_FILES:
+        (prompts_folder / "scriptwriter" / file_name).unlink()
     services = FakeServices()
 
     assert run_command([], services) == 2
@@ -325,7 +330,7 @@ class PromptFetcherThatFailsAfterTheCheck(FakePromptLangfuse):
         type: Literal["text"] = "text",
         cache_ttl_seconds: int | None = None,
     ) -> TextPromptClient | ChatPromptClient:
-        if self.fetches:
+        if len(self.fetches) == len(SCRIPT_PROMPT_FILES):
             raise ConnectionError("refused")
         return super().get_prompt(
             name, version=version, label=label, type=type, cache_ttl_seconds=cache_ttl_seconds
@@ -336,12 +341,12 @@ def test_a_prompt_that_cannot_be_fetched_stops_the_run_before_the_dataset_is_rea
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = FakeServices(
-        prompt_fetcher=PromptFetcherThatFailsAfterTheCheck(live=PROMPT_IN_PRODUCTION)
+        prompt_fetcher=PromptFetcherThatFailsAfterTheCheck(live=SCRIPT_PROMPTS_IN_PRODUCTION)
     )
 
     assert run_command([], services) == 2
     assert (
-        "Couldn't start: prompts: could not fetch scriptwriter/write_script from Langfuse"
+        "Couldn't start: prompts: could not fetch scriptwriter/script_rules from Langfuse"
         in capsys.readouterr().out
     )
     assert services.langfuse_client.datasets_asked_for == []
@@ -368,7 +373,7 @@ def test_an_unexpected_error_during_the_startup_checks_exits_2_and_still_sends_t
         raise LangfuseAuthError("401 unauthorized")
 
     monkeypatch.setattr(
-        "scripts.run_scriptwriter.fetch_write_script_prompt", fetch_fails_unexpectedly
+        "scripts.run_scriptwriter.fetch_script_prompt_parts_for_run", fetch_fails_unexpectedly
     )
     services = FakeServices()
 

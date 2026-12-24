@@ -8,6 +8,8 @@ import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
+from core.db.briefs_repo import get_brief
+from core.db.models import VideoRow
 from core.db.videos_repo import (
     VIDEO_INTERRUPTED_REASON,
     VIDEO_STOPPED_REASON,
@@ -20,8 +22,10 @@ from core.db.videos_repo import (
     get_script_to_film,
     get_video_for_brief,
     interrupt_unfinished_videos,
+    list_ready_video_files,
     queue_new_video,
     record_chapters,
+    record_moved_video_file,
     record_video_cost,
     record_video_step,
     request_video_stop,
@@ -417,3 +421,73 @@ def test_retrying_an_old_failed_photo_video_makes_it_in_the_card_look(session: S
     assert fail_video(session, brief_id, reason="Interrupted")
     assert requeue_failed_video(session, brief_id, more_usd=3.0)
     assert video(session, brief_id).style == "editorial"
+
+
+def set_times(session: Session, brief_id: str, **minutes_ago: int) -> None:
+    values = {
+        name: sa.func.now() - sa.func.make_interval(0, 0, 0, 0, 0, minutes)
+        for name, minutes in minutes_ago.items()
+    }
+    session.execute(sa.update(VideoRow).where(sa.column("brief_id") == brief_id).values(**values))
+    session.commit()
+
+
+def test_a_retried_video_keeps_how_long_its_earlier_tries_worked(session: Session) -> None:
+    brief_id = start_video(session)
+    fail_video(session, brief_id, reason="Cost limit reached")
+    set_times(session, brief_id, started_at=30, finished_at=20)
+    requeue_failed_video(session, brief_id, more_usd=1.0)
+    summary = get_brief(session, brief_id)
+    assert summary is not None
+    assert summary.video_earlier_tries_seconds == pytest.approx(600, abs=1)
+
+
+def test_an_interrupted_video_ended_at_its_last_sign_of_work(session: Session) -> None:
+    # The server may be off all night before it notices: that isn't working time.
+    brief_id = start_video(session)
+    set_times(session, brief_id, started_at=500, updated_at=490)
+    interrupt_unfinished_videos(session)
+    found = video(session, brief_id)
+    assert found.finished_at is not None
+    assert (found.finished_at - found.started_at).total_seconds() == pytest.approx(600, abs=1)
+
+
+# --- moving finished videos into the video library ------------------------------------------
+
+
+def test_ready_video_files_lists_each_finished_video_with_its_topic(session: Session) -> None:
+    brief_id = start_video(session, topic="why dogs")
+    assert finish(session, brief_id)
+    start_video(session, topic="still making")
+
+    files = list_ready_video_files(session)
+
+    assert [(f.brief_id, f.topic, f.video_path, f.file_bytes) for f in files] == [
+        (brief_id, "why dogs", "/d/2026-12-06 why cats/why cats.mp4", 1234)
+    ]
+    assert files[0].working_dir == f"/w/{brief_id}"
+    assert files[0].finished_at is not None
+
+
+def test_a_moved_video_file_records_its_new_place(session: Session) -> None:
+    brief_id = start_video(session)
+    assert finish(session, brief_id)
+
+    assert record_moved_video_file(
+        session, brief_id, folder_path="/library/a", video_path="/library/a/why cats.mp4"
+    )
+
+    moved = video(session, brief_id)
+    assert (moved.folder_path, moved.video_path, moved.status) == (
+        "/library/a",
+        "/library/a/why cats.mp4",
+        "ready",
+    )
+
+
+def test_a_video_that_is_not_ready_is_never_moved(session: Session) -> None:
+    brief_id = start_video(session)
+    assert not record_moved_video_file(
+        session, brief_id, folder_path="/library/a", video_path="/library/a/x.mp4"
+    )
+    assert video(session, brief_id).video_path is None

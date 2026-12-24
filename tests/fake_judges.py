@@ -23,6 +23,13 @@ class FakeJev:
     errors: set[str] = field(default_factory=set)
     lock: threading.Lock = field(default_factory=threading.Lock)
     asked: list[str] = field(default_factory=list)
+    # "Does the sentence say no more than its facts?": the score per sentence (default 0.9, a
+    # faithful one), the sentences that fail with an outage, and every sentence asked.
+    sentence_scores: dict[str, float] = field(default_factory=dict)
+    # The score of one sentence on exactly these facts, when it differs from its usual score.
+    scores_on_facts: dict[tuple[str, tuple[str, ...]], float] = field(default_factory=dict)
+    sentence_errors: set[str] = field(default_factory=set)
+    asked_sentences: list[tuple[str, list[str]]] = field(default_factory=list)
 
     def support(self, claim: str, passages: list[str]) -> list[float]:
         with self.lock:
@@ -31,6 +38,15 @@ class FakeJev:
             raise JevError("http 503")
         add_cost("jev", 0.001)
         return [self.scores.get(claim, 0.9)] * len(passages)
+
+    def sentence_within_facts(self, sentence: str, facts: list[str]) -> float:
+        with self.lock:
+            self.asked_sentences.append((sentence, facts))
+        if sentence in self.sentence_errors:
+            raise JevError("http 503")
+        add_cost("jev", 0.001)
+        usual_score = self.sentence_scores.get(sentence, 0.9)
+        return self.scores_on_facts.get((sentence, tuple(facts)), usual_score)
 
 
 @dataclass

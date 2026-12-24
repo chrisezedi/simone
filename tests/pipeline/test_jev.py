@@ -8,10 +8,14 @@ import pytest
 
 from agents.research.pipeline.jev import (
     DECISIONS_URL,
+    SENTENCE_FALSE,
+    SENTENCE_INSTRUCTIONS,
+    SENTENCE_TRUE,
     SUPPORT_FALSE,
     SUPPORT_TRUE,
     JevClient,
     JevError,
+    sentence_wording_id,
     support_wording_id,
 )
 from core.config import JEV_MODEL
@@ -186,3 +190,83 @@ def test_wording_fingerprint_is_short_and_stable() -> None:
     first = support_wording_id()
     assert len(first) == 8
     assert first == support_wording_id()
+
+
+# --- "does the sentence say no more than its facts?" -------------------------------------------
+
+SENTENCE = "Pyramids rose in many lands because people wanted to reach the sky."
+FACTS = ["Maya pyramids held temples.", "Egyptian pyramids were royal tombs."]
+
+
+def sentence_answer(noul: float) -> httpx2.Response:
+    body = {
+        "answers": {"facts_support_sentence": {"type": "noul", "noul": noul}},
+        "usage": {"input_tokens": 100, "output_tokens": 4},
+    }
+    return httpx2.Response(200, json=body)
+
+
+def test_the_sentence_question_is_sent_with_the_agreed_wording_and_state() -> None:
+    client, harness = build(sentence_answer(0.8))
+    assert client.sentence_within_facts(SENTENCE, FACTS) == 0.8
+    [request] = harness.requests
+    assert str(request.url) == DECISIONS_URL
+    body = harness.body()
+    assert body["model"] == JEV_MODEL
+    assert body["state"] == {"sentence": SENTENCE, "facts": "\n".join(FACTS)}
+    assert body["questions"] == {
+        "facts_support_sentence": {
+            "type": "noul",
+            "instructions": (
+                "Do the `facts`, read together, support everything that `sentence` says?"
+            ),
+            "criteria": {"true": SENTENCE_TRUE, "false": SENTENCE_FALSE},
+        }
+    }
+    assert SENTENCE_INSTRUCTIONS.startswith("Do the `facts`")
+
+
+def test_the_sentence_wording_is_exactly_what_was_tested() -> None:
+    assert SENTENCE_TRUE == (
+        "Every part of the sentence follows from the facts, in the same or plainer words. The "
+        "sentence covers no more places, peoples, times or cases than the facts do, gives no "
+        "reason or cause the facts do not give, and is no more certain than they are"
+    )
+    assert SENTENCE_FALSE == (
+        "The sentence says more than the facts: for example it speaks about all or many cases "
+        "when the facts are about one group or place, states as certain what the facts say is "
+        "thought or may be so, or adds a reason, cause or purpose that the facts do not give"
+    )
+
+
+def test_the_passage_wording_and_its_fingerprint_are_left_alone() -> None:
+    assert support_wording_id() == "c311fdc4"
+
+
+def test_the_sentence_question_has_its_own_fingerprint() -> None:
+    assert sentence_wording_id() != support_wording_id()
+    assert len(sentence_wording_id()) == 8
+
+
+def test_the_sentence_question_retries_once_like_the_passage_question() -> None:
+    client, harness = build(httpx2.Response(503), sentence_answer(0.7))
+    assert client.sentence_within_facts(SENTENCE, FACTS) == 0.7
+    assert harness.sleeps == [1.0]
+
+
+def test_the_sentence_question_fails_with_a_jev_error_on_a_bad_answer() -> None:
+    client, _ = build(httpx2.Response(200, json={"answers": {}}))
+    with pytest.raises(JevError) as caught:
+        client.sentence_within_facts(SENTENCE, FACTS)
+    assert caught.value.error_detail() == "jev: malformed response"
+
+
+def test_the_sentence_question_adds_its_cost() -> None:
+    body = {
+        "answers": {"facts_support_sentence": {"type": "noul", "noul": 0.9}},
+        "usage": {"cost": 0.004},
+    }
+    client, _ = build(httpx2.Response(200, json=body))
+    with metered() as meter:
+        client.sentence_within_facts(SENTENCE, FACTS)
+    assert meter.spent["jev"] == pytest.approx(0.004)

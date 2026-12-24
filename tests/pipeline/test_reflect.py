@@ -4,12 +4,18 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from typing import Literal
 
 import openai
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from agents.research.pipeline.reflect import ReflectorProblem, ReflectOutput, reflect
+from agents.research.pipeline.reflect import (
+    ReflectorProblem,
+    ReflectOutput,
+    reflect,
+    set_aside_problems_with_locked_answer,
+)
 from agents.research.pipeline.schemas import Brief, Cited, Claim, KeyPoint, Quote, Source
 from agents.research.pipeline.search_stage import SourceDoc
 from agents.research.rulebook import reviewer_criteria
@@ -283,3 +289,34 @@ def test_the_reflect_prompt_names_every_target(target: str) -> None:
 def test_the_reflect_prompt_checks_the_answer_for_overstating() -> None:
     m4 = repo_prompt("reflect").split("3. M4:")[1].split("4. M5:")[0]
     assert "answer" in m4
+
+
+# --- problems with the locked answer ------------------------------------------------------------
+
+
+def found_problem(criterion: Literal["M2", "M3", "M4", "M5"], target: str) -> ReflectorProblem:
+    return ReflectorProblem(criterion=criterion, target=target, problem="p", fix="f")
+
+
+@pytest.mark.parametrize("criterion", ["M2", "M3", "M4", "M5"])
+def test_a_problem_with_the_answer_itself_cannot_be_acted_on(
+    criterion: Literal["M2", "M3", "M4", "M5"],
+) -> None:
+    about_answer, about_point = found_problem(criterion, "answer"), found_problem("M4", "K1")
+    split = set_aside_problems_with_locked_answer([about_answer, about_point], ("C1",))
+    assert split == ([about_point], [about_answer])
+
+
+@pytest.mark.parametrize("criterion", ["M2", "M3", "M4"])
+def test_a_problem_that_would_drop_or_reword_one_of_the_answers_facts_is_set_aside(
+    criterion: Literal["M2", "M3", "M4"],
+) -> None:
+    own_fact, other_fact = found_problem(criterion, "C1"), found_problem(criterion, "C11")
+    split = set_aside_problems_with_locked_answer([own_fact, other_fact], ("C1", "C2"))
+    assert split == ([other_fact], [own_fact])
+
+
+def test_a_missing_credit_on_one_of_the_answers_facts_can_still_be_fixed() -> None:
+    """Crediting a disputed fact changes neither its words nor whether it is in the brief."""
+    uncredited = found_problem("M5", "C1")
+    assert set_aside_problems_with_locked_answer([uncredited], ("C1",)) == ([uncredited], [])

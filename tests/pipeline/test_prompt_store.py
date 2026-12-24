@@ -6,13 +6,16 @@ from typing import Literal
 import httpx
 import pytest
 from langfuse.api import NotFoundError, Prompt_Chat, Prompt_Text
+from langfuse.api.core.api_error import ApiError
 from langfuse.model import ChatPromptClient, TextPromptClient
 
 from core.prompt_store import (
     CROSS_CHECK_PROMPT,
     EXTRACT_PROMPT,
     REFLECT_PROMPT,
+    REVISE_FOR_MAIN_ANSWER_PROMPT,
     REVISE_PROMPT,
+    WAITS_BEFORE_TRYING_AGAIN_SECONDS,
     FetchedPrompt,
     LangfusePromptSource,
     PromptUnavailableError,
@@ -37,6 +40,7 @@ def text_client(name: str, version: int, text: str) -> TextPromptClient:
 class FakeLangfuse:
     result: TextPromptClient | ChatPromptClient | None = None
     error: Exception | None = None
+    errors_before_answering: list[Exception] = field(default_factory=list)
     calls: list[tuple[str, str | None, str]] = field(default_factory=list)
     cache_ttls: list[int | None] = field(default_factory=list)
     versions: list[int | None] = field(default_factory=list)
@@ -53,6 +57,8 @@ class FakeLangfuse:
         self.calls.append((name, label, type))
         self.versions.append(version)
         self.cache_ttls.append(cache_ttl_seconds)
+        if self.errors_before_answering:
+            raise self.errors_before_answering.pop(0)
         if self.error is not None:
             raise self.error
         assert self.result is not None
@@ -61,6 +67,7 @@ class FakeLangfuse:
 
 def test_prompt_names() -> None:
     assert (REFLECT_PROMPT, REVISE_PROMPT) == ("simone/reflect", "simone/revise")
+    assert REVISE_FOR_MAIN_ANSWER_PROMPT == "simone/revise_for_main_answer"
     assert (EXTRACT_PROMPT, CROSS_CHECK_PROMPT) == ("simone/extract", "simone/cross_check")
 
 
@@ -80,7 +87,7 @@ def test_returns_name_version_and_text_of_the_production_text_prompt() -> None:
     ],
 )
 def test_any_fetch_error_becomes_prompt_unavailable(error: Exception, reason: str) -> None:
-    source = LangfusePromptSource(FakeLangfuse(error=error))
+    source = LangfusePromptSource(FakeLangfuse(error=error), sleep=lambda seconds: None)
     with pytest.raises(PromptUnavailableError) as caught:
         source.get("simone/revise")
     detail = caught.value.error_detail()
@@ -139,3 +146,28 @@ def test_get_version_fetch_errors_become_prompt_unavailable() -> None:
     with pytest.raises(PromptUnavailableError) as caught:
         source.get_version("simone/judge-true", 1)
     assert "NotFoundError 404" in caught.value.error_detail()
+
+
+def test_a_passing_failure_is_tried_again_after_a_wait() -> None:
+    fake = FakeLangfuse(
+        result=text_client("video/check", 2, "Check it."),
+        errors_before_answering=[httpx.ConnectError("blip"), ApiError(status_code=503, body="")],
+    )
+    waits: list[float] = []
+    fetched = LangfusePromptSource(fake, sleep=waits.append).get_version("video/check", 2)
+    assert fetched.text == "Check it."
+    assert waits == list(WAITS_BEFORE_TRYING_AGAIN_SECONDS)
+
+
+def test_a_prompt_that_still_cant_be_fetched_after_three_tries_stops_the_run() -> None:
+    fake = FakeLangfuse(error=httpx.ConnectError("down"))
+    with pytest.raises(PromptUnavailableError):
+        LangfusePromptSource(fake, sleep=lambda seconds: None).get("simone/revise")
+    assert len(fake.calls) == 3
+
+
+def test_a_missing_prompt_is_not_tried_again() -> None:
+    fake = FakeLangfuse(error=NotFoundError(body="none"))
+    with pytest.raises(PromptUnavailableError):
+        LangfusePromptSource(fake, sleep=lambda seconds: None).get_version("video/check", 9)
+    assert len(fake.calls) == 1

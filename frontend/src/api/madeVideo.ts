@@ -12,6 +12,11 @@ export function videoFileUrl(briefId: string): string {
   return `${base}/briefs/${encodeURIComponent(briefId)}/video/file`
 }
 
+/** The address that saves the made video as a file (`?download=true`). */
+export function videoDownloadUrl(briefId: string): string {
+  return `${videoFileUrl(briefId)}?download=true`
+}
+
 /**
  * `POST /briefs/{id}/video/show-in-folder`: opens Finder with the video selected. Resolves on
  * 204; otherwise rejects with an `Error` whose message is the line to show under the button (the

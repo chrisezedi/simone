@@ -33,7 +33,7 @@ export const TONE_CLASSES: Record<
 
 type BadgeCard = Pick<CardOut, "step"> & { state: string }
 
-/** The state's icon and words ("Step 3 of 8: Extracting claims", "Ready", …) in its colour. */
+/** The state's icon and words ("Step 3 of 10: Extracting claims", "Ready", …) in its colour. */
 export function StateBadge({
   card,
   className,

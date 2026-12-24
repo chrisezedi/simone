@@ -30,11 +30,15 @@ import {
   TOTAL_STEPS,
   VIDEO_REASONS,
   madeVideo,
+  movedToIssues,
+  publishedCard,
   scriptReadyCard,
   videoInScriptReadyCard,
   videoReadyCard,
   videoStep,
+  withOwnerNote,
 } from "./fixtures"
+import type { OwnerNote } from "@/api/ownerNote"
 import { hasPassedBrief, hasWorkInProgress } from "@/board/cardDisplay"
 
 import { createMockAccounts } from "./mockAccounts"
@@ -61,6 +65,9 @@ import { createMockPosts } from "./mockPosts"
  *   has `?mockaccount=connected`; "Why the ocean is salty" has a draft that fails, "How glaciers
  *   move" one with numbers to check, "Why the sky is blue" a moved file, "How bridges stay up" a
  *   draft that is written.
+ * - Published and Issues: "Why volcanoes erupt" was posted (Published) and "Why leaves change
+ *   colour" waits in Issues with a note. Move to Issues and the note box work on every card, as
+ *   the API's do (a note over 5000 characters is refused with 400).
  * - Connected accounts (`?page=connected-accounts`): `?mockaccount=` picks the YouTube row's state:
  *   `not_connected` (the default), `connected`, `soon`, `ran_out`, `keys_missing` or
  *   `other_channel`; see `mockAccounts.ts`.
@@ -259,6 +266,7 @@ function mockBrief(item: BriefSummaryOut): BriefOut {
               text: "A sample answer: in mock mode every question gets this one.",
               claim_ids: ["c1"],
             },
+      answer_is_checked: angle.angle_question !== null,
       key_points: [],
       claims: [
         {
@@ -324,7 +332,21 @@ export type MockApi = {
   topicOf: (id: string, now: number) => string
   /** `GET /briefs/{id}`: the brief of a passed card, or `undefined` (the API's 404) otherwise. */
   briefBody: (id: string, now: number) => BriefOut | undefined
+  /** `POST /briefs/{id}/move-to-issues`: the card now in Issues, or `undefined` (404) when unknown. */
+  moveToIssues: (id: string, now: number) => CardOut | undefined
+  /** `PUT /briefs/{id}/note`: the card with its note saved, or `undefined` (404) when unknown. */
+  saveOwnerNote: (
+    id: string,
+    note: OwnerNote,
+    now: number
+  ) => CardOut | undefined
 }
+
+/** The most a note may hold once trimmed, as the API allows. */
+export const OWNER_NOTE_MAX_CHARACTERS = 5000
+
+/** A note as mock mode keeps it once saved: trimmed text (`null` once cleared) and its tick. */
+type SavedOwnerNote = { note: string | null; addressed: boolean }
 
 export function createMockApi(
   loadedAt: number,
@@ -447,7 +469,44 @@ export function createMockApi(
       createdAt: new Date(old + 11 * 60 * 60_000),
       finishedAt: new Date(old + 11 * 60 * 60_000 + 5 * 60_000),
     }),
+    briefItem({
+      id: "b_mock_0013",
+      topic: "Why volcanoes erupt",
+      card: publishedCard(12),
+      createdAt: new Date(old + 12 * 60 * 60_000),
+      finishedAt: new Date(old + 12 * 60 * 60_000 + 5 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0014",
+      topic: "Why leaves change colour",
+      card: withOwnerNote(
+        movedToIssues(scriptReadyCard(9)),
+        "The script repeats the same fact twice in the middle."
+      ),
+      createdAt: new Date(old + 13 * 60 * 60_000),
+      finishedAt: new Date(old + 13 * 60 * 60_000 + 5 * 60_000),
+    }),
   ]
+  // What the owner did to cards in mock mode, by id: moved to Issues, and the note saved.
+  const cardsMovedToIssues = new Set<string>()
+  const ownerNotes = new Map<string, SavedOwnerNote>()
+  /** The card with the owner's moves and notes applied, as the API would serve it. */
+  const applyOwnerChanges = (item: BriefSummaryOut): BriefSummaryOut => {
+    let card = item.card
+    if (cardsMovedToIssues.has(item.id)) card = movedToIssues(card)
+    const saved = ownerNotes.get(item.id)
+    if (saved !== undefined)
+      card = { ...card, note: saved.note, note_addressed: saved.addressed }
+    return card === item.card ? item : { ...item, card }
+  }
+  /** Every card the board knows by id (flows that ended unknown aside), with the owner's marks. */
+  const allKnownCardsWithOwnerChanges = (now: number): BriefSummaryOut[] =>
+    [...flows.map((flow) => typedFlowItem(flow, now)), ...seededNow(now)]
+      .filter((candidate) => candidate !== null)
+      .map(applyOwnerChanges)
+  const cardOf = (id: string, now: number): CardOut | undefined =>
+    allKnownCardsWithOwnerChanges(now).find((candidate) => candidate.id === id)
+      ?.card
   // When each seeded card's video was asked for in mock mode (Make video or Retry), by id, and
   // the cards whose video was stopped.
   const videosAskedAt = new Map<string, number>()
@@ -489,6 +548,20 @@ export function createMockApi(
     TOTAL_STEPS,
     { kind: "card", card: failedChecksCard(REASONS.FACTS_FAILED, 6) },
     simonesAngle("Who really invented the paperclip?")
+  )
+  startFlow(
+    "Why the Roman Empire fell",
+    loadedAt - 2200,
+    5,
+    {
+      kind: "card",
+      card: failedChecksCard(
+        `${REASONS.MAIN_ANSWER_FAILED}: Why did the western Roman Empire fall?`,
+        null,
+        simonesAngle("Why did the western Roman Empire fall?")
+      ),
+    },
+    simonesAngle("Why did the western Roman Empire fall?")
   )
   startFlow(
     "Lost cities of the Kalahari",
@@ -535,9 +608,12 @@ export function createMockApi(
       const activeOnly = params.get("active") === "true"
       const live = flows
         .filter((flow) => flow.startedAt <= now)
-        .map((flow) => flowItem(flow, now))
+        .map((flow) => {
+          const typed = typedFlowItem(flow, now)
+          return typed === null ? flowItem(flow, now) : applyOwnerChanges(typed)
+        })
       // Newest first, like the API (ids sort by creation).
-      const items = [...live, ...seededNow(now)]
+      const items = [...live, ...seededNow(now).map(applyOwnerChanges)]
         .filter((item) => status === null || item.status === status)
         .filter((item) => !activeOnly || hasWorkInProgress(item.card))
         .sort((a, b) => b.id.localeCompare(a.id))
@@ -561,9 +637,9 @@ export function createMockApi(
       return true
     },
     topicOf: (id, now) =>
-      [...flows.map((flow) => typedFlowItem(flow, now)), ...seededNow(now)]
-        .filter((candidate) => candidate !== null)
-        .find((candidate) => candidate.id === id)?.topic ?? "A sample topic",
+      allKnownCardsWithOwnerChanges(now).find(
+        (candidate) => candidate.id === id
+      )?.topic ?? "A sample topic",
     addTopic: (topic, now) =>
       startFlow(
         topic,
@@ -572,13 +648,26 @@ export function createMockApi(
         { kind: "card", card: readyCard(10) },
         mockAngleFor(topic)
       ),
+    moveToIssues: (id, now) => {
+      if (cardOf(id, now) === undefined) return undefined
+      cardsMovedToIssues.add(id)
+      return cardOf(id, now)
+    },
+    saveOwnerNote: (id, { text, addressed }, now) => {
+      if (cardOf(id, now) === undefined) return undefined
+      const trimmed = text.trim()
+      ownerNotes.set(
+        id,
+        trimmed === ""
+          ? { note: null, addressed: false }
+          : { note: trimmed, addressed }
+      )
+      return cardOf(id, now)
+    },
     briefBody: (id, now) => {
-      const item = [
-        ...flows.map((flow) => typedFlowItem(flow, now)),
-        ...seededNow(now),
-      ]
-        .filter((candidate) => candidate !== null)
-        .find((candidate) => candidate.id === id)
+      const item = allKnownCardsWithOwnerChanges(now).find(
+        (candidate) => candidate.id === id
+      )
       if (item === undefined) return undefined
       if (item.card.state === "failed_checks") return failedChecksBrief(item)
       if (!hasPassedBrief(item.card.state)) return undefined
@@ -624,6 +713,21 @@ function topicOf(body: unknown): string | null {
   if (typeof body !== "object" || body === null || !("topic" in body))
     return null
   return typeof body.topic === "string" ? body.topic : null
+}
+
+/** The note box's body, `{ text, addressed }`, or `null` when it isn't that shape. */
+function noteOf(body: unknown): OwnerNote | null {
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("text" in body) ||
+    !("addressed" in body)
+  )
+    return null
+  const { text, addressed } = body
+  return typeof text === "string" && typeof addressed === "boolean"
+    ? { text, addressed }
+    : null
 }
 
 export function mockHandlers({
@@ -690,6 +794,35 @@ export function mockHandlers({
         )
       const accepted: StopVideoResponse = { id, video_status: "failed" }
       return HttpResponse.json(accepted, { status: 202 })
+    }),
+    http.post("*/briefs/:id/move-to-issues", ({ params }) => {
+      if (isDown()) return HttpResponse.error()
+      const id = typeof params.id === "string" ? params.id : ""
+      const card = api.moveToIssues(id, now())
+      return card === undefined
+        ? HttpResponse.json({ error: "brief not found" }, { status: 404 })
+        : HttpResponse.json(card)
+    }),
+    http.put("*/briefs/:id/note", async ({ params, request }) => {
+      if (isDown()) return HttpResponse.error()
+      const id = typeof params.id === "string" ? params.id : ""
+      const note = noteOf(await request.json().catch(() => null))
+      if (note === null)
+        return HttpResponse.json(
+          { error: "send the note as text and addressed" },
+          { status: 400 }
+        )
+      if (note.text.trim().length > OWNER_NOTE_MAX_CHARACTERS)
+        return HttpResponse.json(
+          {
+            error: `note must be at most ${OWNER_NOTE_MAX_CHARACTERS} characters`,
+          },
+          { status: 400 }
+        )
+      const card = api.saveOwnerNote(id, note, now())
+      return card === undefined
+        ? HttpResponse.json({ error: "brief not found" }, { status: 404 })
+        : HttpResponse.json(card)
     }),
     http.post("*/briefs", async ({ request }) => {
       if (postDelayMs > 0) await delay(postDelayMs)

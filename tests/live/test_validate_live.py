@@ -9,7 +9,8 @@ import pytest
 import sqlalchemy as sa
 from sqlmodel import Session
 
-from agents.research.pipeline.run import PipelineDeps, run_pipeline
+from agents.research.pipeline.run import run_pipeline
+from agents.research.pipeline.run_context import PipelineDeps
 from agents.research.search.exa_search import ExaSearch
 from core.api.app import build_gate_factory
 from core.config import PINS, load_settings_from_env

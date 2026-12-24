@@ -178,11 +178,15 @@ def test_the_repository_holds_simones_langfuse_prompts() -> None:
         "simone/plan_angle",
         "simone/choose_angle",
         "simone/target_queries",
+        "simone/choose_main_answer",
+        "simone/enriching_queries",
+        "simone/extract_for_main_answer",
         "simone/extract",
         "simone/extract_for_question",
         "simone/cross_check",
         "simone/reflect",
         "simone/revise",
+        "simone/revise_for_main_answer",
     }
 
 

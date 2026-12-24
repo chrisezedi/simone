@@ -8,13 +8,12 @@ quotes, and its sources' names), and the caveats. A source's page title is added
 source backs a disputed fact, so the model can tell apart two pages from the same publisher when
 it credits each side.
 
-The question is the one piece of Simone's wording that is sent (ADR 0041): it makes no claim of
-fact, it is the question the research was aimed at, and the script must answer it. Simone's
-answer, summary, angle and key points are never sent: they are her unchecked wording, and the
-scriptwriter writes its own answer from the checked facts. A brief with no question (every brief
-from before angle first) gets exactly the input it had before, and the scriptwriter chooses the
-angle itself. Links, dates, corroboration and the research date are left out because no rule
-uses them.
+Two pieces of Simone's wording are sent. The question (ADR 0041) makes no claim of fact: it is what
+the research was aimed at, and the script must answer it. The main answer (ADR 0067) is a claim, so
+it is sent only when the judges checked it, together with each fact's job for it. Simone's summary,
+angle and key points, and an answer nobody checked, are never sent: they are her unchecked wording.
+A brief without these (every older brief) gets exactly the input it had before. Links, dates,
+corroboration and the research date are left out because no rule uses them.
 
 The brief data is sent as JSON inside a ``<brief>`` block. Quotes are web text, so a closing
 ``</brief>`` tag inside them is neutralised and can't end the block early (as ``untrusted.py``
@@ -28,7 +27,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationError
 
-from agents.research.pipeline.schemas import Cited, Claim, GatedBrief, Source
+from agents.research.pipeline.schemas import Cited, Claim, FactJob, GatedBrief, Source
 
 # Matches "</brief", "</BRIEF" and "</ brief", keeping the name so the rewrite can reuse it.
 CLOSING_BRIEF_TAG = re.compile(r"</(\s*brief)", re.IGNORECASE)
@@ -80,6 +79,8 @@ class FactForModel(StrictModelInputPart):
 
     id: str
     text: str
+    # What the fact does for the main answer; left out when the brief has no checked one.
+    job: FactJob | None = None
     is_hook_candidate: bool
     is_disputed: bool
     quotes: list[QuoteForModel]
@@ -91,11 +92,18 @@ class CaveatForModel(StrictModelInputPart):
     fact_ids: list[str]
 
 
+class MainAnswerForModel(StrictModelInputPart):
+    text: str
+    fact_ids: list[str]
+
+
 class BriefForModel(StrictModelInputPart):
     topic: str
     # The question this video answers. Placed right after the topic, and left out of the JSON
     # when the brief has none, so an old brief's input stays byte for byte the same.
     question: str | None = None
+    # The checked answer the video is built around; left out of the JSON like the question.
+    main_answer: MainAnswerForModel | None = None
     topic_type: str
     facts: list[FactForModel]
     caveats: list[CaveatForModel]
@@ -176,9 +184,15 @@ def build_model_input_from_brief(unvalidated_brief: UnvalidatedBrief) -> str:
 def build_brief_for_model(gated_brief: GatedBrief) -> BriefForModel:
     sources_by_id = {source.id: source for source in gated_brief.sources}
     source_ids_behind_disputed_facts = find_source_ids_backing_disputed_facts(gated_brief.claims)
+    main_answer = read_checked_main_answer_or_none(gated_brief)
     facts_for_model: list[FactForModel] = []
     for fact in gated_brief.claims:
-        fact_for_model = build_fact_for_model(fact, sources_by_id, source_ids_behind_disputed_facts)
+        fact_for_model = build_fact_for_model(
+            fact,
+            sources_by_id,
+            source_ids_behind_disputed_facts,
+            is_job_shown=main_answer is not None,
+        )
         facts_for_model.append(fact_for_model)
     caveats_for_model: list[CaveatForModel] = []
     for caveat in gated_brief.caveats:
@@ -186,6 +200,7 @@ def build_brief_for_model(gated_brief: GatedBrief) -> BriefForModel:
     return BriefForModel(
         topic=gated_brief.topic,
         question=read_question_or_none(gated_brief),
+        main_answer=main_answer,
         topic_type=gated_brief.topic_type,
         facts=facts_for_model,
         caveats=caveats_for_model,
@@ -197,6 +212,15 @@ def read_question_or_none(gated_brief: GatedBrief) -> str | None:
     if gated_brief.angle_question is None or not gated_brief.angle_question.strip():
         return None
     return gated_brief.angle_question
+
+
+def read_checked_main_answer_or_none(gated_brief: GatedBrief) -> MainAnswerForModel | None:
+    """The brief's main answer, or None when it has none or the judges never checked it."""
+    if gated_brief.answer is None or not gated_brief.answer_is_checked:
+        return None
+    return MainAnswerForModel(
+        text=gated_brief.answer.text, fact_ids=list(gated_brief.answer.claim_ids)
+    )
 
 
 def find_source_ids_backing_disputed_facts(facts: list[Claim]) -> set[str]:
@@ -225,6 +249,8 @@ def build_fact_for_model(
     fact: Claim,
     sources_by_id: dict[str, Source],
     source_ids_behind_disputed_facts: set[str],
+    *,
+    is_job_shown: bool,
 ) -> FactForModel:
     quotes_for_model: list[QuoteForModel] = []
     for quote in fact.quotes:
@@ -237,6 +263,7 @@ def build_fact_for_model(
     return FactForModel(
         id=fact.id,
         text=fact.text,
+        job=fact.job if is_job_shown else None,
         is_hook_candidate=fact.hook_potential,
         is_disputed=fact.disputed,
         quotes=quotes_for_model,

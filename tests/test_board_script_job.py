@@ -33,10 +33,18 @@ from core.model_error_reasons import WENT_WRONG_REASON
 from core.prompt_store import FetchedPrompt, PromptUnavailableError
 from core.tracing import JsonValue, NoopRunSpan, ScriptTrace
 from tests.db.test_briefs_repo import PINS
+from tests.scriptwriter.small_script_prompts import SCRIPT_PROMPT_PARTS
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 from tests.scriptwriter.test_write_script import make_script
 
-PROMPT = FetchedPrompt(name="scriptwriter/write_script", version=4, text="You write scripts.")
+PROMPTS_BY_NAME = {
+    prompt.name: prompt
+    for prompt in (
+        SCRIPT_PROMPT_PARTS.rules,
+        SCRIPT_PROMPT_PARTS.why_story,
+        SCRIPT_PROMPT_PARTS.how_it_works_story,
+    )
+}
 
 
 @dataclass
@@ -63,7 +71,7 @@ class FakePrompts:
     def get(self, name: str) -> FetchedPrompt:
         if self.unavailable:
             raise PromptUnavailableError(name, "NotFoundError 404")
-        return PROMPT
+        return PROMPTS_BY_NAME[name]
 
 
 @dataclass
@@ -157,7 +165,8 @@ def test_writes_and_saves_the_script_with_what_made_it(session: Session, job: Jo
     assert script.status == "ready"
     assert script.script == make_script().model_dump(mode="json")
     assert script.storyboard_markdown == build_storyboard_markdown(make_script())
-    assert script.prompt_version == 4
+    assert script.prompt_name == "scriptwriter/script_rules v4 + scriptwriter/why_story"
+    assert script.prompt_version == 2
     assert script.model == "openai/gpt-6.2-sol"
     assert script.cost_usd is not None
     assert float(script.cost_usd) == pytest.approx(0.02)
@@ -175,7 +184,7 @@ def test_one_trace_per_script_with_its_prompt_version_and_model(session: Session
     [trace] = job.tracer.traces
     assert (trace.brief_id, trace.prompt_version, trace.model) == (
         brief_id,
-        4,
+        2,
         "openai/gpt-6.2-sol",
     )
     assert trace.error is None

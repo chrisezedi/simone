@@ -33,7 +33,8 @@ from agents.scriptwriter.run_on_dataset import (
 from agents.scriptwriter.storyboard_markdown import build_storyboard_markdown
 from core.costs import add_cost
 from core.llm.errors import LLMCallError, StepName
-from core.prompt_store import FetchedPrompt, PromptUnavailableError
+from core.prompt_store import PromptUnavailableError
+from tests.scriptwriter.small_script_prompts import SCRIPT_PROMPT_PARTS
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief, weathernext_brief
 from tests.scriptwriter.test_write_script import make_script
 
@@ -41,9 +42,6 @@ AIRPLANE_MODE_TOPIC = "What happens to your phone when you turn on airplane mode
 WEATHERNEXT_TOPIC = "What does Google's new WeatherNext 3 weather dataset release change?"
 DATASET_NAME = "scriptwriter/v2/dev"
 STRESS_TEST_DATASET_NAME = "scriptwriter/stress-test"
-WRITE_SCRIPT_PROMPT = FetchedPrompt(
-    name="scriptwriter/write_script", version=4, text="You write scripts for reels."
-)
 
 # Set by the fake experiment client around each task call, as the SDK's dataset item span would be.
 CURRENT_DATASET_ITEM_ID: ContextVar[str | None] = ContextVar(
@@ -288,7 +286,7 @@ def run_on(
         dataset_brief_count=len(dataset_items),
         langfuse_client=langfuse_client,
         llm_client=llm_client,
-        prompt=WRITE_SCRIPT_PROMPT,
+        prompt_parts=SCRIPT_PROMPT_PARTS,
         on_brief_finished=finished_briefs.record,
     )
 
@@ -419,7 +417,7 @@ def test_every_brief_is_written_with_the_one_prompt_fetched_before_the_run() -> 
 
     run_on(two_briefs(), llm_client, langfuse_with_dataset(two_briefs()))
 
-    assert llm_client.system_messages == ["You write scripts for reels."] * 2
+    assert llm_client.system_messages == ["You write scripts for reels. Say why."] * 2
 
 
 def test_the_run_is_named_described_and_limited_to_five_briefs_at_once() -> None:
@@ -439,10 +437,13 @@ def test_the_run_metadata_names_the_model_settings_prompt_version_and_dataset() 
     run_on(two_briefs(), FakeLLMClient(), langfuse_client)
 
     assert langfuse_client.experiment_calls[0].metadata == {
-        "model": "openai/gpt-6.2-sol",
-        "provider": "openai",
+        "model": "anthropic/claude-opus-5.5",
+        "provider": "anthropic",
         "reasoning_effort": "medium",
-        "prompt": "scriptwriter/write_script v4",
+        "prompt": (
+            "scriptwriter/script_rules v4, scriptwriter/why_story v2, "
+            "scriptwriter/how_it_works_story v3"
+        ),
         "dataset": "scriptwriter/v2/dev",
         "briefs": "2 of 2",
     }
@@ -507,7 +508,7 @@ def test_the_summary_holds_the_full_run_name_the_link_and_the_counts() -> None:
         dataset_brief_count=2,
         langfuse_client=langfuse_with_dataset(two_briefs()),
         llm_client=llm_client,
-        prompt=WRITE_SCRIPT_PROMPT,
+        prompt_parts=SCRIPT_PROMPT_PARTS,
         on_brief_finished=FinishedBriefs().record,
     )
 
@@ -530,7 +531,7 @@ def test_a_brief_skipped_by_langfuse_shows_as_not_reported() -> None:
         dataset_brief_count=2,
         langfuse_client=langfuse_client,
         llm_client=FakeLLMClient(),
-        prompt=WRITE_SCRIPT_PROMPT,
+        prompt_parts=SCRIPT_PROMPT_PARTS,
         on_brief_finished=FinishedBriefs().record,
     )
 
@@ -552,7 +553,7 @@ def test_a_report_callback_that_raises_does_not_stop_the_run_or_lose_the_count()
         dataset_brief_count=2,
         langfuse_client=langfuse_client,
         llm_client=FakeLLMClient(),
-        prompt=WRITE_SCRIPT_PROMPT,
+        prompt_parts=SCRIPT_PROMPT_PARTS,
         on_brief_finished=report_fails,
     )
 
@@ -567,7 +568,7 @@ def test_an_experiment_item_that_is_not_a_dataset_item_becomes_an_error_output()
     langfuse_client = langfuse_with_dataset([])
     write_script_task = build_write_script_task(
         llm_client=FakeLLMClient(),
-        prompt=WRITE_SCRIPT_PROMPT,
+        prompt_parts=SCRIPT_PROMPT_PARTS,
         langfuse_client=langfuse_client,
         record_brief_outcome=finished_briefs.record,
     )
@@ -610,7 +611,7 @@ def run_and_summarise(
         dataset_brief_count=len(dataset_items),
         langfuse_client=langfuse_client,
         llm_client=llm_client,
-        prompt=WRITE_SCRIPT_PROMPT,
+        prompt_parts=SCRIPT_PROMPT_PARTS,
         on_brief_finished=FinishedBriefs().record,
     )
 
@@ -701,7 +702,7 @@ def test_a_limited_run_says_in_its_details_how_many_of_the_datasets_briefs_it_co
         dataset_brief_count=2,
         langfuse_client=langfuse_client,
         llm_client=FakeLLMClient(),
-        prompt=WRITE_SCRIPT_PROMPT,
+        prompt_parts=SCRIPT_PROMPT_PARTS,
         on_brief_finished=FinishedBriefs().record,
     )
 
@@ -720,7 +721,7 @@ def test_a_run_on_the_stress_test_dataset_names_that_dataset_in_its_details() ->
         dataset_brief_count=2,
         langfuse_client=langfuse_client,
         llm_client=FakeLLMClient(),
-        prompt=WRITE_SCRIPT_PROMPT,
+        prompt_parts=SCRIPT_PROMPT_PARTS,
         on_brief_finished=FinishedBriefs().record,
     )
 

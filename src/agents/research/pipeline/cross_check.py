@@ -3,10 +3,14 @@
 The model sees claim text and source details only (never page text or quotes) and returns ids.
 It never writes claim text: a merged claim takes the canonical member's own text, and code
 builds quotes, source ids, support and disputed. Model mistakes are cleaned up, never trusted.
+
+The facts the main answer rests on are protected: whatever the model picks, such a fact keeps its
+own id and text in a merge.
 """
 
 import re
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from html import escape
 from typing import Literal
 
@@ -77,6 +81,8 @@ class CrossCheckResult:
     # Counts after clean-up, for the trace only.
     source_group_count: int = 0
     claim_group_count: int = 0
+    # Every fact's id -> the id of the fact it ended up in (its own when it was not merged).
+    merged_into: dict[str, str] = field(default_factory=dict)
 
 
 def _claim_element(claim: IdentifiedCandidate, source: SourceDoc | None) -> str:
@@ -100,8 +106,19 @@ def _user_message(
     return f"<topic>{topic}</topic>\n<claims>\n{elements}\n</claims>"
 
 
+def _canonical_member(members: list[str], models_pick: str, protected_ids: Sequence[str]) -> str:
+    """The member whose id and text a merged claim keeps: the first protected one, else the
+    model's pick, else (when that is not a member) the first."""
+    for protected_id in protected_ids:
+        if protected_id in members:
+            return protected_id
+    return models_pick if models_pick in members else members[0]
+
+
 def _valid_groups(
-    output: CrossCheckOutput, by_id: dict[str, IdentifiedCandidate]
+    output: CrossCheckOutput,
+    by_id: dict[str, IdentifiedCandidate],
+    protected_ids: Sequence[str],
 ) -> list[tuple[list[str], str]]:
     """Clean claim groups: (member ids in the model's order, canonical id)."""
     taken: set[str] = set()
@@ -111,7 +128,7 @@ def _valid_groups(
         if len(members) < 2:
             continue
         taken.update(members)
-        canonical = raw.canonical_claim_id if raw.canonical_claim_id in members else members[0]
+        canonical = _canonical_member(members, raw.canonical_claim_id, protected_ids)
         groups.append((members, canonical))
     return groups
 
@@ -137,8 +154,14 @@ def cross_check(
     llm: StructuredLLM,
     *,
     prompt: FetchedPrompt,
+    protected_ids: Sequence[str] = (),
 ) -> CrossCheckResult:
-    """``prompt`` is the fetched ``simone/cross_check`` text."""
+    """``prompt`` is the fetched ``simone/cross_check`` text.
+
+    Each of ``protected_ids`` (the main answer's facts, in its order) keeps its id and text when
+    it is merged. When two of them merge the first stays; ``merged_into`` says where the other
+    went.
+    """
     source_by_id = {source.id: source for source in sources}
     output = llm.structured(
         "cross_check",
@@ -152,7 +175,7 @@ def cross_check(
         {s.id: origin_seed(s.url) for s in sources}, [g.source_ids for g in output.source_groups]
     )
 
-    groups = _valid_groups(output, by_id)
+    groups = _valid_groups(output, by_id, protected_ids)
     merged_id = _merged_claim_ids(claims, groups)
     contradictions, in_conflict = _map_contradictions(output, merged_id)
 
@@ -178,6 +201,7 @@ def cross_check(
         contradictions,
         source_group_count=source_group_count,
         claim_group_count=len(groups),
+        merged_into=merged_id,
     )
 
 

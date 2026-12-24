@@ -1,7 +1,7 @@
 """The card video job: turn one board script into an editorial-stack video, step by step.
 
 Where it sits: the board's Make video button queues the brief -> ``board_video_job`` runs **this
-job** -> the video is saved to ``Downloads/Simone Videos/<date> <topic>/``.
+job** -> the video is saved in the video library (``core.finished_video_store``).
 
 The seven steps, in order (``card_steps``; the board shows "Step N of 7"):
 1. **voicing**: the narrator reads the script (reused when a checked voice is saved);
@@ -9,13 +9,15 @@ The seven steps, in order (``card_steps``; the board shows "Step N of 7"):
    words. A rough timing is tried once more with a fresh hearing; still rough, the video fails;
 3. **planning** ("Planning cards"): Opus writes the card plan (``card_planning``); a plan code
    had to repair leaves a note, saved with the plan so a resume still reports it;
-4. **making_pictures** ("Finding pictures"): a Commons photo for each photo card, picked by
-   Opus, with a simpler search when the first finds nothing (``card_pictures``). A card with no
-   photo gets an AI image checked by Opus (``ai_card_images``), unless it shows a named person
+4. **making_pictures** ("Finding pictures"): an animated diagram, drawn by Opus, for each card
+   that explains something no camera could film (``diagram_drawing``). Then a real clip or a
+   Commons photo for each other photo card (and for one whose diagram didn't work, with a note),
+   picked by Opus, with a simpler search when the first finds nothing (``card_pictures``). A card
+   with neither gets an AI clip or image checked by Opus, unless it shows a named person
    or place (or a likely name), or a border or map; a card with neither is shown as a text
    card, with a note. Commons, a pick or an AI image not answering fails the step with a plain
    reason ("...; press Retry to carry on"): the cards already found stay saved, so Retry
-   carries on, and a passing outage never ends in a "ready" video of text cards.
+   carries on, and a passing outage never ends in a "ready" video short of pictures.
    Then each photo card with a real photo whose line names a part gets an arrow tip, placed and
    checked by Opus (``arrow_placing``); a card the check turns down has no arrow;
 5. **checking**: the plan's free rules are checked once more, then the on-screen fact check
@@ -26,7 +28,8 @@ The seven steps, in order (``card_steps``; the board shows "Step N of 7"):
 6. **rendering**: the voice is mixed alone at platform loudness (no music), the page is built
    from the fixed template (``card_page``) and HyperFrames renders it; the video's length is
    then checked;
-7. **saving**: the video and its credits are copied to the videos folder.
+7. **saving**: the video and its credits go to the video library; the working folder's render
+   and mixed audio are then removed, so the video is kept once.
 
 **Running it again continues where the last run stopped.** Each saved result carries a mark of
 what it was made from (``resume_marks``), and a step reuses it only while that still fits: the
@@ -42,7 +45,8 @@ Each run may spend ``cost_limit_usd`` on top of what earlier runs spent, and no 
 made that could take it past that. **Time:** a run gives up after
 ``attempt_time_limit_seconds`` (an hour) with "Took too long at <step>".
 
-The working folder, ``<video_work_dir>/editorial/<brief id>/``, is kept so it can be looked at.
+The working folder, ``<video_work_dir>/editorial/<brief id>/``, is kept so it can be looked at
+(without the render and mixed audio once the video is saved).
 """
 
 import json
@@ -76,7 +80,6 @@ from agents.video.cards.arrow_placing import (
     place_card_arrows,
 )
 from agents.video.cards.card_credits import (
-    CREDITS_FILE_NAME,
     card_credit_entries,
     card_credits_text,
 )
@@ -87,13 +90,24 @@ from agents.video.cards.card_page import (
     card_video_seconds,
 )
 from agents.video.cards.card_pictures import CardPicture, CardPictureTools, find_card_pictures
-from agents.video.cards.card_plan import CardPlan, card_times, find_card_plan_problems
+from agents.video.cards.card_plan import (
+    CardPlan,
+    CardTime,
+    card_times,
+    find_card_plan_problems,
+)
 from agents.video.cards.card_planning import (
     PLAN_CARDS_PROMPT_NAME,
     CardPlanAndNotes,
     plan_the_cards,
 )
 from agents.video.cards.card_steps import CARD_STEP_LABELS
+from agents.video.cards.diagram_drawing import (
+    DiagramFrameTaker,
+    SpokenWord,
+    take_diagram_frames,
+)
+from agents.video.cards.diagram_page import DiagramDrawing
 from agents.video.cards.photo_picking import (
     PICK_PHOTO_PROMPT_NAME,
     CardPhotoLibrary,
@@ -109,12 +123,10 @@ from agents.video.media_checks import ProbedMedia, video_problem
 from agents.video.on_screen_facts import OnScreenText, find_on_screen_fact_problems
 from agents.video.resume_marks import fingerprint_of, has_mark, remove_mark, save_mark
 from agents.video.video_cost_ledger import CostLedger, CostLimitReachedError
-from agents.video.video_folder_naming import choose_video_folder, safe_topic
 from agents.video.video_outcome import VideoOutcome
 from agents.video.video_steps import VideoStep, VideoStepError, VideoStoppedError
 from agents.video.video_working_folder import (
     VideoWorkingFolder,
-    copy_file_in_one_piece,
     move_into_place,
     partial_path_for,
     save_text_in_one_piece,
@@ -123,6 +135,7 @@ from agents.video.voicing import Narrator, saved_voice_seconds, voice_the_script
 from agents.video.word_timing import VoiceTranscriber, WordAlignment, saved_word_alignment
 from core.config import VIDEO_ATTEMPT_TIME_LIMIT_SECONDS, VIDEO_CARD_PROMPT_VERSIONS, VideoVoice
 from core.costs import metered
+from core.finished_video_store import FinishedVideoStore, SavedVideo
 from core.prompt_store import FetchedPrompt, PromptSource, PromptUnavailableError
 from core.tracing import RunSpan, VideoTracer
 
@@ -160,18 +173,20 @@ class CardVideoTools:
     renderer: VideoRenderer
     audio_mixer: AudioMixer
     probe: Callable[[Path], ProbedMedia | None]  # media_checks.probe_media
-    commons: CardPhotoLibrary  # WikimediaClient
+    commons: CardPhotoLibrary  # ExaFirstPhotoLibrary
     image_maker: CardImageMaker  # OpenRouterMediaClient: AI images for cards with no photo
     shrink: PhotoShrinker = shrink_to_candidate_width  # ffmpeg; tests pass a fake
     crop_to_card_view: CardViewCropper = crop_to_card_view  # ffmpeg; tests pass a fake
     mark_the_tip: TipMarker = mark_the_tip  # ffmpeg; tests pass a fake
-    # OpenRouterMediaClient: AI video clips, tried before photos; None makes photo cards only.
+    photo_search_usd: float = 0.0  # the most one photo search can cost
+    # OpenRouterMediaClient: AI video clips, for cards with no real photo; None makes none.
     clip_maker: CardClipMaker | None = None
     take_clip_frames: ClipFrameTaker = take_clip_frames  # ffmpeg; tests pass a fake
-    sleep: Callable[[float], None] = time.sleep  # between looks at the clips being made
+    sleep: Callable[[float], None] = time.sleep  # between clip checks and Commons tries
     # Where real video clips come from, in order (Commons, then Pexels with a key); tried
-    # before AI clips. Empty: no real clips.
+    # before photos. Empty: no real clips.
     real_clip_sources: Sequence[RealClipSource] = ()
+    take_diagram_frames: DiagramFrameTaker = take_diagram_frames  # ffmpeg; tests pass a fake
 
 
 @dataclass(frozen=True)
@@ -179,7 +194,7 @@ class CardVideoJobDeps:
     tools: CardVideoTools
     tracer: VideoTracer
     voice: VideoVoice
-    videos_dir: Path
+    video_store: FinishedVideoStore  # where finished videos live (``core.finished_video_store``)
     video_work_dir: Path
     cost_limit_usd: float  # what each run may spend, on top of what earlier runs spent
     today: Callable[[], date] = date.today
@@ -240,13 +255,6 @@ class _CheckedPlan(BaseModel):
     """What the checking step saves: the fact check's notes, read back on a resume."""
 
     fact_check_notes: list[str]
-
-
-@dataclass(frozen=True)
-class _SavedVideo:
-    video_path: Path
-    credits_path: Path
-    file_bytes: int
 
 
 class _CardVideoJob:
@@ -390,6 +398,7 @@ class _CardVideoJob:
         notes = [
             *planned.notes,
             *(picture.note for picture in pictures if picture.note),
+            *_missing_diagram_notes(planned.plan, pictures),
             *fact_check_notes,
             *self.ledger.notes(),
             *audio_mix_notes(audio_mix),
@@ -559,6 +568,7 @@ class _CardVideoJob:
             self.script,
             tools=CardPictureTools(
                 commons=self.tools.commons,
+                photo_search_usd=self.tools.photo_search_usd,
                 picker=self.tools.llm,
                 image_maker=self.tools.image_maker,
                 shrink=self.tools.shrink,
@@ -566,6 +576,8 @@ class _CardVideoJob:
                 real_clip_sources=self.tools.real_clip_sources,
                 take_frames=self.tools.take_clip_frames,
                 sleep=self.tools.sleep,
+                diagram_renderer=self.tools.renderer,
+                take_diagram_frames=self.tools.take_diagram_frames,
             ),
             pictures_dir=self.pictures_dir,
             prompt=self._prompt(PICK_PHOTO_PROMPT_NAME),
@@ -576,6 +588,7 @@ class _CardVideoJob:
             should_stop=self._should_stop,
             topic=self.topic,
             card_seconds=card_seconds,
+            card_words=_words_by_card(plan, alignment, times),
         )
         arrows = place_card_arrows(
             plan,
@@ -687,6 +700,7 @@ class _CardVideoJob:
             pictures_dir=self.pictures_dir,
             audio_path=self.folder.mixed_audio_path if audio_mix.mixed else self.folder.voice_path,
             arrow_tips=_arrow_tips_by_card(found.arrows),
+            diagrams=_diagrams_by_card(found.pictures),
         )
         unchecked = partial_path_for(self.folder.rendered_video_path)
         unchecked.unlink(missing_ok=True)
@@ -705,33 +719,34 @@ class _CardVideoJob:
             unchecked.unlink(missing_ok=True)  # a half-made or rejected video is never kept
         return render_seconds, audio_mix
 
-    def _save(self, plan: CardPlan, pictures: Sequence[CardPicture]) -> _SavedVideo:
-        video_folder = choose_video_folder(self.deps.videos_dir, self.topic, self.deps.today())
+    def _save(self, plan: CardPlan, pictures: Sequence[CardPicture]) -> SavedVideo:
+        """Put the video and its credits in the video library, then drop the working folder's
+        copy of the video: the library holds the one copy."""
+        credits_text = card_credits_text(
+            self.topic, plan, pictures, voice_name=self.deps.voice.name_in_credits
+        )
         try:
-            video_folder.mkdir(parents=True, exist_ok=True)
-            video_path = video_folder / f"{safe_topic(self.topic)}.mp4"
-            copy_file_in_one_piece(self.folder.rendered_video_path, video_path)
-            credits_path = video_folder / CREDITS_FILE_NAME
-            save_text_in_one_piece(
-                credits_path,
-                card_credits_text(
-                    self.topic, plan, pictures, voice_name=self.deps.voice.name_in_credits
-                ),
+            saved = self.deps.video_store.save_video(
+                topic=self.topic,
+                day=self.deps.today(),
+                rendered_video=self.folder.rendered_video_path,
+                credits_text=credits_text,
             )
         except OSError as error:
             raise VideoStepError(
                 "saving",
-                f"Couldn't save the video: {video_folder} couldn't be written to "
+                f"Couldn't save the video: the video library couldn't be written to "
                 f"({error.strerror or type(error).__name__})",
-                video_folder,
             ) from None
-        return _SavedVideo(video_path, credits_path, video_path.stat().st_size)
+        if saved.file_bytes == self.folder.rendered_video_path.stat().st_size:
+            self.folder.remove_what_a_saved_video_no_longer_needs()
+        return saved
 
     # --- cost, time and stopping --------------------------------------------------------------
 
     def _cost_added(self, ledger: CostLedger) -> None:
         if self.deps.on_cost_added is not None:
-            self.deps.on_cost_added(ledger.anthropic_usd(), ledger.openrouter_usd())
+            self.deps.on_cost_added(ledger.anthropic_usd(), ledger.openrouter_and_exa_usd())
 
     def _should_stop(self) -> bool:
         """The owner stopped the run, or it has run out of its time."""
@@ -764,10 +779,10 @@ class _CardVideoJob:
         return replace(
             outcome,
             anthropic_usd=ledger.anthropic_usd(),
-            openrouter_usd=ledger.openrouter_usd(),
+            openrouter_usd=ledger.openrouter_and_exa_usd(),
             total_usd=ledger.total_usd(),
             run_anthropic_usd=ledger.anthropic_usd(this_run_only=True),
-            run_openrouter_usd=ledger.openrouter_usd(this_run_only=True),
+            run_openrouter_usd=ledger.openrouter_and_exa_usd(this_run_only=True),
             run_total_usd=ledger.total_usd(this_run_only=True),
         )
 
@@ -822,7 +837,7 @@ def _words_shown_on_cards(plan: CardPlan) -> list[OnScreenText]:
 
 def _photos_by_card(pictures: Sequence[CardPicture]) -> dict[str, CardPhoto | None]:
     """What the page needs of each photo card's picture: its file, credit line and any AI clip,
-    or ``None`` when it shows as a text card."""
+    or ``None`` when it has none (another card's photo then stays on screen)."""
     return {
         picture.card_id: (
             CardPhoto(
@@ -830,11 +845,40 @@ def _photos_by_card(pictures: Sequence[CardPicture]) -> dict[str, CardPhoto | No
                 credit=picture.credit_line or "",
                 clip_file=picture.clip_file,
                 clip_seconds=picture.clip_seconds,
+                stand_in_label=picture.place_label if picture.stand_in else None,
             )
             if picture.file is not None
             else None
         )
         for picture in pictures
+    }
+
+
+def _diagrams_by_card(pictures: Sequence[CardPicture]) -> dict[str, DiagramDrawing]:
+    return {one.card_id: one.diagram for one in pictures if one.diagram is not None}
+
+
+def _missing_diagram_notes(plan: CardPlan, pictures: Sequence[CardPicture]) -> list[str]:
+    """A note for each card that explains a hidden process but has no diagram of it."""
+    cards_with_a_diagram = _diagrams_by_card(pictures)
+    return [
+        f'No diagram could be drawn for "{card.headline}", so it isn\'t explained by a drawing'
+        for card in plan.cards
+        if card.hidden_process and card.id not in cards_with_a_diagram
+    ]
+
+
+def _words_by_card(
+    plan: CardPlan, alignment: WordAlignment, times: Sequence[CardTime]
+) -> dict[str, list[SpokenWord]]:
+    """Each card's words, with their seconds counted from when the card appears."""
+    return {
+        card.id: [
+            SpokenWord(text=word.text, second=max(word.start - shown.start, 0.0))
+            for word in alignment.words
+            if word.frame_number in card.frames
+        ]
+        for card, shown in zip(plan.cards, times, strict=True)
     }
 
 

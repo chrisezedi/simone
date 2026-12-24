@@ -2,6 +2,7 @@
 Make video queues a video in the lane, the card follows it, and the server sweeps what it can't
 finish."""
 
+import os
 import threading
 from collections.abc import Callable, Iterator
 from decimal import Decimal
@@ -12,6 +13,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from core.api.show_in_folder import (
+    CANNOT_OPEN_VIDEO_FILE,
     FINDER_FAILED,
     MOVED_OR_DELETED,
     NOT_ON_A_MAC,
@@ -134,6 +136,7 @@ class TestMakeVideo:
         ready = client.get(f"/briefs/{brief_id}").json()
         assert ready["card"]["column"] == "video_ready"
         assert ready["video"]["file_present"] is True
+        assert ready["video"]["file_state"] == "ready"
 
     def test_a_second_video_waits_its_turn(
         self, client: TestClient, db: Engine, job: FakeVideoJob
@@ -214,6 +217,7 @@ class TestMakeVideo:
         moved = client.get(f"/briefs/{brief_id}").json()
         assert (moved["card"]["state"], moved["card"]["column"]) == ("video_missing", "video_ready")
         assert moved["video"]["file_present"] is False
+        assert moved["video"]["file_state"] == "missing"
 
 
 class TestVideoServer:
@@ -327,6 +331,39 @@ class TestWatchVideo:
         assert whole.headers["content-type"] == "video/mp4"
         part = client.get(f"/briefs/{brief_id}/video/file", headers={"Range": "bytes=0-1"})
         assert (part.status_code, part.content) == (206, b"mp")
+
+    def test_download_sends_the_file_as_an_attachment_named_after_the_topic(
+        self, client: TestClient, db: Engine, job: FakeVideoJob
+    ) -> None:
+        brief_id = self.made_video(client, db, job)
+        download = client.get(f"/briefs/{brief_id}/video/file", params={"download": "true"})
+        assert (download.status_code, download.content) == (200, b"mp4")
+        disposition = download.headers["content-disposition"]
+        assert disposition.startswith("attachment;")
+        assert ".mp4" in disposition
+        played = client.get(f"/briefs/{brief_id}/video/file")
+        assert "content-disposition" not in played.headers
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can open any file")
+    def test_a_file_that_cannot_be_opened_is_a_plain_409_and_the_panel_says_so(
+        self, client: TestClient, db: Engine, job: FakeVideoJob, tmp_path: Path
+    ) -> None:
+        # Like the videos macOS blocks: the file is there but the server may not read it.
+        brief_id = self.made_video(client, db, job)
+        blocked = tmp_path / f"{brief_id}.mp4"
+        blocked.chmod(0o000)
+        try:
+            response = client.get(f"/briefs/{brief_id}/video/file")
+            assert (response.status_code, response.json()) == (
+                409,
+                {"error": CANNOT_OPEN_VIDEO_FILE},
+            )
+            brief = client.get(f"/briefs/{brief_id}").json()
+            assert brief["card"]["state"] == "video_missing"
+            assert brief["video"]["file_state"] == "cannot_open"
+            assert brief["video"]["file_present"] is False
+        finally:
+            blocked.chmod(0o644)
 
     def test_a_missing_file_or_no_video_is_a_plain_404(
         self, client: TestClient, db: Engine, job: FakeVideoJob, tmp_path: Path

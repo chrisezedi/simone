@@ -1,6 +1,6 @@
 import { memo } from "react"
 
-import type { BriefSummaryOut } from "@/api/generated"
+import type { BriefSummaryOut, CardTimes } from "@/api/generated"
 import { cn } from "@/lib/utils"
 import { YouTubeLink } from "@/publishing/YouTubeLink"
 
@@ -11,19 +11,22 @@ import {
   displayFor,
   hasPassedBrief,
   isActiveState,
+  noteHint,
+  offersMoveToIssues,
   offersRetryResearch,
   scriptActionFor,
   showsSteps,
   stopActionFor,
   videoActionFor,
 } from "./cardDisplay"
+import { MoveToIssuesButton } from "./MoveToIssuesButton"
 import { RetryResearchButton } from "./RetryResearchButton"
 import { ScriptButton } from "./ScriptButton"
 import { StateBadge, TONE_CLASSES } from "./StateBadge"
 import { StateIcon } from "./StateIcon"
 import { StepTrack } from "./StepTrack"
 import { StopVideoButton } from "./StopVideoButton"
-import { startedAgo } from "./time"
+import { secondsAsTime, startedAgo } from "./time"
 import { VideoButton } from "./VideoButton"
 
 type BoardCardProps = {
@@ -38,6 +41,18 @@ type BoardCardProps = {
 export function videoCostLine(costUsd: number | null): string | null {
   if (costUsd === null || costUsd <= 0) return null
   return `Video $${costUsd.toFixed(2)}`
+}
+
+/** "Research 6 min", "Script 50 s", "Video 28 min": each finished stage's time. */
+function stageTimes(times: CardTimes): string[] {
+  const stages: [string, number | null][] = [
+    ["Research", times.research_seconds],
+    ["Script", times.script_seconds],
+    ["Video", times.video_seconds],
+  ]
+  return stages.flatMap(([name, seconds]) =>
+    seconds === null ? [] : [`${name} ${secondsAsTime(seconds)}`]
+  )
 }
 
 function factLine(factCount: number | null): string | null {
@@ -55,9 +70,11 @@ const SCRIPT_WRITTEN_STATES: ReadonlySet<string> = new Set([
 
 /**
  * The line under a passed brief: "Verified" while it waits for or is getting its script, "Script
- * ready" once the script is written, and "Video ready" once its video is made.
+ * ready" once the script is written, "Video ready" once its video is made, and "Published" once
+ * that video is on YouTube (also when the card was then moved to Issues).
  */
-function passedLine(state: string): string {
+function passedLine(state: string, youtubeAddress: string | null): string {
+  if (youtubeAddress !== null) return "Published"
   if (state === "video_ready") return "Video ready"
   return SCRIPT_WRITTEN_STATES.has(state) ? "Script ready" : "Verified"
 }
@@ -92,6 +109,8 @@ export const BoardCard = memo(function BoardCard({
   const scriptAction = scriptActionFor(card.state)
   const videoAction = videoActionFor(card.state)
   const stopAction = stopActionFor(card.state)
+  const showsMoveToIssues = offersMoveToIssues(card)
+  const note = noteHint(card)
   const facts = factLine(card.fact_count)
   const videoCost = videoCostLine(card.video_cost_usd ?? null)
   const angle = angleShown(
@@ -174,13 +193,29 @@ export const BoardCard = memo(function BoardCard({
           {passed && (
             <span className="inline-flex items-center gap-1 font-medium text-ready-ink">
               <StateIcon name="check" className="size-3.5" />
-              {passedLine(card.state)}
+              {passedLine(card.state, card.youtube_address ?? null)}
             </span>
           )}
           {running && <span>{startedAgo(item.created_at, now)}</span>}
           {facts !== null && <span>{facts}</span>}
           {videoCost !== null && <span>{videoCost}</span>}
         </p>
+      )}
+      {card.times != null && (
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-soft">
+          {stageTimes(card.times).map((stageTime) => (
+            <span key={stageTime} className="whitespace-nowrap">
+              {stageTime}
+            </span>
+          ))}
+          <span className="font-medium whitespace-nowrap text-ink">
+            {`Total ${secondsAsTime(card.times.total_seconds)}`}
+          </span>
+        </p>
+      )}
+      {note !== null && (
+        // The owner left a note on this card (it is read and edited in the card's panel).
+        <p className="text-xs font-medium text-ink-soft">{note}</p>
       )}
     </>
   )
@@ -241,6 +276,11 @@ export const BoardCard = memo(function BoardCard({
       {stopAction !== null && (
         <div className="-mt-1 px-4 pb-3.5">
           <StopVideoButton briefId={item.id} action={stopAction} />
+        </div>
+      )}
+      {showsMoveToIssues && (
+        <div className="-mt-2 px-4 pb-2.5">
+          <MoveToIssuesButton briefId={item.id} />
         </div>
       )}
     </article>

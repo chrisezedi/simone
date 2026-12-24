@@ -35,8 +35,8 @@ def test_the_voice_is_mp3_of_a_plausible_length(tmp_path: Path) -> None:
 
 @pytest.mark.live
 def test_wikimedia_finds_a_usable_commons_photo_of_jensen_huang() -> None:
-    """Free: Wikidata and Commons only. His own image (P18) is CC BY-SA, so the rules reject
-    it; Commons' depicts search still finds a photo that passes them, and it downloads."""
+    """Free: Wikidata and Commons only. His own image (P18) is CC BY-SA, which the rules
+    allow; Commons' depicts search finds a photo that passes them too, and it downloads."""
     commons = WikimediaClient()
     entity = commons.find_entity("Jensen Huang", "person")
     assert entity is not None

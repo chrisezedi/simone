@@ -24,6 +24,24 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - **Where to look:** `CC_BY_LICENCE` and `_is_allowed_licence` in `src/agents/video/wikimedia_client.py`.
 - **Done when:** the owner has decided whether country versions are allowed, and tests show which names pass and which don't.
 
+### I can make a finished video again
+- **What happens now:** a brief has one video, and the board and `make_video` can only retry a failed one, so a finished video can't get newer pictures or fixes.
+- **Why it can wait:** the next videos get every fix.
+- **Where to look:** `src/core/db/videos_repo.py` (one video per brief), `frontend/src/board/VideoButton.tsx`.
+- **Done when:** the owner can make a finished, unposted video again from the board, and sees what it may cost first.
+
+### Every picture scene has a backup photo search
+- **What happens now:** when code has to repair a video's plan, the photo scenes it makes have no backup search, so one that finds no photo keeps the photo before it.
+- **Why it can wait:** repaired plans are rare, and the scene is never blank.
+- **Where to look:** `_with_text_cards_capped` and `_with_words_from_lines` in `src/agents/video/cards/card_plan.py`.
+- **Done when:** a photo scene made by a repair also tries a backup search.
+
+### A backup photo that didn't fit isn't checked twice
+
+- **What happens now:** when Wikimedia keeps refusing a scene's backup search, the scene is tried again later, and a backup photo Opus already turned down is checked and paid for again (about $0.02 each time, three times at most).
+- **Why it can wait:** it needs the scene's own photos and its backup to fail while Wikimedia is also refusing searches, and it costs a few cents.
+- **Done when:** a backup search that found nothing is remembered for the rest of the run.
+
 ### I can choose the video's cover
 - **What happens now:** YouTube picks the cover.
 - **Why it can wait:** videos post fine without one.
@@ -68,7 +86,148 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - **Where to look:** `src/agents/publisher/`.
 - **Done when:** a finished video arrives as a draft in the owner's TikTok app.
 
+### A false fact found on another page is left out too
+- **What happens now:** when a main answer fails because one fact is false, only that fact is left out of the second try. If another page says the same thing, that copy is still offered, and the second try can fail on it.
+- **Why it can wait:** nothing false gets through, because the copy is checked too. It only wastes a try or about $0.03.
+- **Where to look:** `_facts_not_kept` and `removed_fact_ids` in `src/agents/research/pipeline/settle_main_answer.py`.
+- **Done when:** a fact that repeats one already found false isn't offered to the second try or the writer.
+
+### The panel shows what the first try at a main answer got wrong
+- **What happens now:** when the second try passes, the fact found false in the first try is only in Langfuse, not among the removed facts.
+- **Why it can wait:** the finished brief is correct; only the history is missing.
+- **Where to look:** `src/agents/research/pipeline/verdict_rows.py` and `_end_with_failed_main_answer` in `src/agents/research/pipeline/run.py`.
+- **Done when:** facts found false in either try show under removed facts.
+
+### The script says when a fact is unsure
+- **What happens now:** a fact the judges couldn't confirm stays in the brief, marked as unsure in the panel, but the scriptwriter isn't told. On 2026-12-16 a script said El Castillo "was designed to welcome a god", which the judge called a popular tourist claim.
+- **Why it can wait:** the owner reads the script, and the panel marks the fact. Older scripts could already do this.
+- **Where to look:** `src/agents/scriptwriter/brief_to_model_input.py`; the verdicts in `src/core/db/briefs_repo.py`; `prompts/scriptwriter/write_script.md`.
+- **Done when:** an unsure fact is left out of the script or said with its doubt ("some say"), and an older brief's script input doesn't change.
+
+### The panel shows which main answer failed, and why
+- **What happens now:** when both tries at a main answer fail, the card says it didn't hold up and repeats the question. If the sentence failed but its facts passed, the panel doesn't show the sentence or the reason.
+- **Why it can wait:** Retry works, and a second try now makes this ending rarer.
+- **Where to look:** `frontend/src/board/BriefDetail.tsx` (`FailedFactsDetail`); `fact_check_counts` in `src/core/api/models.py`. The sentence and the reason are saved in the verdict rows with claim id `answer`.
+- **Done when:** the panel of such a card shows the refused sentence and the judge's reason.
+
+### One unusable reply when choosing the main answer doesn't end the run
+- **What happens now:** if the model cites a fact it wasn't given, or writes a badly formed question, the run ends with an error after the first research is paid for.
+- **Why it can wait:** it hasn't happened in any real run so far, and Retry works. It costs about $0.10 to $0.20 each time.
+- **Where to look:** `src/agents/research/pipeline/choose_main_answer.py`; the one retry for badly formed replies in `src/core/llm/client.py`.
+- **Done when:** such a reply is asked for once more before the run ends.
+
+### A run that stops early keeps the checks it paid for
+- **What happens now:** if research fails after the main answer passed its check, its verdicts are only in Langfuse, and Retry pays for them again.
+- **Why it can wait:** it costs a few cents, and it should be rare.
+- **Where to look:** `src/agents/research/pipeline/run.py`, `src/agents/research/pipeline/verdict_rows.py`.
+- **Done when:** the verdicts are saved on every ending that comes after the check.
+
+### Test sets keep a brief's checked main answer
+- **What happens now:** `src/agents/scriptwriter/dataset_v2.py` rebuilds briefs without the "checked" mark, so a test set made from new briefs runs the scriptwriter without its main answer.
+- **Why it can wait:** no test set has been made from new briefs yet.
+- **Where to look:** where `dataset_v2.py` builds a `GatedBrief`.
+- **Done when:** a test-set brief made from a new brief keeps its main answer.
+
+### Scripts get a score for how well they stay on the main answer
+- **What happens now:** only the owner's reading catches a script that drifts from its main answer.
+- **Why it can wait:** the owner's own reading comes first, and a judge needs real weak scripts to be tested on.
+- **Waiting for:** the main answer research feature, and several scripts the owner has read and graded.
+- **Where to look:** the existing judges in `src/agents/scriptwriter/script_judges.py` and `prompts/scriptwriter-judges/`.
+- **Done when:** a judge agrees with the owner's grades on scripts that stay on the answer and scripts that drift.
+
+### Photos are searched while the diagrams are being drawn
+- **What happens now:** Simone draws the diagrams (about 3 minutes each, one after another so they match) before she starts looking for the photos.
+- **Why it can wait:** it only costs time, and the diagrams have to be tested first.
+- **Where to look:** `find_card_pictures` in `src/agents/video/cards/card_pictures.py`.
+- **Done when:** the photo searches run during that wait.
+
+### Retry draws a diagram that failed for a passing reason
+- **What happens now:** when Opus doesn't answer in time, the card gets a photo and a note says its diagram is missing. That photo is saved, so Retry keeps it.
+- **Why it can wait:** it only happens when Opus is slow or down, and the note tells the owner.
+- **Where to look:** `saved_picture` in `src/agents/video/cards/card_pictures.py`.
+- **Done when:** Retry draws such a diagram again.
+
+### Diagram labels go through the on-screen fact check
+- **What happens now:** a diagram's labels (up to five) aren't checked against the script and brief.
+- **Why it can wait:** the diagram is drawn from the checked script, and the owner watches each video.
+- **Where to look:** `_words_shown_on_cards` in `src/agents/video/cards/make_card_video_job.py`.
+- **Done when:** a label that isn't in the script or brief leaves a note.
+
+### A diagram's code runs in a locked room
+- **What happens now:** a diagram's motion is checked against a list of words it may not use (network, page, clocks). Code written to dodge the list could still reach the page while Simone renders it.
+- **Why it can wait:** the code comes from Opus, which sees only Simone's own checked script, and it runs only in the hidden browser that makes the video.
+- **Where to look:** `find_unsafe_parts` in `src/agents/video/cards/diagram_page.py`.
+- **Done when:** a diagram's motion can only use the drawing helpers, whatever it says.
+
+### More "how" questions get the How it works story
+- **What happens now:** only questions that say "work" or "works" get it. "How does a fridge keep food cold?" is told as a why story.
+- **Why it can wait:** the owner types topics as "How X works".
+- **Where to look:** `HOW_IT_WORKS_QUESTION` in `src/agents/scriptwriter/script_prompt.py`.
+- **Done when:** a question about a process gets the How it works story however it is worded, and questions about numbers, history or reasons still get the Why story.
+
+### A real video clip that doesn't show the card's subject is turned down
+- **What happens now:** a clip can be used although it doesn't show what the card is about. On 2026-12-21 a "Tailrace" card showed a ruined castle and a football pitch, and a "melting snow" card showed a forest with no snow.
+- **Why it can wait:** the owner watches each video before posting it.
+- **Where to look:** the check on real clips in `src/agents/video/cards/`, and why it passed these two.
+- **Done when:** both of those clips are turned down for those cards, and a clip that does show its subject is still used.
+
+### I can move a card out of Issues
+- **What happens now:** a card moved to Issues stays there for good, even once its problem is resolved.
+- **Why it can wait:** the owner asked to keep resolved cards in Issues for now (2026-12-23).
+- **Where to look:** `move_brief_to_issues` in `src/core/db/briefs_repo.py`; the column rule in `src/core/api/card.py`.
+- **Done when:** a card in Issues has a button that sends it back to the column it would otherwise be in.
+
+### A card can hold more than one note
+- **What happens now:** each card has one note box with one Addressed tick.
+- **Why it can wait:** the owner asked for one box per card for now (2026-12-23).
+- **Where to look:** `owner_note` on `briefs`; `save_owner_note` in `src/core/db/briefs_repo.py`; the note box in `frontend/src/board/`.
+- **Done when:** the owner can add several notes to a card, each with its own Addressed tick and date.
+
+### Simone acts on the owner's notes
+- **What happens now:** notes are only read by Claude when the owner asks; Simone never sees them.
+- **Why it can wait:** the owner wants to discuss each note with Claude first (2026-12-23).
+- **Where to look:** the script job (`src/core/board_script_job.py`) and where a script is written again.
+- **Done when:** the owner has decided which notes Simone should act on, and how.
+
+### Moving a card to Issues while Simone works on it
+- **What happens now:** the card moves to Issues, and the research, script or video keeps running there.
+- **Why it can wait:** nothing is lost; the job finishes as usual.
+- **Where to look:** the move-to-issues route in `src/core/api/app.py`.
+- **Done when:** the owner has decided whether the button should be hidden, or the job stopped, while Simone is working.
+
+### A deployed Simone keeps its videos in cloud storage
+- **What happens now:** finished videos are kept in a folder on the Mac that runs Simone (`LocalFolderVideoStore` in `src/core/finished_video_store.py`).
+- **Why it can wait:** Simone isn't deployed. On a hosted server the disk can be wiped, so videos would need object storage (S3, R2 or similar).
+- **Where to look:** add a second `FinishedVideoStore` that saves to the bucket; the board would play through short-lived signed links. The card and panel ask `video_file_state_on_this_computer`, which a cloud store would answer from its own records.
+- **Done when:** a video made on the deployed Simone plays on the board and survives a server restart.
+
+### The old working folders take less space
+- **What happens now:** videos made before 24 December still have their render and mixed audio in their working folders (about 5.4 GB in all). New videos drop them once saved.
+- **Why it can wait:** it only uses disk space. Deleting them needs the owner's yes.
+- **Where to look:** `remove_what_a_saved_video_no_longer_needs` in `src/agents/video/video_working_folder.py`, run for each ready video already in the video library.
+- **Done when:** each ready video's working folder has no `render/` or `mixed-audio.wav`, and every video still plays.
+
+### Old copies in Downloads are tidied
+- **What happens now:** videos saved before 24 December are also in `~/Downloads/Simone Videos`. The board no longer uses them.
+- **Why it can wait:** they are the owner's files; whether to keep them is the owner's call.
+- **Done when:** the owner has decided, and acted on it themselves.
+
+### A Download that fails stays on the board
+- **What happens now:** if a video's file is moved or blocked after its panel opened, clicking Download opens the API's error (raw JSON) in the tab, because the board and API are on different addresses.
+- **Why it can wait:** rare (the panel already hides Download when the file can't be opened); Back returns to the board.
+- **Where to look:** `frontend/src/board/VideoSection.tsx`; check the file first, or fetch it and save it from the board.
+- **Done when:** a failed Download shows the plain message under the button and the board stays open.
+
+### Publish says up front when the video can't be opened
+- **What happens now:** on a video Simone isn't allowed to open, Publish still asks for the Google sign-in and writes a paid post draft (about $0.02) before the review says it can't post.
+- **Why it can wait:** rare since the video library; small cost; posting itself is refused.
+- **Where to look:** the publish flow's first step in `frontend/src/publishing/` and the draft route in `src/core/api/post_routes.py`.
+- **Done when:** Publish on such a video says why at once, with no sign-in and no draft.
+
 ## Done
 
 - 2026-12-16: **Happy path first in the workflow.** Edge cases are marked now or later, the owner decides, and "later" goes in this file.
 - 2026-12-16: **Simone posts to YouTube.** Connect the channel, review the post and upload it from the board. The first real video was posted as private.
+- 2026-12-24: **Research around one main answer.** Research finds one main answer to the question, checks it, then researches again to make the brief rich; How X works videos draw animated diagrams.
+- 2026-12-24: **Published, Issues and notes on the board.** Posted videos move to Published; the owner can move any card to Issues (from the card or its panel), and failed research goes there by itself; each card has one note that can be marked addressed.
+- 2026-12-24: **Finished videos live in Simone's own video library.** The board plays from it, has Download, and says plainly when a file can't be opened; the 8 earlier videos were moved there.

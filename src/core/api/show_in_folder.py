@@ -18,6 +18,9 @@ __all__ = [
 ]
 
 MOVED_OR_DELETED = "The video file was moved or deleted"
+# The file is there, but this computer won't let the server read it (macOS can do this to files
+# in Downloads; December 2026).
+CANNOT_OPEN_VIDEO_FILE = "Simone isn't allowed to open the video file"
 NOT_ON_A_MAC = "Show in folder only works when Simone runs on a Mac"
 FINDER_FAILED = "Finder couldn't show the video"
 _REVEAL_TIMEOUT_SECONDS = 10.0
