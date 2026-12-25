@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Lint / format / types: `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy`
 - Frontend (in `frontend/`, pnpm): `pnpm dev` · `pnpm test` · `pnpm typecheck` · `pnpm lint` · `pnpm gen:api` (regenerates the API client from the server's OpenAPI)
 - Push prompt files to Langfuse: `uv run python -m scripts.push_prompts`
-- Full HD posts to Instagram need `cloudflared` (`brew install cloudflared`): it opens a temporary public link to the one video while Instagram downloads it. Without it a smaller copy is sent. Tests and the pretend Instagram never open a public link.
+- Full HD posts to Instagram need `cloudflared` (`brew install cloudflared`): it opens a temporary public link to the one video while Instagram downloads it. Without it nothing is posted there: never send a smaller or softer video to any platform (owner's rule). Tests and the pretend Instagram never open a public link.
 - Make a video from a board brief (server running): `uv run make_video <brief_id>`
 
 ## How the pieces fit
@@ -39,7 +39,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   - `DATABASE_URL=$TEST uv run alembic upgrade head`
   - Finished videos to publish: `uv run python -m tests.seed_finished_videos` (puts four topics with finished videos in `simone_test` and prints each video's file path; run it after the migration, as many times as needed, and only ever on the test database)
   - Pretend Google and YouTube (for the Connected accounts login): `uv run python -m tests.pretend_youtube --port 8002`
-  - Pretend Instagram: `uv run python -m tests.pretend_instagram --port 8003` (`GET /pretend/posts` lists what was published; `POST /pretend/next-three-uploads-fail` makes the next Post fail; `POST /pretend/next-link-fails` makes Simone send a smaller copy; `POST /pretend/next-publish-answer-is-lost` publishes but loses the answer)
+  - Pretend Instagram: `uv run python -m tests.pretend_instagram --port 8003` (`GET /pretend/posts` lists what was published; `POST /pretend/next-two-downloads-fail` makes the next Post fail; `POST /pretend/next-download-fails` makes Simone try a second link; `POST /pretend/next-publish-answer-is-lost` publishes but loses the answer)
   - API: `DATABASE_URL=$TEST SIMONE_PORT=8001 SIMONE_CORS_ORIGINS=http://localhost:5174 SIMONE_PRETEND_YOUTUBE_URL=http://127.0.0.1:8002 SIMONE_PRETEND_INSTAGRAM_URL=http://127.0.0.1:8003 INSTAGRAM_ACCESS_TOKEN=any-made-up-token YOUTUBE_CLIENT_ID=any-made-up-id YOUTUBE_CLIENT_SECRET=any-made-up-secret uv run simone` (with the test database, the login refuses to start without `SIMONE_PRETEND_YOUTUBE_URL`, so the real Google is never reached; without `SIMONE_PRETEND_INSTAGRAM_URL` Instagram shows as not connected)
   - Never publish to the real Instagram in a test: every reel there is public at once
   - Board: in `frontend/`, `VITE_SIMONE_API_URL=http://127.0.0.1:8001 pnpm dev --port 5174 --bypass-lock` (the lock otherwise refuses a second Vite while the owner's runs on :5173)

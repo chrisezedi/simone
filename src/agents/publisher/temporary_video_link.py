@@ -5,8 +5,7 @@ Instagram loses bigger files that are sent to it directly, but takes the full HD
 at an address nobody can guess, and Cloudflare's free ``cloudflared`` makes it reachable from the
 internet. Both stop when the ``with`` block ends.
 
-No link is never an error: the caller gets ``None``, the log says why, and a smaller copy is sent
-the old way instead.
+No link is never an exception: the caller gets ``None`` and the log says why.
 """
 
 import logging
@@ -175,6 +174,10 @@ class _OneVideoServer(ThreadingHTTPServer):
         self.video_path = video_path
         self.file_size = file_size
         self.secret_path = f"/{secrets.token_urlsafe(32)}.mp4"
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        """A visitor that hangs up is normal, so one quiet line instead of a stack trace."""
+        logger.warning("a download of the video was broken off")
 
 
 # --- making it reachable from the internet -------------------------------------------------------

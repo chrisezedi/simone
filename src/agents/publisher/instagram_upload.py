@@ -1,13 +1,14 @@
 """Post one finished video to Instagram as a reel, in two steps the caller can keep apart.
 
-1. ``prepare_reel_from_link`` or ``prepare_reel`` creates a container (Meta's word for a post that
-   isn't out yet), lets Instagram download the video or sends it the file, and waits until it is
-   processed. Nothing is public yet, so any failure here can be tried again.
+1. ``prepare_reel`` creates a container (Meta's word for a post that isn't out yet), lets Instagram
+   download the full HD video from a link, and waits until it is processed. Nothing is public yet,
+   so any failure here can be tried again. (Files sent to Instagram directly are often lost:
+   Meta's fault, seen live on 2026-12-25.)
 2. ``publish_reel`` is the only step that makes anything public. When its answer is lost,
    ``ask_if_published`` tells whether the reel went out, so it is never posted twice.
 
-Nothing here is sent again by itself. The access token goes only in headers; the token, the upload
-address (which works like a key) and Meta's own words are never logged.
+Nothing here is sent again by itself. The access token goes only in headers; the token, the video
+link (which works like a key) and Meta's own words are never logged.
 """
 
 import logging
@@ -16,7 +17,6 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from itertools import chain, count
-from pathlib import Path
 from typing import Literal
 
 import httpx2
@@ -35,17 +35,12 @@ from agents.publisher.instagram_request import (
 logger = logging.getLogger(__name__)
 
 QUESTION_TIMEOUT = httpx2.Timeout(30.0)
-# Meta answers the upload only after it has processed the whole file, so the read limit is long.
-FILE_TIMEOUT = httpx2.Timeout(connect=30.0, read=600.0, write=120.0, pool=30.0)
-# After the upload, Simone asks whether the reel is ready at these seconds, then once a minute,
-# and a last time when the most it waits is over.
+# Once Instagram has the link, Simone asks whether the reel is ready at these seconds, then once
+# a minute, and a last time when the most it waits is over.
 FIRST_SECONDS_TO_ASK_AT = (5, 10, 20, 30)
 SECONDS_BETWEEN_LATER_QUESTIONS = 60
 MOST_SECONDS_TO_WAIT_FOR_INSTAGRAM = 5 * 60
-# Whether a sent file arrived can only be asked about a file: for a reel that came by link Instagram
-# refuses the whole question (code 100, subcode 2207065; seen live, 2026-12-25).
 STATUS_FIELDS = "status_code,status"
-STATUS_FIELDS_FOR_A_SENT_FILE = f"{STATUS_FIELDS},video_status"
 META_ID = re.compile(r"[0-9]+")
 INSTAGRAM_WEBSITE = "https://www.instagram.com/"
 LONGEST_INSTAGRAM_MESSAGE = 200
@@ -58,18 +53,14 @@ UNKNOWN_CONTAINER_CODE = 100
 UNKNOWN_CONTAINER_SUBCODE = 33
 # Meta's "unknown error" and "temporary error": they never settle whether something happened.
 UNSETTLED_ERROR_CODES = frozenset({1, 2})
-# Not a real refusal: the reel can still finish after it (seen live, 2026-12-25).
-PROCESSING_FAILED_TYPE = "ProcessingFailedError"
 
 NOTHING_POSTED_TRY_AGAIN = "Nothing was posted. You can try again."
-FILE_UNREADABLE_REASON = f"The video file couldn't be read. {NOTHING_POSTED_TRY_AGAIN}"
+DOWNLOAD_FAILED_REASON = (
+    f"Instagram couldn't download the video in full HD. {NOTHING_POSTED_TRY_AGAIN}"
+)
 UNREACHABLE_REASON = f"Couldn't reach Instagram. {NOTHING_POSTED_TRY_AGAIN}"
 UNCLEAR_ANSWER_REASON = f"Instagram's answer wasn't clear. {NOTHING_POSTED_TRY_AGAIN}"
 TOOK_TOO_LONG_REASON = f"Instagram took too long to get the video ready. {NOTHING_POSTED_TRY_AGAIN}"
-PROCESSING_FAILED_REASON = (
-    "Instagram couldn't process the video. This is a known problem on Instagram's side, mostly "
-    f"with longer videos. {NOTHING_POSTED_TRY_AGAIN}"
-)
 DAILY_LIMIT_REASON = (
     "Instagram's daily posting limit is reached. Nothing was posted. Try again tomorrow."
 )
@@ -102,7 +93,7 @@ PUBLISHED_STATE_BY_STATUS: dict[str, PublishedState] = {
 class ReelToPost:
     """Exactly what goes to Instagram."""
 
-    video_path: Path
+    video_link: str = field(repr=False)  # works like a key while it is open
     caption: str  # the description with the credits line already under it
     has_ai_content: bool
 
@@ -128,9 +119,8 @@ class InstagramPostFailed:
 
 
 @dataclass(frozen=True)
-class InstagramLostTheFile:
-    """Instagram doesn't have the file, whatever else it says. Nothing is public, and sending a
-    light copy usually works (seen live, 2026-12-25)."""
+class InstagramCouldNotGetTheVideo:
+    """Nothing is public, and the same video by a new link may well work."""
 
     plain_reason: str
 
@@ -143,44 +133,10 @@ class PublishAnswerLost:
     plain_reason: str
 
 
-@dataclass(frozen=True)
-class _CreatedContainer:
-    """Where the file goes. The address works like a key, so it never shows when printed."""
-
-    container_id: str
-    upload_address: str = field(repr=False)
-
-
 class _CreateReply(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     id: str | None = None
-    uri: str | None = None
-
-
-class _UploadRefusal(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    type: str | None = None
-    message: str | None = None
-
-
-class _UploadRefusalReply(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    debug_info: _UploadRefusal | None = None
-
-
-class _UploadingPhase(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    status: str | None = None
-
-
-class _VideoStatus(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    uploading_phase: _UploadingPhase | None = None
 
 
 class _StatusReply(BaseModel):
@@ -188,13 +144,6 @@ class _StatusReply(BaseModel):
 
     status_code: str | None = None
     status: str | None = None
-    video_status: _VideoStatus | None = None
-
-    def says_the_file_never_arrived(self) -> bool:
-        """Can be true of a reel that is FINISHED (seen live, 2026-12-25)."""
-        if self.video_status is None or self.video_status.uploading_phase is None:
-            return False
-        return self.video_status.uploading_phase.status == "error"
 
 
 class _PublishReply(BaseModel):
@@ -217,30 +166,6 @@ def instagram_profile_address(username: str) -> str:
 # --- step 1: get the reel ready ------------------------------------------------------------------
 
 
-def prepare_reel_from_link(
-    reel: ReelToPost,
-    video_link: str,
-    *,
-    account: InstagramAccount,
-    addresses: InstagramAddresses,
-    access_token: str,
-    http_client: httpx2.Client,
-    sleep: Callable[[float], None] = time.sleep,
-) -> PreparedReel | InstagramPostFailed | InstagramLostTheFile:
-    """Let Instagram download the video itself, which it can do in full HD. The link has to work
-    until this returns. Makes nothing public."""
-    response = _ask_for_container(
-        reel, {"video_url": video_link}, account, addresses, access_token, http_client
-    )
-    if isinstance(response, InstagramPostFailed):
-        return response
-    reply = _read_create_reply(response)
-    if reply is None or reply.id is None:
-        logger.warning("Instagram: the answer held no usable container")
-        return InstagramPostFailed(UNCLEAR_ANSWER_REASON)
-    return _wait_until_ready(reply.id, STATUS_FIELDS, addresses, access_token, http_client, sleep)
-
-
 def prepare_reel(
     reel: ReelToPost,
     *,
@@ -249,58 +174,28 @@ def prepare_reel(
     access_token: str,
     http_client: httpx2.Client,
     sleep: Callable[[float], None] = time.sleep,
-) -> PreparedReel | InstagramPostFailed | InstagramLostTheFile:
-    """Send the video and wait until Instagram has it ready to publish. Makes nothing public."""
-    try:
-        file_size = reel.video_path.stat().st_size
-    except OSError:
-        return InstagramPostFailed(FILE_UNREADABLE_REASON)
-    container = _create_container(reel, account, addresses, access_token, http_client)
-    if isinstance(container, InstagramPostFailed):
-        return container
-    problem = _send_file(reel.video_path, file_size, container, access_token, http_client)
-    if problem is not None:
-        return problem
-    return _wait_until_ready(
-        container.container_id,
-        STATUS_FIELDS_FOR_A_SENT_FILE,
-        addresses,
-        access_token,
-        http_client,
-        sleep,
-    )
-
-
-def _create_container(
-    reel: ReelToPost,
-    account: InstagramAccount,
-    addresses: InstagramAddresses,
-    access_token: str,
-    http_client: httpx2.Client,
-) -> _CreatedContainer | InstagramPostFailed:
-    """A container that waits for the file."""
-    response = _ask_for_container(
-        reel, {"upload_type": "resumable"}, account, addresses, access_token, http_client
-    )
+) -> PreparedReel | InstagramPostFailed | InstagramCouldNotGetTheVideo:
+    """Let Instagram download the video and wait until it is ready to publish. The link has to
+    work until this returns. Makes nothing public."""
+    response = _ask_for_container(reel, account, addresses, access_token, http_client)
     if isinstance(response, InstagramPostFailed):
         return response
-    container = _container_from_answer(response)
-    if container is None or not _is_safe_upload_address(container.upload_address, addresses):
+    container_id = _container_id_from_answer(response)
+    if container_id is None:
         logger.warning("Instagram: the answer held no usable container")
         return InstagramPostFailed(UNCLEAR_ANSWER_REASON)
-    return container
+    return _wait_until_ready(container_id, addresses, access_token, http_client, sleep)
 
 
 def _ask_for_container(
     reel: ReelToPost,
-    how_the_video_comes: dict[str, str],
     account: InstagramAccount,
     addresses: InstagramAddresses,
     access_token: str,
     http_client: httpx2.Client,
 ) -> httpx2.Response | InstagramPostFailed:
     """Instagram's answer, or why it made no container."""
-    form = {"media_type": "REELS", **how_the_video_comes, "caption": reel.caption}
+    form = {"media_type": "REELS", "video_url": reel.video_link, "caption": reel.caption}
     if reel.has_ai_content:
         form["is_ai_generated"] = "true"
     response = ask_instagram(
@@ -319,98 +214,16 @@ def _ask_for_container(
     return response
 
 
-def _read_create_reply(response: httpx2.Response) -> _CreateReply | None:
+def _container_id_from_answer(response: httpx2.Response) -> str | None:
     if response.status_code != 200:
         return None
     try:
-        reply = _CreateReply.model_validate_json(response.content)
+        container_id = _CreateReply.model_validate_json(response.content).id
     except ValidationError:
         return None
-    return None if reply.id is None or META_ID.fullmatch(reply.id) is None else reply
-
-
-def _container_from_answer(response: httpx2.Response) -> _CreatedContainer | None:
-    reply = _read_create_reply(response)
-    if reply is None or reply.id is None or reply.uri is None:
+    if container_id is None or META_ID.fullmatch(container_id) is None:
         return None
-    return _CreatedContainer(container_id=reply.id, upload_address=reply.uri)
-
-
-def _is_safe_upload_address(address: str, addresses: InstagramAddresses) -> bool:
-    """The access token is sent there, so it must be Facebook itself (or the pretend Instagram)."""
-    try:
-        given = httpx2.URL(address)
-    except httpx2.InvalidURL:
-        return False
-    known = httpx2.URL(addresses.file_upload)
-    if (given.scheme, given.host, given.port) == (known.scheme, known.host, known.port):
-        return True
-    both_are_facebook = all(url.host.endswith(".facebook.com") for url in (given, known))
-    return given.scheme == "https" and both_are_facebook
-
-
-def _send_file(
-    video_path: Path,
-    file_size: int,
-    container: _CreatedContainer,
-    access_token: str,
-    http_client: httpx2.Client,
-) -> InstagramPostFailed | InstagramLostTheFile | None:
-    """Stream the file from disk. Gives a problem only when Instagram clearly has no use for the
-    file or never got it. ``None`` means the reel's status will tell, also after a lost answer."""
-    try:
-        with video_path.open("rb") as video_file:
-            response = http_client.post(
-                container.upload_address,
-                content=video_file,  # read in small pieces; its size becomes Content-Length
-                headers={
-                    "Authorization": f"OAuth {access_token}",
-                    "offset": "0",
-                    "file_size": str(file_size),
-                },
-                timeout=FILE_TIMEOUT,
-                follow_redirects=False,
-            )
-    except (httpx2.ReadTimeout, httpx2.ReadError, httpx2.RemoteProtocolError):
-        logger.warning("Instagram: the answer to the file was lost; asking for the status instead")
-        return None
-    except httpx2.TransportError:
-        logger.warning("Instagram: the file couldn't be sent")
-        return InstagramPostFailed(UNREACHABLE_REASON)
-    except OSError:
-        logger.warning("Instagram: the video file couldn't be read")
-        return InstagramPostFailed(FILE_UNREADABLE_REASON)
-    return _read_upload_answer(response, access_token)
-
-
-def _read_upload_answer(
-    response: httpx2.Response, access_token: str
-) -> InstagramPostFailed | InstagramLostTheFile | None:
-    """Why the file was refused or lost, or None when it wasn't or the answer doesn't settle it.
-    The upload address words its refusals in its own way (``debug_info``)."""
-    if response.status_code == 200:
-        return None
-    details = _upload_refusal_details(response)
-    logger.warning(
-        "Instagram: sending the file failed, status=%s type=%s", response.status_code, details.type
-    )
-    if is_token_refused(response):
-        return InstagramPostFailed(TOKEN_REFUSED_REASON)
-    if is_clear_refusal(response):
-        return _refusal(response, access_token)
-    if not 400 <= response.status_code < 500 or details.type is None:
-        return None
-    if details.type == PROCESSING_FAILED_TYPE:
-        return InstagramLostTheFile(PROCESSING_FAILED_REASON)
-    return InstagramPostFailed(_refused_video_reason(details.message, access_token))
-
-
-def _upload_refusal_details(response: httpx2.Response) -> _UploadRefusal:
-    try:
-        reply = _UploadRefusalReply.model_validate_json(response.content)
-    except ValidationError:
-        return _UploadRefusal()
-    return reply.debug_info or _UploadRefusal()
+    return container_id
 
 
 def _waits_between_questions() -> Iterator[int]:
@@ -430,32 +243,27 @@ def _waits_between_questions() -> Iterator[int]:
 
 def _wait_until_ready(
     container_id: str,
-    status_fields: str,
     addresses: InstagramAddresses,
     access_token: str,
     http_client: httpx2.Client,
     sleep: Callable[[float], None],
-) -> PreparedReel | InstagramPostFailed | InstagramLostTheFile:
+) -> PreparedReel | InstagramPostFailed | InstagramCouldNotGetTheVideo:
     """Ask now and then until Instagram has processed the video. A question that gets no clear
     answer counts as "not ready yet"."""
     for seconds in _waits_between_questions():
         sleep(seconds)
-        response = _ask_for_status(
-            container_id, status_fields, addresses, access_token, http_client
-        )
+        response = _ask_for_status(container_id, addresses, access_token, http_client)
         if response is None:
             continue
         if is_clear_refusal(response):
             return _refusal(response, access_token)
         reply = _status_from_answer(response)
-        if reply.says_the_file_never_arrived():
-            logger.warning("Instagram: the file never arrived, status=%s", reply.status_code)
-            return InstagramLostTheFile(PROCESSING_FAILED_REASON)
         if reply.status_code == "FINISHED":
             return PreparedReel(container_id)
         if reply.status_code in ("ERROR", "EXPIRED"):
+            # Meta's status holds only an error number here, such as 2207077: no video arrived.
             logger.warning("Instagram: the reel ended as %s", reply.status_code)
-            return InstagramPostFailed(_refused_video_reason(reply.status, access_token))
+            return InstagramCouldNotGetTheVideo(DOWNLOAD_FAILED_REASON)
     logger.warning("Instagram: the reel wasn't ready in time")
     return InstagramPostFailed(TOOK_TOO_LONG_REASON)
 
@@ -550,7 +358,7 @@ def ask_if_published(
 ) -> PublishedState:
     """Whether a container's reel is public. Anything but a clear answer is "unknown", because a
     wrong "not_published" would post the video twice."""
-    response = _ask_for_status(container_id, STATUS_FIELDS, addresses, access_token, http_client)
+    response = _ask_for_status(container_id, addresses, access_token, http_client)
     if response is None:
         return "unknown"
     if _is_unknown_container(response):
@@ -574,7 +382,6 @@ def _is_unknown_container(response: httpx2.Response) -> bool:
 
 def _ask_for_status(
     container_id: str,
-    status_fields: str,
     addresses: InstagramAddresses,
     access_token: str,
     http_client: httpx2.Client,
@@ -583,7 +390,7 @@ def _ask_for_status(
         "reading the reel's status",
         "GET",
         f"{addresses.graph}/{container_id}",
-        query={"fields": status_fields},
+        query={"fields": STATUS_FIELDS},
         access_token=access_token,
         http_client=http_client,
         timeout=QUESTION_TIMEOUT,

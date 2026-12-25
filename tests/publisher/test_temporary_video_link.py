@@ -77,7 +77,7 @@ def test_nothing_but_the_video_can_be_reached_and_the_link_cannot_be_guessed(
 
 
 def test_only_the_real_instagram_gets_a_public_link() -> None:
-    pretend = InstagramAddresses("http://127.0.0.1:8003/v27.0", "http://127.0.0.1:8003/upload")
+    pretend = InstagramAddresses("http://127.0.0.1:8003/v27.0")
     assert choose_link_opener(REAL_INSTAGRAM_ADDRESSES) is open_public_link
     assert choose_link_opener(pretend) is open_link_on_this_computer
 

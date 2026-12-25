@@ -13,17 +13,12 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlmodel import Session
 
-from agents.publisher import post_to_instagram_job
+from agents.publisher import instagram_file, post_to_instagram_job
 from agents.publisher.instagram_account import InstagramAccount
 from agents.publisher.instagram_addresses import REAL_INSTAGRAM_ADDRESSES
-from agents.publisher.instagram_file import (
-    COPY_SIZES_IN_SENDING_ORDER,
-    CopySize,
-    make_instagram_copy,
-)
 from agents.publisher.instagram_upload import (
     DAILY_LIMIT_REASON,
-    PROCESSING_FAILED_REASON,
+    DOWNLOAD_FAILED_REASON,
     PUBLISH_ANSWER_LOST_REASON,
     UNREACHABLE_REASON,
     PublishedReel,
@@ -32,6 +27,8 @@ from agents.publisher.post_to_instagram_job import (
     COPY_FAILED_REASON,
     EARLIER_TRY_ON_ANOTHER_ACCOUNT_REASON,
     EARLIER_TRY_UNKNOWN_REASON,
+    MOST_DOWNLOAD_TRIES,
+    NO_LINK_REASON,
     SECONDS_BEFORE_ASKING_AGAIN,
     WENT_WRONG_BEFORE_PUBLISHING,
     WENT_WRONG_WHILE_PUBLISHING,
@@ -39,6 +36,7 @@ from agents.publisher.post_to_instagram_job import (
     post_to_instagram,
 )
 from agents.publisher.temporary_video_link import OpenVideoLink, open_link_on_this_computer
+from agents.video.media_checks import probe_media
 from core.db.connection import session_factory
 from core.db.post_deliveries_repo import (
     DeliveryRecord,
@@ -71,7 +69,7 @@ class InstagramJobHarness:
         self.video_path = video_path
         self.pretend = TestClient(create_pretend_instagram())
         self.transport = WatchedInstagramTransport(self.pretend)
-        self.open_video_link: OpenVideoLink = no_link
+        self.open_video_link: OpenVideoLink = open_link_on_this_computer
         self.waits: list[float] = []
         self.on_wait: Callable[[float], None] = lambda seconds: None
         self.brief_id = make_post(session, credits_line="Photos credited.", has_ai_content=True)
@@ -113,16 +111,11 @@ class InstagramJobHarness:
 
     def make_ready_container(self) -> str:
         """A container that is FINISHED but not published."""
-        created = self.pretend.post(
-            f"/v27.0/{PRETEND_ACCOUNT_ID}/media",
-            data={"media_type": "REELS", "upload_type": "resumable", "caption": "earlier"},
-            headers=GRAPH,
-        ).json()
-        self.pretend.post(
-            f"/ig-api-upload/v27.0/{created['id']}",
-            content=b"x",
-            headers={"Authorization": "OAuth t", "offset": "0", "file_size": "1"},
-        )
+        with open_link_on_this_computer(self.video_path) as video_link:
+            form = {"media_type": "REELS", "video_url": str(video_link), "caption": "earlier"}
+            created = self.pretend.post(
+                f"/v27.0/{PRETEND_ACCOUNT_ID}/media", data=form, headers=GRAPH
+            ).json()
         return str(created["id"])
 
     def publish_container(self, container_id: str) -> None:
@@ -196,18 +189,15 @@ def test_a_youtube_delivery_of_the_same_post_is_never_touched(job: InstagramJobH
 # --- the full HD video, by link ----------------------------------------------------------------
 
 
-def test_instagram_downloads_the_full_hd_video_and_no_smaller_copy_is_sent(
+def test_instagram_downloads_the_full_hd_video_itself(
     job: InstagramJobHarness,
 ) -> None:
-    job.open_video_link = open_link_on_this_computer
-
     delivery = job.run(job.start())
 
     (reel,) = job.published()
-    assert (reel["came_by_link"], reel["received_bytes"]) == (True, job.video_path.stat().st_size)
+    assert reel["received_bytes"] == job.video_path.stat().st_size
     assert (reel["caption"], reel["is_ai_generated"]) == ("D\n\nPhotos credited.", True)
     assert (delivery.status, delivery.address) == ("posted", reel["address"])
-    assert not any(path.startswith("/ig-api-upload/") for path in job.transport.paths)
 
 
 def test_the_link_is_closed_before_the_reel_is_published(job: InstagramJobHarness) -> None:
@@ -227,40 +217,6 @@ def test_the_link_is_closed_before_the_reel_is_published(job: InstagramJobHarnes
     job.transport.before_request = notice_publishing
     job.run(job.start())
     assert events == ["closed", "published"]
-
-
-def test_when_instagram_cannot_use_the_link_a_smaller_copy_is_posted_once(
-    job: InstagramJobHarness,
-) -> None:
-    job.open_video_link = open_link_on_this_computer
-    job.pretend.post("/pretend/next-link-fails")
-
-    assert job.run(job.start()).status == "posted"
-
-    (reel,) = job.published()
-    assert reel["came_by_link"] is False
-
-
-def test_a_link_that_goes_wrong_unexpectedly_still_leaves_the_smaller_copy(
-    job: InstagramJobHarness,
-) -> None:
-    def broken_link(video_path: Path) -> AbstractContextManager[str | None]:
-        raise RuntimeError("odd")
-
-    job.open_video_link = broken_link
-    assert job.run(job.start()).status == "posted"
-    assert len(job.published()) == 1
-
-
-def test_a_reel_sent_by_link_is_found_after_a_lost_publish_answer(
-    job: InstagramJobHarness,
-) -> None:
-    job.open_video_link = open_link_on_this_computer
-    job.pretend.post("/pretend/next-publish-answer-is-lost")
-    assert job.run(job.start()).status == "failed"
-
-    assert job.run(job.start()).status == "posted"
-    assert len(job.published()) == 1
 
 
 # --- a lost publish answer ---------------------------------------------------------------------
@@ -376,92 +332,75 @@ def test_another_account_cannot_answer_for_the_earlier_one_so_nothing_is_sent(
 # --- clear failures ----------------------------------------------------------------------------
 
 
-def lose_the_file(
-    job: InstagramJobHarness, times: int, ending: str = "failed-and-never-finishes"
-) -> None:
-    """Instagram loses the next ``times`` files: it answers "processing failed"."""
-    uploads_seen: list[str] = []
-
-    def lose_it(path: str) -> None:
-        if path.startswith("/ig-api-upload/"):
-            uploads_seen.append(path)
-            if len(uploads_seen) <= times:
-                job.pretend.post(f"/pretend/next-upload-answers-{ending}")
-
-    job.transport.before_request = lose_it
-
-
 def how_many_requests(job: InstagramJobHarness, ending: str) -> int:
     return sum(path.endswith(ending) for path in job.transport.paths)
 
 
-def test_a_file_lost_three_times_is_one_failure_that_names_the_known_problem(
+def test_a_big_video_is_posted_as_a_copy_with_the_same_width_and_height(
+    job: InstagramJobHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(instagram_file, "MOST_BYTES_SENT_AS_IT_IS", 10)
+    sizes: list[tuple[int | None, int | None]] = []
+
+    @contextmanager
+    def look_at_the_video(video_path: Path) -> Iterator[str | None]:
+        assert video_path != job.video_path
+        probed = probe_media(video_path)
+        picture = None if probed is None else probed.first_stream("video")
+        assert picture is not None
+        sizes.append((picture.width, picture.height))
+        with open_link_on_this_computer(video_path) as link:
+            yield link
+
+    job.open_video_link = look_at_the_video
+    assert job.run(job.start()).status == "posted"
+    assert sizes == [(90, 160)]  # the made-up video's own size
+
+
+def test_a_download_that_fails_once_is_tried_again_with_a_new_link(
     job: InstagramJobHarness,
 ) -> None:
-    lose_the_file(job, times=3)
+    job.pretend.post("/pretend/next-download-fails")
+    assert job.run(job.start()).status == "posted"
+    assert (how_many_requests(job, "/media"), len(job.published())) == (2, 1)
+
+
+def test_when_full_hd_does_not_get_through_nothing_is_posted(job: InstagramJobHarness) -> None:
+    job.pretend.post("/pretend/next-two-downloads-fail")
 
     delivery = job.run(job.start())
 
-    assert (delivery.status, delivery.failure_reason) == ("failed", PROCESSING_FAILED_REASON)
+    assert (delivery.status, delivery.failure_reason) == ("failed", DOWNLOAD_FAILED_REASON)
     assert delivery.instagram_container_id is None
-    assert how_many_requests(job, "/media") == len(COPY_SIZES_IN_SENDING_ORDER) == 3
+    assert how_many_requests(job, "/media") == MOST_DOWNLOAD_TRIES == 2
+    assert how_many_requests(job, "/media_publish") == 0
     assert job.published() == []
 
 
-def test_a_lost_file_that_instagram_calls_finished_is_never_published(
-    job: InstagramJobHarness,
-) -> None:
-    lose_the_file(job, times=3, ending="failed-but-finishes")
-
+def test_without_a_link_nothing_is_sent_and_the_reason_says_so(job: InstagramJobHarness) -> None:
+    job.open_video_link = no_link
     delivery = job.run(job.start())
-
-    assert (delivery.status, delivery.failure_reason) == ("failed", PROCESSING_FAILED_REASON)
-    assert how_many_requests(job, "/media_publish") == 0
-
-
-@pytest.mark.parametrize("times", [1, 2])
-def test_after_a_lost_file_a_lighter_copy_is_sent_and_published_exactly_once(
-    job: InstagramJobHarness, monkeypatch: pytest.MonkeyPatch, times: int
-) -> None:
-    sizes_made: list[CopySize] = []
-
-    def make_and_remember(video_path: Path, folder: Path, size: CopySize) -> Path | None:
-        sizes_made.append(size)
-        return make_instagram_copy(video_path, folder, size)
-
-    monkeypatch.setattr(
-        "agents.publisher.post_to_instagram_job.make_instagram_copy", make_and_remember
-    )
-    lose_the_file(job, times)
-
-    delivery = job.run(job.start())
-
-    assert delivery.status == "posted"
-    assert how_many_requests(job, "/media") == times + 1
-    assert how_many_requests(job, "/media_publish") == 1
-    assert sizes_made == list(COPY_SIZES_IN_SENDING_ORDER[: times + 1])
-    assert len(job.published()) == 1
+    assert (delivery.status, delivery.failure_reason) == ("failed", NO_LINK_REASON)
+    assert job.transport.paths == []
 
 
-def test_any_other_failure_to_get_ready_is_not_tried_again_by_itself(
-    job: InstagramJobHarness,
-) -> None:
+def test_a_link_that_goes_wrong_unexpectedly_posts_nothing(job: InstagramJobHarness) -> None:
+    def broken_link(video_path: Path) -> AbstractContextManager[str | None]:
+        raise RuntimeError("odd")
+
+    job.open_video_link = broken_link
+    assert job.run(job.start()).failure_reason == WENT_WRONG_BEFORE_PUBLISHING
+    assert job.published() == []
+
+
+def test_a_lost_connection_is_not_tried_again_by_itself(job: InstagramJobHarness) -> None:
     def lose_the_connection(path: str) -> None:
-        if path.startswith("/ig-api-upload/"):
-            raise httpx2.ConnectError("no connection")
+        raise httpx2.ConnectError("no connection")
 
     job.transport.before_request = lose_the_connection
     delivery = job.run(job.start())
     assert (delivery.status, delivery.failure_reason) == ("failed", UNREACHABLE_REASON)
     assert how_many_requests(job, "/media") == 1
-
-
-def test_a_file_whose_processing_ends_in_an_error_is_sent_again_too(
-    job: InstagramJobHarness,
-) -> None:
-    job.pretend.post("/pretend/next-upload-fails")
-    assert job.run(job.start()).status == "posted"
-    assert (how_many_requests(job, "/media"), len(job.published())) == (2, 1)
 
 
 def test_a_copy_that_cannot_be_made_sends_nothing(job: InstagramJobHarness, tmp_path: Path) -> None:

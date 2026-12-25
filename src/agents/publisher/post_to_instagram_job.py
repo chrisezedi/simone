@@ -6,9 +6,9 @@ Publishing is the only step that makes anything public, so everything here prote
    Instagram about that container first. Published: save it as posted and send nothing. No clear
    answer: send nothing and say so. Not published is believed only when a second question half a
    minute later says the same, because a publish may still be going through.
-2. Let Instagram download the full HD video from a link that works only meanwhile. When that
-   doesn't work, whatever the reason, send a small copy instead; when Instagram loses it, a light
-   copy, twice at most. Nothing is public yet.
+2. Let Instagram download the full HD video from a link that works only meanwhile, and try once
+   more with a new link when it couldn't. Never a smaller or softer video: when full HD doesn't
+   get through, nothing is posted. Nothing is public yet.
 3. Save the container's id, and publish, once, only when that was saved. Whatever the answer, and
    when the server stops, the id stays saved, so the next try starts at step 1.
 
@@ -27,9 +27,9 @@ import httpx2
 from agents.publisher.description_to_send import description_with_credits
 from agents.publisher.instagram_account import InstagramAccount
 from agents.publisher.instagram_addresses import InstagramAddresses
-from agents.publisher.instagram_file import COPY_SIZES_IN_SENDING_ORDER, make_instagram_copy
+from agents.publisher.instagram_file import full_hd_file_for_instagram
 from agents.publisher.instagram_upload import (
-    InstagramLostTheFile,
+    InstagramCouldNotGetTheVideo,
     InstagramPostFailed,
     PreparedReel,
     PublishedReel,
@@ -38,7 +38,6 @@ from agents.publisher.instagram_upload import (
     ask_if_published,
     instagram_profile_address,
     prepare_reel,
-    prepare_reel_from_link,
     publish_reel,
 )
 from agents.publisher.save_posting_result import save_posted, save_posting_failure
@@ -55,6 +54,7 @@ from core.db.posts_repo import PostRecord
 logger = logging.getLogger(__name__)
 
 SECONDS_BEFORE_ASKING_AGAIN = 30.0
+MOST_DOWNLOAD_TRIES = 2
 
 ASKS_INSTAGRAM_FIRST = "Press Post again: Simone asks Instagram first and won't post it twice."
 STOPPED_BEFORE_PUBLISHING = (
@@ -70,6 +70,10 @@ WENT_WRONG_WHILE_PUBLISHING = (
 )
 COPY_FAILED_REASON = (
     "Simone couldn't get the video file ready for Instagram. Nothing was posted. You can try again."
+)
+NO_LINK_REASON = (
+    "Simone couldn't open the link Instagram needs to download the video in full HD. Nothing was "
+    "posted. Check your internet and that cloudflared is installed, then try again."
 )
 EARLIER_TRY_UNKNOWN_REASON = (
     "Instagram couldn't say whether the earlier try was posted, so nothing was sent this time. "
@@ -211,77 +215,47 @@ class _InstagramJob:
     # --- 2. get the reel ready ---------------------------------------------------------------
 
     def _prepare(self) -> PreparedReel | _NotPosted:
-        """Full HD by link first, else a smaller copy."""
-        return self._prepare_full_hd_by_link() or self._prepare_smaller_copy()
-
-    def _prepare_full_hd_by_link(self) -> PreparedReel | None:
-        """None whenever it doesn't work out: nothing is public, so a smaller copy can be sent. A
-        problem that isn't about the link, such as a refused token, comes back then."""
-        try:
-            with self.open_video_link(self.posting_order.video_path) as video_link:
-                if video_link is None:
-                    return None
-                prepared = prepare_reel_from_link(
-                    self._reel(self.posting_order.video_path),
-                    video_link,
-                    account=self.posting_order.account,
-                    addresses=self.posting_order.addresses,
-                    access_token=self.posting_order.access_token,
-                    http_client=self.http_client,
-                    sleep=self.sleep,
-                )
-        except Exception as error:
-            self._log_unexpected(error)
-            return None
-        if isinstance(prepared, PreparedReel):
-            return prepared
-        logger.warning("Instagram couldn't use the link, so a smaller copy is sent")
-        return None
-
-    def _prepare_smaller_copy(self) -> PreparedReel | _NotPosted:
-        """The copies live in a folder of their own that is removed whatever happens."""
+        """Full HD or nothing. The folder for a copy is removed whatever happens."""
         with tempfile.TemporaryDirectory(
             prefix="simone-instagram-", ignore_cleanup_errors=True
         ) as folder:
-            prepared = self._send_copies_until_one_arrives(Path(folder))
+            full_hd_path = full_hd_file_for_instagram(self.posting_order.video_path, Path(folder))
+            if full_hd_path is None:
+                return _NotPosted(COPY_FAILED_REASON)
+            prepared = self._try_downloads(full_hd_path)
         return prepared if isinstance(prepared, PreparedReel) else _NotPosted(prepared.plain_reason)
 
-    def _send_copies_until_one_arrives(
-        self, folder: Path
-    ) -> PreparedReel | InstagramPostFailed | InstagramLostTheFile:
-        """Only a lost file is sent again, as a new upload. Any other ending is final."""
-        prepared: PreparedReel | InstagramPostFailed | InstagramLostTheFile
-        for size in COPY_SIZES_IN_SENDING_ORDER:
-            copy_path = make_instagram_copy(self.posting_order.video_path, folder, size)
-            if copy_path is None:
-                return InstagramPostFailed(COPY_FAILED_REASON)
-            prepared = self._send(copy_path)
-            if not isinstance(prepared, InstagramLostTheFile):
-                return prepared
-            logger.warning(
-                "Instagram lost the copy that is %d wide (at most %d bytes)",
-                size.width,
-                size.most_bytes,
-            )
+    def _try_downloads(
+        self, full_hd_path: Path
+    ) -> PreparedReel | InstagramPostFailed | InstagramCouldNotGetTheVideo:
+        """Only a video that didn't arrive is tried again. Any other ending is final."""
+        prepared = self._let_instagram_download(full_hd_path)
+        for _ in range(MOST_DOWNLOAD_TRIES - 1):
+            if not isinstance(prepared, InstagramCouldNotGetTheVideo):
+                break
+            logger.warning("Instagram didn't get the full HD video; trying a new link")
+            prepared = self._let_instagram_download(full_hd_path)
         return prepared
 
-    def _reel(self, video_path: Path) -> ReelToPost:
+    def _let_instagram_download(
+        self, full_hd_path: Path
+    ) -> PreparedReel | InstagramPostFailed | InstagramCouldNotGetTheVideo:
         post = self.posting_order.post
-        return ReelToPost(
-            video_path=video_path,
-            caption=description_with_credits(post.description, post.credits_line),
-            has_ai_content=post.has_ai_content,
-        )
-
-    def _send(self, copy_path: Path) -> PreparedReel | InstagramPostFailed | InstagramLostTheFile:
-        return prepare_reel(
-            self._reel(copy_path),
-            account=self.posting_order.account,
-            addresses=self.posting_order.addresses,
-            access_token=self.posting_order.access_token,
-            http_client=self.http_client,
-            sleep=self.sleep,
-        )
+        with self.open_video_link(full_hd_path) as video_link:
+            if video_link is None:
+                return InstagramCouldNotGetTheVideo(NO_LINK_REASON)
+            return prepare_reel(
+                ReelToPost(
+                    video_link=video_link,
+                    caption=description_with_credits(post.description, post.credits_line),
+                    has_ai_content=post.has_ai_content,
+                ),
+                account=self.posting_order.account,
+                addresses=self.posting_order.addresses,
+                access_token=self.posting_order.access_token,
+                http_client=self.http_client,
+                sleep=self.sleep,
+            )
 
     # --- 3. publish it -----------------------------------------------------------------------
 

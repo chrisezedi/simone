@@ -17,7 +17,6 @@ PRETEND_INSTAGRAM = {"SIMONE_PRETEND_INSTAGRAM_URL": "http://127.0.0.1:8003"}
 def test_the_real_addresses_are_used_when_no_pretend_address_is_set() -> None:
     assert choose_instagram_addresses(load_settings(REQUIRED)) == InstagramAddresses(
         graph="https://graph.facebook.com/v27.0",
-        file_upload="https://rupload.facebook.com/ig-api-upload/v27.0",
     )
 
 
@@ -25,7 +24,6 @@ def test_the_pretend_address_gets_the_same_paths_even_with_the_test_database() -
     settings = load_settings({**REQUIRED, **TEST_DATABASE, **PRETEND_INSTAGRAM})
     assert choose_instagram_addresses(settings) == InstagramAddresses(
         graph="http://127.0.0.1:8003/v27.0",
-        file_upload="http://127.0.0.1:8003/ig-api-upload/v27.0",
     )
 
 

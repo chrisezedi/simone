@@ -16,7 +16,7 @@ from sqlmodel import Session
 from agents.publisher.instagram_connection import SENTENCE_FOR_NO_ACCOUNT, WhyInstagramUnavailable
 from agents.publisher.instagram_upload import (
     DAILY_LIMIT_REASON,
-    PROCESSING_FAILED_REASON,
+    DOWNLOAD_FAILED_REASON,
     PUBLISH_ANSWER_LOST_REASON,
 )
 from agents.publisher.post_to_instagram_job import (
@@ -199,7 +199,6 @@ def test_one_press_puts_the_video_on_both_and_the_card_gets_both_links(
     assert reel["caption"] == f"On screen text.\n\n{CC_BY_CREDITS_LINE}"
     assert reel["is_ai_generated"] is True
     # The full HD video itself, not a smaller copy.
-    assert reel["came_by_link"] is True
     assert reel["received_bytes"] == vertical_video_file.stat().st_size
     card = card_of(ph, brief_id)
     youtube_address = f"https://www.youtube.com/shorts/{upload['id']}"
@@ -308,13 +307,13 @@ def test_a_landscape_video_can_go_to_instagram_but_not_to_youtube(
 def test_when_instagram_fails_youtube_keeps_its_link_and_only_instagram_is_tried_again(
     ph: PostHarness, vertical_video_file: Path
 ) -> None:
-    ph.harness.pretend_instagram.post("/pretend/next-three-uploads-fail")
+    ph.harness.pretend_instagram.post("/pretend/next-two-downloads-fail")
     brief_id = ph.ready_post(video_path=vertical_video_file)
 
     post_and_wait(ph, brief_id)
 
     assert deliveries(ph, brief_id) == {"youtube": "posted", "instagram": "failed"}
-    assert ph.account(brief_id, "instagram")["failure_reason"] == PROCESSING_FAILED_REASON
+    assert ph.account(brief_id, "instagram")["failure_reason"] == DOWNLOAD_FAILED_REASON
     assert ph.account(brief_id, "youtube")["address"]
     assert card_of(ph, brief_id)["column"] == "published"
 
@@ -326,7 +325,7 @@ def test_when_instagram_fails_youtube_keeps_its_link_and_only_instagram_is_tried
 def test_a_youtube_upload_that_may_have_arrived_is_marked_and_never_sent_with_instagrams_retry(
     ph: PostHarness, vertical_video_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ph.harness.pretend_instagram.post("/pretend/next-three-uploads-fail")
+    ph.harness.pretend_instagram.post("/pretend/next-two-downloads-fail")
     brief_id = ph.ready_post(video_path=vertical_video_file)
     real_handle = ph.harness.transport.handle_request
 

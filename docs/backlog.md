@@ -81,16 +81,10 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - **Done when:** Facebook is a third tick under Where to post, and a finished video arrives there.
 
 ### Stopping Simone while Instagram downloads the video
-- **What happens now:** Ctrl+C also stops `cloudflared`, so Simone waits up to 5 minutes and then posts the smaller copy. After a crash, `cloudflared` can keep running with nothing behind it.
+- **What happens now:** Ctrl+C also stops `cloudflared`, so Instagram can't finish the download, Simone waits for it to give up and nothing is posted. After a crash, `cloudflared` can keep running with nothing behind it.
 - **Why it can wait:** it has to happen in the middle of a post, and nothing is posted twice.
 - **Where to look:** `_run_cloudflared` in `src/agents/publisher/temporary_video_link.py`.
 - **Done when:** stopping Simone lets the download finish, and no `cloudflared` is left behind.
-
-### The card says when Instagram got the smaller copy
-- **What happens now:** Instagram downloads the full HD video from a temporary link. When that doesn't work (no `cloudflared`, no internet address from Cloudflare, Instagram can't use the link), a softer copy is posted and only the server's log says so.
-- **Why it can wait:** the video is still posted, and the link worked when it was tried for real.
-- **Where to look:** `_prepare_full_hd_by_link` in `src/agents/publisher/post_to_instagram_job.py`. If it happens often, use online storage (such as Cloudflare R2) instead of `cloudflared`.
-- **Done when:** the card says that a smaller copy was sent.
 
 ### I can connect Instagram with a button
 - **What happens now:** the owner makes an access token on Meta's site and puts it in `.env` as `INSTAGRAM_ACCESS_TOKEN`.
@@ -121,12 +115,6 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - **Why it can wait:** it is only slower.
 - **Where to look:** `submit_posting_job` in `src/core/api/app.py`.
 - **Done when:** a post starts at once while two researches run.
-
-### A lighter copy is sent when Instagram goes quiet too
-- **What happens now:** a lighter copy is sent only after Instagram answers "processing failed". If the answer itself is lost and the video never gets ready, Simone waits 5 minutes and gives up.
-- **Why it can wait:** nothing is posted, and Post can be pressed again.
-- **Where to look:** `_wait_until_ready` in `src/agents/publisher/instagram_upload.py`.
-- **Done when:** that case also tries the lighter copies.
 
 ### An Instagram upload that can't be found is treated with care
 - **What happens now:** after a lost publish answer, "no such upload" from Instagram counts as not posted. Meta may give the same answer (code 100, subcode 33) to a token that isn't allowed to see it, so a new token from another app could lead to a second reel.
@@ -309,5 +297,6 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - 2026-12-24: **Research around one main answer.** Research finds one main answer to the question, checks it, then researches again to make the brief rich; How X works videos draw animated diagrams.
 - 2026-12-24: **Published, Issues and notes on the board.** Posted videos move to Published; the owner can move any card to Issues (from the card or its panel), and failed research goes there by itself; each card has one note that can be marked addressed.
 - 2026-12-24: **Finished videos live in Simone's own video library.** The board plays from it, has Download, and says plainly when a file can't be opened; the 8 earlier videos were moved there.
-- 2026-12-25: **One Post button for YouTube and Instagram.** A finished video goes to every ticked account; Instagram gets the full HD video through a temporary link, or a smaller copy when that fails.
+- 2026-12-25: **One Post button for YouTube and Instagram.** A finished video goes to every ticked account; Instagram gets the full HD video through a temporary link.
+- 2026-12-25: **Instagram gets full HD or nothing.** The small, soft copies are gone; a big video gets a lighter full HD copy, and when it doesn't get through the card says why.
 - 2026-12-25: **A tidier board with pictures.** Finished videos show a picture on their card, empty stages fold to strips, cards say less, and time per stage is in the panel.

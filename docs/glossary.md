@@ -114,7 +114,7 @@ Domain terms used in this project. Updated as new concepts are introduced.
 - **Delivery:** how sending one post to one platform is going, or went: posting, posted (with its link) or failed (with the reason). At most one per post and platform.
 - **Container:** Instagram's word for a reel it has received but not made public. Publishing it is the only step anyone can see.
 - **Temporary video link:** a public web address for one finished video, open only while Instagram downloads it in full HD during a post. The video stays on this computer; Cloudflare's free `cloudflared` makes it reachable. Nobody can guess the address, and it stops working before the reel is published.
-- **Instagram copy:** a temporary, smaller copy (720 wide, about 6 MB) sent to Instagram only when the temporary video link doesn't work, because Instagram loses bigger files sent to it directly. When it is lost, Simone sends a lighter one (540 wide, about 3 MB), at most twice. The finished video itself is never changed.
+- **Full HD copy:** a temporary, lighter file of a finished video over 60 MB, with the same width and height and no difference anyone can see, because Instagram gives up on downloads that take too long. It is never smaller or softer: when full HD doesn't get through, nothing is posted. The finished video itself is never changed.
 - **Pretend Instagram:** the local stand-in for Instagram used in tests.
 - **Draft:** the title and description Simone writes for a post. A post can have many drafts over time (Write again); a new draft replaces the text only once it is finished, and a failed one leaves the old text.
 - **Review panel:** where the owner checks and edits a draft before posting it.
