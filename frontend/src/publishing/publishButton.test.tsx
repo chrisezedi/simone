@@ -3,28 +3,31 @@ import userEvent from "@testing-library/user-event"
 import { delay, HttpResponse } from "msw"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { PUBLISH_WAIT_MS } from "@/api/postDraft"
+import { REQUEST_TIMEOUT_MS } from "@/api/timeout"
 import { BoardPage } from "@/board/BoardPage"
-import { samplePost } from "@/mocks/fixtures"
-import { GOOGLE_TRIP_STOPPED_WAIT_MS } from "./useCreatePublishFlow"
+import {
+  cardDelivery,
+  SAMPLE_INSTAGRAM_ADDRESS,
+  samplePost,
+} from "@/mocks/fixtures"
 import { advance } from "@/test/fakeTime"
 import { renderWithQuery } from "@/test/renderBoard"
 import {
-  loginNeeded,
   OTHER_VIDEO_TOPIC,
   refusal,
   serveFinishedVideoBoard,
   servePost,
   VIDEO_TOPIC,
+  VIDEO_ID,
 } from "@/test/servePost"
 
 afterEach(() => {
   vi.useRealTimers()
 })
 
-async function openVideoPanel(sendTabTo: (address: string) => void = vi.fn()) {
+async function openVideoPanel() {
   const user = userEvent.setup()
-  renderWithQuery(<BoardPage sendTabTo={sendTabTo} />)
+  renderWithQuery(<BoardPage />)
   await user.click(
     await screen.findByRole("button", { name: new RegExp(VIDEO_TOPIC) })
   )
@@ -34,6 +37,50 @@ async function openVideoPanel(sendTabTo: (address: string) => void = vi.fn()) {
 }
 
 describe("the Publish button", () => {
+  it("stays until every platform has the video, with one line per platform it was sent to", async () => {
+    serveFinishedVideoBoard({
+      deliveries: [
+        cardDelivery(),
+        cardDelivery({
+          platform: "instagram",
+          status: "failed",
+          address: null,
+          failure_reason: "Instagram didn't accept the video.",
+        }),
+      ],
+    })
+    servePost(null)
+    const { panel } = await openVideoPanel()
+    expect(within(panel).getByRole("link", { name: /^YouTube/ })).toBeTruthy()
+    expect(
+      within(panel).getByText(
+        "Not posted to Instagram. Instagram didn't accept the video."
+      )
+    ).toBeTruthy()
+  })
+
+  it("is gone once every platform has the video", async () => {
+    serveFinishedVideoBoard({
+      deliveries: [
+        cardDelivery(),
+        cardDelivery({
+          platform: "instagram",
+          address: SAMPLE_INSTAGRAM_ADDRESS,
+        }),
+      ],
+    })
+    const user = userEvent.setup()
+    renderWithQuery(<BoardPage />)
+    await user.click(
+      await screen.findByRole("button", { name: new RegExp(VIDEO_TOPIC) })
+    )
+    const panel = await screen.findByRole("dialog", { name: VIDEO_TOPIC })
+    expect(
+      await within(panel).findByRole("link", { name: /^Instagram/ })
+    ).toHaveProperty("href", SAMPLE_INSTAGRAM_ADDRESS)
+    expect(within(panel).queryByRole("button", { name: "Publish" })).toBeNull()
+  })
+
   it("is on a finished video's panel, also when its file was moved", async () => {
     serveFinishedVideoBoard()
     servePost(null)
@@ -41,12 +88,12 @@ describe("the Publish button", () => {
     expect(publish).toBeTruthy()
   })
 
-  it("opens the review panel when the post is ready, telling Simone the board's address", async () => {
+  it("opens the review panel when the post is ready", async () => {
     serveFinishedVideoBoard()
     const api = servePost(null)
     api.answerOpen = () => {
       api.post = samplePost({ draft_status: "writing" })
-      return HttpResponse.json({ outcome: "ready", login_url: null })
+      return HttpResponse.json({ outcome: "ready" })
     }
     const { user, publish } = await openVideoPanel()
 
@@ -54,7 +101,7 @@ describe("the Publish button", () => {
 
     const review = await screen.findByRole("dialog", { name: "Review post" })
     expect(review).toBeTruthy()
-    expect(api.openedWith).toEqual([window.location.origin])
+    expect(api.openedBriefIds).toEqual([VIDEO_ID])
   })
 
   it("can't be pressed twice while it is being checked", async () => {
@@ -70,48 +117,12 @@ describe("the Publish button", () => {
     await user.dblClick(publish)
     expect(publish).toHaveProperty("disabled", true)
     await screen.findByRole("dialog", { name: "Review post" })
-    expect(api.openedWith).toHaveLength(1)
-  })
-
-  it("goes to Google's login in the same tab when the login is needed, and makes no review", async () => {
-    serveFinishedVideoBoard()
-    const api = servePost(null)
-    api.answerOpen = () =>
-      HttpResponse.json(loginNeeded("https://accounts.google.test/login?x=1"))
-    const sendTabTo = vi.fn()
-    const { user, publish } = await openVideoPanel(sendTabTo)
-
-    await user.click(publish)
-
-    await vi.waitFor(() =>
-      expect(sendTabTo).toHaveBeenCalledWith(
-        "https://accounts.google.test/login?x=1"
-      )
-    )
-    expect(screen.queryByRole("dialog", { name: "Review post" })).toBeNull()
-    // The tab is on its way, so the button stays off.
-    expect(publish).toHaveProperty("disabled", true)
-  })
-
-  it("doesn't follow a login address that isn't a web address", async () => {
-    serveFinishedVideoBoard()
-    const api = servePost(null)
-    api.answerOpen = () => HttpResponse.json(loginNeeded("javascript:alert(1)"))
-    const sendTabTo = vi.fn()
-    const { user, panel, publish } = await openVideoPanel(sendTabTo)
-
-    await user.click(publish)
-
-    expect(await within(panel).findByRole("alert")).toBeTruthy()
-    expect(sendTabTo).not.toHaveBeenCalled()
-    expect(publish).toHaveProperty("disabled", false)
+    expect(api.openedBriefIds).toHaveLength(1)
   })
 
   it.each([
     [409, "This brief has no finished video yet."],
-    [409, "YOUTUBE_CLIENT_ID is missing from .env."],
-    [503, "Couldn't reach Google. Check your internet and try again."],
-    [503, "Google doesn't accept Simone's YouTube keys."],
+    [503, "The server is shutting down. Try again once it is back."],
     [400, "That board address isn't allowed."],
   ])(
     "shows the server's sentence for a %i refusal: %s",
@@ -150,7 +161,7 @@ describe("the Publish button", () => {
     api.answerOpen = async () => {
       api.post = samplePost({ draft_status: "writing" })
       await delay("infinite")
-      return HttpResponse.json({ outcome: "ready", login_url: null })
+      return HttpResponse.json({ outcome: "ready" })
     }
     const { publish } = await openVideoPanel()
 
@@ -160,7 +171,7 @@ describe("the Publish button", () => {
     await act(async () => {
       publish.click()
     })
-    await advance(PUBLISH_WAIT_MS + 50)
+    await advance(REQUEST_TIMEOUT_MS + 50)
     vi.useRealTimers()
 
     expect(
@@ -185,7 +196,7 @@ describe("the Publish button", () => {
       await delay(400)
     })
 
-    expect(api.openedWith).toHaveLength(1)
+    expect(api.openedBriefIds).toHaveLength(1)
     expect(screen.queryByRole("dialog")).toBeNull()
   })
 
@@ -219,7 +230,8 @@ describe("the Publish button", () => {
     try {
       serveFinishedVideoBoard()
       const api = servePost(null)
-      api.answerOpen = () => refusal(409, "YOUTUBE_CLIENT_ID is missing.")
+      api.answerOpen = () =>
+        refusal(409, "This brief has no finished video yet.")
       const { user, publish } = await openVideoPanel()
 
       await user.click(publish)
@@ -231,107 +243,4 @@ describe("the Publish button", () => {
       Element.prototype.scrollIntoView = original
     }
   })
-})
-
-describe("a login needed answer that arrives late", () => {
-  const LOGIN_URL = "https://accounts.google.test/login?x=1"
-
-  function answerLoginNeededAfterAWhile(api: ReturnType<typeof servePost>) {
-    api.answerOpen = async () => {
-      await delay(200)
-      return HttpResponse.json(loginNeeded(LOGIN_URL))
-    }
-  }
-
-  it("doesn't leave for Google when the owner closed the video's panel meanwhile, and says so when it is opened again", async () => {
-    serveFinishedVideoBoard()
-    answerLoginNeededAfterAWhile(servePost(null))
-    const sendTabTo = vi.fn()
-    const { user, publish } = await openVideoPanel(sendTabTo)
-
-    await user.click(publish)
-    await user.keyboard("{Escape}")
-    await act(async () => {
-      await delay(400)
-    })
-    expect(sendTabTo).not.toHaveBeenCalled()
-
-    await user.click(
-      await screen.findByRole("button", { name: new RegExp(VIDEO_TOPIC) })
-    )
-    const panel = await screen.findByRole("dialog", { name: VIDEO_TOPIC })
-    expect(
-      await within(panel).findByText(
-        "Simone needs you to log in to Google again. Press Publish to do that."
-      )
-    ).toBeTruthy()
-    expect(
-      within(panel).getByRole("button", { name: "Publish" })
-    ).toHaveProperty("disabled", false)
-  })
-
-  it("doesn't leave for Google while Add topic is open with half a topic typed", async () => {
-    serveFinishedVideoBoard()
-    answerLoginNeededAfterAWhile(servePost(null))
-    const sendTabTo = vi.fn()
-    const { user, publish } = await openVideoPanel(sendTabTo)
-
-    await user.click(publish)
-    await user.keyboard("{Escape}")
-    const [addTopic] = await screen.findAllByRole("button", {
-      name: "Add topic",
-    })
-    if (addTopic === undefined) throw new Error("no Add topic button")
-    await user.click(addTopic)
-    const box = await screen.findByRole("dialog", { name: "Add a topic" })
-    await user.type(within(box).getByRole("textbox"), "Half a topic")
-    await act(async () => {
-      await delay(400)
-    })
-
-    expect(sendTabTo).not.toHaveBeenCalled()
-    expect(within(box).getByRole("textbox")).toHaveProperty(
-      "value",
-      "Half a topic"
-    )
-  })
-
-  it("doesn't leave for Google when the owner opened another video meanwhile", async () => {
-    serveFinishedVideoBoard({}, { withOtherVideo: true })
-    answerLoginNeededAfterAWhile(servePost(null))
-    const sendTabTo = vi.fn()
-    const { user, publish } = await openVideoPanel(sendTabTo)
-
-    await user.click(publish)
-    await user.keyboard("{Escape}")
-    await user.click(
-      await screen.findByRole("button", { name: new RegExp(OTHER_VIDEO_TOPIC) })
-    )
-    await act(async () => {
-      await delay(400)
-    })
-
-    expect(sendTabTo).not.toHaveBeenCalled()
-  })
-
-  it("turns Publish on again when the trip to Google was stopped before the page left", async () => {
-    serveFinishedVideoBoard()
-    const api = servePost(null)
-    api.answerOpen = () => HttpResponse.json(loginNeeded(LOGIN_URL))
-    const sendTabTo = vi.fn() // leaves the page where it is, as a stopped trip does
-    const { publish } = await openVideoPanel(sendTabTo)
-
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
-    await act(async () => {
-      publish.click()
-    })
-    await advance(100)
-    expect(sendTabTo).toHaveBeenCalledWith(LOGIN_URL)
-    expect(publish).toHaveProperty("disabled", true)
-
-    await advance(GOOGLE_TRIP_STOPPED_WAIT_MS)
-    vi.useRealTimers()
-
-    expect(publish).toHaveProperty("disabled", false)
-  }, 30_000)
 })

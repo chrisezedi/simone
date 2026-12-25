@@ -6,10 +6,10 @@ import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 
 import {
-  DESCRIPTION_LIMIT,
   TITLE_LIMIT,
   characterCount,
   descriptionCount,
+  isEmptyTitle,
 } from "./postFieldRules"
 import type { PostFieldSaver } from "./usePostFieldSaver"
 
@@ -25,13 +25,31 @@ const PRIVACY_CHOICES: ReadonlyArray<{
 type PostDraftFieldsProps = {
   post: PostOut
   saver: PostFieldSaver
-  /** The draft is being written: nothing can be edited. */
+  /** Nothing can be edited now: a draft is being written, or the post is on its way. */
   locked: boolean
+  /** YouTube has the video: a new choice here would change nothing there. */
+  privacyIsSettled: boolean
+  /** The longest description the ticked accounts take. */
+  descriptionLimit: number
+  /** False when YouTube isn't ticked: no other platform takes a title. */
+  titleIsNeeded: boolean
+  onPrivacyChosen: (privacy: PostOut["privacy"]) => void
 }
 
 /** The title, the description with its fixed credits line, and who can see the video. */
-export function PostDraftFields({ post, saver, locked }: PostDraftFieldsProps) {
+export function PostDraftFields({
+  post,
+  saver,
+  locked,
+  privacyIsSettled,
+  descriptionLimit,
+  titleIsNeeded,
+  onPrivacyChosen,
+}: PostDraftFieldsProps) {
   const ids = useId()
+  const privacyLocked = locked || privacyIsSettled
+  const titleMayStayEmpty = !titleIsNeeded && isEmptyTitle(saver.shown.title)
+  const titleProblem = titleMayStayEmpty ? null : saver.problems.title
   const titleCount = characterCount(saver.shown.title)
   const descriptionTotal = descriptionCount(
     saver.shown.description,
@@ -41,18 +59,23 @@ export function PostDraftFields({ post, saver, locked }: PostDraftFieldsProps) {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1.5">
-        <label
-          htmlFor={`${ids}-title`}
-          className="text-sm font-medium text-ink"
-        >
-          Title
-        </label>
+        <div className="flex items-baseline gap-1.5">
+          <label
+            htmlFor={`${ids}-title`}
+            className="text-sm font-medium text-ink"
+          >
+            Title
+          </label>
+          <span id={`${ids}-title-note`} className="text-xs text-ink-soft">
+            Only YouTube shows it
+          </span>
+        </div>
         <Input
           id={`${ids}-title`}
           value={saver.shown.title}
           disabled={locked}
-          aria-invalid={saver.problems.title !== null}
-          aria-describedby={`${ids}-title-count ${ids}-title-problem`}
+          aria-invalid={titleProblem !== null}
+          aria-describedby={`${ids}-title-note ${ids}-title-count ${ids}-title-problem`}
           onChange={(event) => saver.change("title", event.target.value)}
           onBlur={saver.saveAfterLeavingField}
         />
@@ -61,7 +84,7 @@ export function PostDraftFields({ post, saver, locked }: PostDraftFieldsProps) {
           used={titleCount}
           limit={TITLE_LIMIT}
         />
-        <Problem id={`${ids}-title-problem`} sentence={saver.problems.title} />
+        <Problem id={`${ids}-title-problem`} sentence={titleProblem} />
       </div>
 
       <div className="flex flex-col gap-1.5">
@@ -94,7 +117,7 @@ export function PostDraftFields({ post, saver, locked }: PostDraftFieldsProps) {
         <Count
           id={`${ids}-description-count`}
           used={descriptionTotal}
-          limit={DESCRIPTION_LIMIT}
+          limit={descriptionLimit}
           note={
             post.credits_line !== null && post.credits_line !== ""
               ? "includes the credits line"
@@ -107,9 +130,9 @@ export function PostDraftFields({ post, saver, locked }: PostDraftFieldsProps) {
         />
       </div>
 
-      <fieldset className="flex flex-col gap-2" disabled={locked}>
+      <fieldset className="flex flex-col gap-2" disabled={privacyLocked}>
         <legend className="mb-1 text-sm font-medium text-ink">
-          Who can see it
+          Who can see it on YouTube
         </legend>
         <div className="flex flex-wrap gap-x-5 gap-y-2">
           {PRIVACY_CHOICES.map((choice) => (
@@ -122,8 +145,9 @@ export function PostDraftFields({ post, saver, locked }: PostDraftFieldsProps) {
                 name={`${ids}-privacy`}
                 value={choice.value}
                 checked={saver.shown.privacy === choice.value}
-                disabled={locked}
+                disabled={privacyLocked}
                 onChange={() => {
+                  onPrivacyChosen(choice.value)
                   saver.change("privacy", choice.value)
                   void saver.flush()
                 }}

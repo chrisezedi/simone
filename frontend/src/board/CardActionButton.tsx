@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { LoaderCircle } from "lucide-react"
-import { useRef, useState } from "react"
+import { useRef, useState, type ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
 
@@ -17,6 +17,8 @@ type CardActionButtonProps = {
   isRefusal: (error: unknown) => boolean
   /** "quiet" for a secondary action that shouldn't draw the eye (Move to Issues). */
   look?: "outlined" | "quiet"
+  /** Shows this picture alone, whatever the `look`; `label` is then its name and hover text. */
+  icon?: ReactNode
 }
 
 /**
@@ -30,6 +32,7 @@ export function CardActionButton({
   failureMessage,
   isRefusal,
   look = "outlined",
+  icon,
 }: CardActionButtonProps) {
   const queryClient = useQueryClient()
   const [failure, setFailure] = useState<string | null>(null)
@@ -56,6 +59,40 @@ export function CardActionButton({
     }
   }
 
+  const failureLine = failure !== null && (
+    <p role="alert" className="basis-full text-xs text-failed-ink">
+      {failure}
+    </p>
+  )
+
+  if (icon !== undefined)
+    // No box of its own: in the card's last line, the failure wraps onto a line below.
+    return (
+      <>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={label}
+          title={label}
+          // Still takes clicks while disabled, so a second click can't reach the card behind it.
+          className="relative z-10 -my-1 -mr-1.5 ml-auto text-ink-soft disabled:pointer-events-auto"
+          disabled={sending}
+          onClick={() => void press()}
+        >
+          {sending ? (
+            <LoaderCircle
+              aria-hidden="true"
+              className="motion-safe:animate-spin"
+            />
+          ) : (
+            icon
+          )}
+        </Button>
+        {failureLine}
+      </>
+    )
+
   return (
     <div className="flex flex-col items-start gap-1.5">
       <Button
@@ -75,11 +112,7 @@ export function CardActionButton({
         )}
         {label}
       </Button>
-      {failure !== null && (
-        <p role="alert" className="text-xs text-failed-ink">
-          {failure}
-        </p>
-      )}
+      {failureLine}
     </div>
   )
 }

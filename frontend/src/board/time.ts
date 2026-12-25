@@ -1,3 +1,4 @@
+import type { CardTimes } from "@/api/generated"
 import { useEffect, useState } from "react"
 
 /** "Started 3 min ago", counted from when the topic was added (queue time included). */
@@ -75,7 +76,7 @@ export function duration(fromIso: string, toIso: string): string {
   return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
 }
 
-/** "50 s", "4 min" or "1 h 5 min": how long a stage of a card took. */
+/** "50 s", "4 min" or "1 h 5 min": how long a stage, or the whole card, took. */
 export function secondsAsTime(seconds: number): string {
   if (seconds < 59.5) return `${Math.round(seconds)} s`
   const minutes = Math.round(seconds / 60)
@@ -88,4 +89,20 @@ export function secondsAsTime(seconds: number): string {
 /** "Finished 29 Nov, 14:36 (took 4 min)", from `finished_at` (never `updated_at`). */
 export function finishedLine(createdAt: string, finishedAt: string): string {
   return `Finished ${dayAndTime(finishedAt)} (took ${duration(createdAt, finishedAt)})`
+}
+
+/** "Research 6 min, Script 50 s, Video 28 min": the finished stages; `null` when there are none. */
+export function timePerStage(
+  times: CardTimes | null | undefined
+): string | null {
+  if (times === null || times === undefined) return null
+  const stages: [string, number | null][] = [
+    ["Research", times.research_seconds],
+    ["Script", times.script_seconds],
+    ["Video", times.video_seconds],
+  ]
+  const finished = stages.flatMap(([name, seconds]) =>
+    seconds === null ? [] : [`${name} ${secondsAsTime(seconds)}`]
+  )
+  return finished.length === 0 ? null : finished.join(", ")
 }

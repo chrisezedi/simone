@@ -21,6 +21,7 @@ TABLES = {
     "videos",
     "connected_accounts",
     "posts",
+    "post_deliveries",
     "alembic_version",
 }
 ENUMS = {
@@ -32,9 +33,10 @@ ENUMS = {
     "video_step",
     "video_style",
     "social_platform",
-    "post_status",
     "post_draft_status",
     "post_privacy",
+    "delivery_platform",
+    "delivery_status",
 }
 CHECKS = {
     "briefs": {
@@ -74,6 +76,12 @@ CHECKS = {
         "ck_posts_title_length",
         "ck_posts_description_length",
         "ck_posts_draft_cost_not_negative",
+    },
+    "post_deliveries": {
+        "ck_post_deliveries_reason_iff_failed",
+        "ck_post_deliveries_address_and_time_iff_posted",
+        "ck_post_deliveries_container_has_account",
+        "ck_post_deliveries_not_unsure_when_posted",
     },
 }
 INDEXES = {
@@ -561,3 +569,114 @@ def test_0011_adds_part_names_and_downgrade_removes_them(
         ]
     command.downgrade(alembic_config, "0010")
     assert "part_names" not in _videos_columns(blank_engine)
+
+
+LOST_CONNECTION_REASON = (
+    "The connection to YouTube was lost. Check your channel before posting again: the video may "
+    "already be there."
+)
+# One post for each way posting could have ended before 0019: status, id on YouTube, when it was
+# posted, and why the last try failed.
+OLD_POSTS: dict[str, tuple[str, str | None, str | None, str | None]] = {
+    "b_draft": ("draft", None, None, None),
+    "b_failed": ("draft", None, None, "YouTube refused the video: no"),
+    "b_lost": ("draft", None, None, LOST_CONNECTION_REASON),
+    "b_posted": ("posted", "dQw4w9WgXcQ", "2026-12-16 09:30:00+00", None),
+    "b_posting": ("posting", None, None, None),
+}
+
+
+def _add_old_post(
+    connection: sa.Connection, brief_id: str, post: tuple[str, str | None, str | None, str | None]
+) -> None:
+    """A brief with a script, a finished video and a post, as 0018 stored them."""
+    ids = {"id": brief_id}
+    for statement in (
+        "INSERT INTO briefs (id, topic, origin, status, passed, brief, schema_version) "
+        "VALUES (:id, 'Why is the sky blue?', 'api', 'complete', true, '{}', 2)",
+        "INSERT INTO scripts (brief_id, status, prompt_name) "
+        "VALUES (:id, 'writing', 'scriptwriter/write_script')",
+        "INSERT INTO videos (brief_id, script_id, status, working_dir, folder_path, video_path, "
+        "credits, finished_at) SELECT :id, id, 'ready', '/w', '/v', '/v/video.mp4', '[]', now() "
+        "FROM scripts WHERE brief_id = :id",
+    ):
+        connection.execute(sa.text(statement), ids)
+    status, youtube_video_id, posted_at, reason = post
+    connection.execute(
+        sa.text(
+            "INSERT INTO posts (video_id, platform, status, draft_status, title, description, "
+            "privacy, youtube_video_id, posted_at, posting_failure_reason, updated_at) "
+            "SELECT id, 'youtube', CAST(:status AS post_status), 'ready', :id, 'Text', 'unlisted', "
+            ":youtube_video_id, CAST(:posted_at AS timestamptz), :reason, "
+            "'2026-12-16 10:00:00+00' FROM videos WHERE brief_id = :id"
+        ),
+        {
+            "id": brief_id,
+            "status": status,
+            "youtube_video_id": youtube_video_id,
+            "posted_at": posted_at,
+            "reason": reason,
+        },
+    )
+
+
+def _whole_posts(engine: sa.Engine) -> list[dict[str, object]]:
+    with engine.connect() as connection:
+        rows = connection.execute(sa.text("SELECT * FROM posts ORDER BY title")).mappings().all()
+    return [dict(row) for row in rows]
+
+
+def test_0019_moves_youtube_results_to_deliveries_and_downgrade_puts_every_one_back(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0018")
+    with blank_engine.begin() as connection:
+        for brief_id, post in OLD_POSTS.items():
+            _add_old_post(connection, brief_id, post)
+    before = _whole_posts(blank_engine)
+
+    command.upgrade(alembic_config, "0019")
+
+    with blank_engine.begin() as connection:
+        deliveries = connection.execute(
+            sa.text(
+                "SELECT p.title, d.platform, d.status, d.platform_post_id, d.address, "
+                "to_char(d.posted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), "
+                "d.failure_reason, d.may_already_be_posted "
+                "FROM post_deliveries d JOIN posts p ON p.id = d.post_id ORDER BY p.title"
+            )
+        ).all()
+        # Nothing about Instagram fits in the old table, so its rows go, and only they go.
+        connection.execute(
+            sa.text(
+                "INSERT INTO post_deliveries (post_id, platform, status, address, posted_at) "
+                "SELECT id, 'instagram', 'posted', 'https://www.instagram.com/x/', now() FROM posts"
+            )
+        )
+    address = "https://www.youtube.com/shorts/dQw4w9WgXcQ"
+    refused = "YouTube refused the video: no"
+    assert [tuple(row) for row in deliveries] == [
+        ("b_failed", "youtube", "failed", None, None, None, refused, False),
+        ("b_lost", "youtube", "failed", None, None, None, LOST_CONNECTION_REASON, True),
+        ("b_posted", "youtube", "posted", "dQw4w9WgXcQ", address, "2026-12-16 09:30", None, False),
+        ("b_posting", "youtube", "posting", None, None, None, None, False),
+    ]
+    assert [post["title"] for post in _whole_posts(blank_engine)] == list(OLD_POSTS)
+
+    command.downgrade(alembic_config, "0018")
+
+    assert "post_deliveries" not in table_names(blank_engine)
+    assert _whole_posts(blank_engine) == before
+
+
+def test_0019_refuses_a_result_it_does_not_know_how_to_copy(
+    blank_engine: sa.Engine, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0018")
+    with blank_engine.begin() as connection:
+        _add_old_post(connection, "b_unsure", ("unsure", None, None, None))
+
+    with pytest.raises(RuntimeError, match="1 posts have a status Simone never used"):
+        command.upgrade(alembic_config, "0019")
+
+    assert _whole_posts(blank_engine)[0]["status"] == "unsure"

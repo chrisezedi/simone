@@ -33,10 +33,18 @@ from core.config import Settings, load_settings
 from core.db.connected_accounts_repo import get_connected_account, save_connected_account
 from core.db.connection import session_factory
 from tests.api.test_briefs_api import noop_runner, noop_script_writer
+from tests.pretend_instagram.in_process_transport import PretendInstagramTransport
+from tests.pretend_instagram.pretend_server import (
+    PRETEND_USERNAME,
+    REFUSED_TOKEN,
+    create_pretend_instagram,
+)
 from tests.pretend_youtube.pretend_server import create_pretend_server
 
 BOARD = "http://localhost:5173"
 PRETEND_ADDRESS = "http://127.0.0.1:8002"
+PRETEND_INSTAGRAM_ADDRESS = "http://127.0.0.1:8003"
+INSTAGRAM_TOKEN = "instagram-token-XYZ"
 SIMONE_PORT = "8001"
 CALLBACK_PATH = "/connected-accounts/youtube/callback"
 RETURN_ADDRESS = f"http://localhost:{SIMONE_PORT}{CALLBACK_PATH}"
@@ -145,6 +153,21 @@ class GoogleRefusesTransport(httpx2.BaseTransport):
         return httpx2.Response(400, json={"error": "invalid_grant"})
 
 
+class WatchedInstagramTransport(PretendInstagramTransport):
+    """Carries Simone's requests to the pretend Instagram, remembers their paths, and lets a test
+    make any of them fail."""
+
+    def __init__(self, pretend: TestClient) -> None:
+        super().__init__(pretend)
+        self.paths: list[str] = []
+        self.before_request: Callable[[str], None] = lambda path: None
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        self.paths.append(request.url.path)
+        self.before_request(request.url.path)
+        return super().handle_request(request)
+
+
 @dataclass
 class Harness:
     simone: TestClient
@@ -154,6 +177,9 @@ class Harness:
     attempt_clock: MovableAttemptClock
     now: MovableNow
     session: Session
+    pretend_instagram: TestClient
+    instagram: WatchedInstagramTransport
+    waits: list[float]  # every wait Simone asked for; none really happens
 
 
 class HarnessBuilder:
@@ -180,6 +206,8 @@ class HarnessBuilder:
             "YOUTUBE_CLIENT_ID": "client-id-1",
             "YOUTUBE_CLIENT_SECRET": CLIENT_SECRET,
             "SIMONE_PRETEND_YOUTUBE_URL": PRETEND_ADDRESS,
+            "INSTAGRAM_ACCESS_TOKEN": INSTAGRAM_TOKEN,
+            "SIMONE_PRETEND_INSTAGRAM_URL": PRETEND_INSTAGRAM_ADDRESS,
         }
         environment.update(changes)
         return load_settings(environment)
@@ -195,6 +223,9 @@ class HarnessBuilder:
         attempt_clock = MovableAttemptClock()
         attempts = LoginAttempts(clock=attempt_clock)
         now = MovableNow()
+        pretend_instagram = TestClient(create_pretend_instagram())
+        instagram = WatchedInstagramTransport(pretend_instagram)
+        waits: list[float] = []
         app = create_app(
             settings=self.settings(settings_changes or {}),
             session_factory=session_factory(self._engine),
@@ -202,13 +233,26 @@ class HarnessBuilder:
             script_writer=noop_script_writer,
             post_draft_writer=post_draft_writer,
             connected_accounts=ConnectedAccountsDependencies(
-                http_client=httpx2.Client(transport=other_transport or transport),
+                google_http_client=httpx2.Client(transport=other_transport or transport),
                 now=now,
                 login_attempts=attempts,
+                instagram_http_client=httpx2.Client(transport=instagram),
+                sleep=waits.append,
             ),
         )
         simone = self._stack.enter_context(TestClient(app))
-        return Harness(simone, pretend, transport, attempts, attempt_clock, now, self._session)
+        return Harness(
+            simone,
+            pretend,
+            transport,
+            attempts,
+            attempt_clock,
+            now,
+            self._session,
+            pretend_instagram,
+            instagram,
+            waits,
+        )
 
 
 # --- playing the owner and the browser ---------------------------------------------------------
@@ -308,7 +352,51 @@ def saved_channel_id(h: Harness) -> str | None:
 
 
 def test_nothing_connected_gives_exactly_this_reply(harness: Harness) -> None:
-    assert harness.simone.get("/connected-accounts").json() == {"youtube": EMPTY_ACCOUNT}
+    assert harness.simone.get("/connected-accounts").json() == {
+        "youtube": EMPTY_ACCOUNT,
+        "instagram": {"state": "connected", "username": PRETEND_USERNAME},
+    }
+
+
+@pytest.mark.parametrize(
+    ("changes", "state", "requests_sent"),
+    [
+        ({"INSTAGRAM_ACCESS_TOKEN": ""}, "token_missing", 0),
+        ({"INSTAGRAM_ACCESS_TOKEN": REFUSED_TOKEN}, "token_refused", 1),
+        # The test database may never reach the real Instagram, but the server still starts.
+        ({"SIMONE_PRETEND_INSTAGRAM_URL": ""}, "test_database_needs_pretend", 0),
+    ],
+)
+def test_the_page_says_what_is_wrong_with_instagram_and_youtube_still_works(
+    harness_builder: HarnessBuilder, changes: dict[str, str], state: str, requests_sent: int
+) -> None:
+    h = harness_builder.start(changes)
+    log_in(h)
+
+    reply = h.simone.get("/connected-accounts").json()
+
+    assert reply["instagram"] == {"state": state, "username": None}
+    assert reply["youtube"]["state"] == "connected"
+    assert len(h.instagram.paths) == requests_sent
+
+
+@pytest.mark.parametrize("error", [httpx2.ConnectTimeout("slow"), RuntimeError(INSTAGRAM_TOKEN)])
+def test_instagram_out_of_reach_never_breaks_the_page_or_logs_the_token(
+    harness: Harness, caplog: pytest.LogCaptureFixture, error: Exception
+) -> None:
+    def fail(path: str) -> None:
+        raise error
+
+    harness.instagram.before_request = fail
+    reply = harness.simone.get("/connected-accounts")
+    assert reply.json()["instagram"] == {"state": "unreachable", "username": None}
+    assert INSTAGRAM_TOKEN not in caplog.text
+
+
+def test_opening_the_page_again_soon_does_not_ask_instagram_again(harness: Harness) -> None:
+    for _ in range(3):
+        harness.simone.get("/connected-accounts")
+    assert len(harness.instagram.paths) == 1
 
 
 def test_missing_keys_win_over_everything_and_are_named(harness_builder: HarnessBuilder) -> None:

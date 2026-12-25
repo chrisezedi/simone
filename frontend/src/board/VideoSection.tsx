@@ -1,7 +1,7 @@
 import { Download, FolderOpen, LoaderCircle } from "lucide-react"
 import { useRef, useState } from "react"
 
-import type { CreditLineOut, VideoOut } from "@/api/generated"
+import type { CardDeliveryOut, CreditLineOut, VideoOut } from "@/api/generated"
 import {
   postShowInFolder,
   videoDownloadUrl,
@@ -10,6 +10,8 @@ import {
 import { Button, buttonVariants } from "@/components/ui/button"
 
 import { isWebUrl } from "./BriefDetail"
+import { DeliveryLines } from "@/publishing/DeliveryLine"
+import { isOnEveryPlatform } from "@/publishing/platforms"
 import { PublishButton } from "@/publishing/PublishButton"
 
 import { Section } from "./PanelSection"
@@ -45,10 +47,13 @@ export function VideoSection({
   briefId,
   topic,
   video,
+  deliveries,
 }: {
   briefId: string
   topic: string
   video: VideoOut
+  /** Every platform the video was sent to, from the card, which is kept up to date. */
+  deliveries: CardDeliveryOut[]
 }) {
   return (
     <div className="flex flex-col gap-5 border-t border-hairline px-4 pt-5 pb-8">
@@ -83,8 +88,9 @@ export function VideoSection({
           </p>
         )}
         <p className="text-sm text-ink-soft">{costLine(video)}</p>
-        {/* Also when the file was moved: the review panel says so in place of its final button. */}
-        <PublishButton briefId={briefId} />
+        <DeliveryLines deliveries={deliveries} />
+        {/* Also when the file was moved: the review panel says so beside each account. */}
+        {!isOnEveryPlatform(deliveries) && <PublishButton briefId={briefId} />}
       </Section>
       {video.part_names.length > 0 && (
         <Section title="Part-name labels">

@@ -4,8 +4,6 @@ import { runningCard } from "@/mocks/fixtures"
 
 import {
   badgeText,
-  boardSummary,
-  type BoardCounts,
   cardLabel,
   columnFor,
   displayFor,
@@ -134,80 +132,6 @@ describe("cardLabel", () => {
     expect(cardLabel("Tides", { state: "scripting", step: null })).toBe(
       "Tides: unknown status"
     )
-  })
-})
-
-/** Board counts with every column empty, overridden by `some`. */
-function counts(some: Partial<BoardCounts>): BoardCounts {
-  return {
-    researching: 0,
-    briefsReady: 0,
-    scriptsReady: 0,
-    videosBeingMade: 0,
-    videosReady: 0,
-    published: 0,
-    inIssues: 0,
-    ...some,
-  }
-}
-
-describe("boardSummary", () => {
-  it("counts published videos and cards in Issues, only when there are some", () => {
-    expect(
-      boardSummary(counts({ researching: 1, published: 2, inIssues: 1 }))
-    ).toBe(
-      "1 researching, 0 briefs ready, 0 scripts ready, 2 published, 1 in Issues"
-    )
-    expect(boardSummary(counts({ inIssues: 1 }))).toBe(
-      "0 researching, 0 briefs ready, 0 scripts ready, 1 in Issues"
-    )
-  })
-
-  it("says what's on the board in plain words, plural only when needed", () => {
-    expect(
-      boardSummary(
-        counts({
-          researching: 2,
-          briefsReady: 1,
-          scriptsReady: 1,
-          videosBeingMade: 0,
-          videosReady: 0,
-        })
-      )
-    ).toBe("2 researching, 1 brief ready, 1 script ready")
-    expect(
-      boardSummary(
-        counts({
-          researching: 1,
-          briefsReady: 3,
-          scriptsReady: 2,
-          videosBeingMade: 0,
-          videosReady: 0,
-        })
-      )
-    ).toBe("1 researching, 3 briefs ready, 2 scripts ready")
-    expect(
-      boardSummary(
-        counts({
-          researching: 4,
-          briefsReady: 0,
-          scriptsReady: 0,
-          videosBeingMade: 0,
-          videosReady: 0,
-        })
-      )
-    ).toBe("4 researching, 0 briefs ready, 0 scripts ready")
-    expect(
-      boardSummary(
-        counts({
-          researching: 0,
-          briefsReady: 0,
-          scriptsReady: 0,
-          videosBeingMade: 0,
-          videosReady: 0,
-        })
-      )
-    ).toBe("Nothing on the board yet")
   })
 })
 
@@ -347,44 +271,6 @@ describe("videos on the card", () => {
     ]) {
       expect(videoActionFor(state)).toBeNull()
     }
-  })
-
-  it("counts videos being made and ready in the summary, only when there are some", () => {
-    expect(
-      boardSummary(
-        counts({
-          researching: 1,
-          briefsReady: 0,
-          scriptsReady: 2,
-          videosBeingMade: 1,
-          videosReady: 3,
-        })
-      )
-    ).toBe(
-      "1 researching, 0 briefs ready, 2 scripts ready, 1 video being made, 3 videos ready"
-    )
-    expect(
-      boardSummary(
-        counts({
-          researching: 0,
-          briefsReady: 0,
-          scriptsReady: 0,
-          videosBeingMade: 0,
-          videosReady: 1,
-        })
-      )
-    ).toBe("0 researching, 0 briefs ready, 0 scripts ready, 1 video ready")
-    expect(
-      boardSummary(
-        counts({
-          researching: 0,
-          briefsReady: 1,
-          scriptsReady: 0,
-          videosBeingMade: 0,
-          videosReady: 0,
-        })
-      )
-    ).toBe("0 researching, 1 brief ready, 0 scripts ready")
   })
 })
 

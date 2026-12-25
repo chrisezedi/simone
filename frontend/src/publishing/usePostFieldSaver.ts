@@ -54,6 +54,8 @@ export type PostFieldSaver = {
    * when the owner types or presses Try saving again.
    */
   saveAfterLeavingField: () => void
+  /** The fields whose change Simone doesn't hold yet. */
+  unsavedFields: () => EditableField[]
   /** Whether the owner has changes Simone doesn't hold yet. */
   hasUnsavedChanges: () => boolean
   /** The same, as a value that changes with the screen (the tab's "leave site?" warning). */
@@ -252,11 +254,13 @@ export function usePostFieldSaver(
     [flush]
   )
 
-  const hasUnsavedChanges = useCallback(() => {
+  const unsavedFields = useCallback((): EditableField[] => {
     const held = heldPost()
-    return held === undefined
-      ? Object.keys(editsNow.current).length > 0
-      : Object.keys(differingFrom(editsNow.current, held)).length > 0
+    const unsaved =
+      held === undefined
+        ? editsNow.current
+        : differingFrom(editsNow.current, held)
+    return EDITABLE_FIELDS.filter((field) => unsaved[field] !== undefined)
   }, [heldPost])
 
   const saveThenHoldFurtherSaves = useCallback(async (): Promise<boolean> => {
@@ -311,7 +315,8 @@ export function usePostFieldSaver(
     status,
     change,
     flush,
-    hasUnsavedChanges,
+    unsavedFields,
+    hasUnsavedChanges: () => unsavedFields().length > 0,
     hasUnsavedWork: Object.keys(differingFrom(edits, post)).length > 0,
     saveThenHoldFurtherSaves,
     releaseHeldSaves,

@@ -4,28 +4,21 @@ import { cn } from "@/lib/utils"
 import { badgeText, displayFor, type Tone } from "./cardDisplay"
 import { StateIcon } from "./StateIcon"
 
-/** Each tone's look: the card's left accent, its badge, and the colour of its icon alone. */
-export const TONE_CLASSES: Record<
-  Tone,
-  { card: string; badge: string; icon: string }
-> = {
+/** Each tone's look: its badge, and the colour of its icon alone. */
+export const TONE_CLASSES: Record<Tone, { badge: string; icon: string }> = {
   orange: {
-    card: "border-l-running",
     badge: "bg-running-tint text-running-ink",
     icon: "text-running",
   },
   red: {
-    card: "border-l-failed",
     badge: "bg-failed-tint text-failed-ink",
     icon: "text-failed",
   },
   grey: {
-    card: "border-l-idle",
     badge: "bg-idle-tint text-idle-ink",
     icon: "text-idle",
   },
   green: {
-    card: "border-l-ready",
     badge: "bg-ready-tint text-ready-ink",
     icon: "text-ready",
   },

@@ -47,6 +47,7 @@ class SeedTopic:
     frames: tuple[SeedFrame, ...]
     credits: tuple[CreditEntry, ...]
     video_shape: Literal["vertical", "landscape"]
+    is_already_on_youtube: bool = False  # posted there and nowhere else
 
     def to_gated_brief(self) -> GatedBrief:
         claims = [
@@ -306,6 +307,7 @@ HONEY = SeedTopic(
         VOICE_CREDIT,
     ),
     video_shape="vertical",
+    is_already_on_youtube=True,
 )
 
 GARBAGE_PATCH = SeedTopic(

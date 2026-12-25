@@ -3,8 +3,8 @@
 import { type DefaultError, type InfiniteData, infiniteQueryOptions, queryOptions, type UseMutationOptions } from '@tanstack/react-query';
 
 import { client } from '../client.gen';
-import { getConnectedAccountsConnectedAccountsGet, getOneBriefsBriefIdGet, getPostBriefsBriefIdPostGet, getVideoFileBriefsBriefIdVideoFileGet, listAllBriefsGet, type Options, postBriefBriefsPost, postEditBriefsBriefIdPostEditPost, postMoveToIssuesBriefsBriefIdMoveToIssuesPost, postOpenBriefsBriefIdPostOpenPost, postPostToYoutubeBriefsBriefIdPostPostToYoutubePost, postRetryResearchBriefsBriefIdRetryPost, postScriptBriefsBriefIdScriptPost, postShowInFolderBriefsBriefIdVideoShowInFolderPost, postStopVideoBriefsBriefIdVideoStopPost, postVideoBriefsBriefIdVideoPost, postWriteAgainBriefsBriefIdPostWriteAgainPost, postYoutubeDisconnectConnectedAccountsYoutubeDisconnectPost, postYoutubeLoginConnectedAccountsYoutubeLoginPost, postYoutubeSwitchConnectedAccountsYoutubeSwitchPost, putOwnerNoteBriefsBriefIdNotePut } from '../sdk.gen';
-import type { GetConnectedAccountsConnectedAccountsGetData, GetConnectedAccountsConnectedAccountsGetResponse, GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, GetPostBriefsBriefIdPostGetData, GetPostBriefsBriefIdPostGetError, GetPostBriefsBriefIdPostGetResponse, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostEditBriefsBriefIdPostEditPostData, PostEditBriefsBriefIdPostEditPostError, PostEditBriefsBriefIdPostEditPostResponse, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostError, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponse, PostOpenBriefsBriefIdPostOpenPostData, PostOpenBriefsBriefIdPostOpenPostError, PostOpenBriefsBriefIdPostOpenPostResponse, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostError, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponse, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostError, PostRetryResearchBriefsBriefIdRetryPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostError, PostStopVideoBriefsBriefIdVideoStopPostResponse, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostError, PostVideoBriefsBriefIdVideoPostResponse, PostWriteAgainBriefsBriefIdPostWriteAgainPostData, PostWriteAgainBriefsBriefIdPostWriteAgainPostError, PostWriteAgainBriefsBriefIdPostWriteAgainPostResponse, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostData, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostError, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostResponse, PostYoutubeLoginConnectedAccountsYoutubeLoginPostData, PostYoutubeLoginConnectedAccountsYoutubeLoginPostError, PostYoutubeLoginConnectedAccountsYoutubeLoginPostResponse, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostData, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostError, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostResponse, PutOwnerNoteBriefsBriefIdNotePutData, PutOwnerNoteBriefsBriefIdNotePutError, PutOwnerNoteBriefsBriefIdNotePutResponse } from '../types.gen';
+import { getConnectedAccountsConnectedAccountsGet, getOneBriefsBriefIdGet, getPostBriefsBriefIdPostGet, getVideoCoverBriefsBriefIdVideoCoverGet, getVideoFileBriefsBriefIdVideoFileGet, listAllBriefsGet, type Options, postBriefBriefsPost, postEditBriefsBriefIdPostEditPost, postMoveToIssuesBriefsBriefIdMoveToIssuesPost, postOpenBriefsBriefIdPostOpenPost, postRetryResearchBriefsBriefIdRetryPost, postScriptBriefsBriefIdScriptPost, postSendBriefsBriefIdPostSendPost, postShowInFolderBriefsBriefIdVideoShowInFolderPost, postStopVideoBriefsBriefIdVideoStopPost, postVideoBriefsBriefIdVideoPost, postWriteAgainBriefsBriefIdPostWriteAgainPost, postYoutubeDisconnectConnectedAccountsYoutubeDisconnectPost, postYoutubeLoginConnectedAccountsYoutubeLoginPost, postYoutubeSwitchConnectedAccountsYoutubeSwitchPost, putOwnerNoteBriefsBriefIdNotePut } from '../sdk.gen';
+import type { GetConnectedAccountsConnectedAccountsGetData, GetConnectedAccountsConnectedAccountsGetResponse, GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetError, GetOneBriefsBriefIdGetResponse, GetPostBriefsBriefIdPostGetData, GetPostBriefsBriefIdPostGetError, GetPostBriefsBriefIdPostGetResponse, GetVideoCoverBriefsBriefIdVideoCoverGetData, GetVideoCoverBriefsBriefIdVideoCoverGetError, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetError, GetVideoFileBriefsBriefIdVideoFileGetResponse, ListAllBriefsGetData, ListAllBriefsGetError, ListAllBriefsGetResponse, PostBriefBriefsPostData, PostBriefBriefsPostError, PostBriefBriefsPostResponse, PostEditBriefsBriefIdPostEditPostData, PostEditBriefsBriefIdPostEditPostError, PostEditBriefsBriefIdPostEditPostResponse, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostError, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponse, PostOpenBriefsBriefIdPostOpenPostData, PostOpenBriefsBriefIdPostOpenPostError, PostOpenBriefsBriefIdPostOpenPostResponse, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostError, PostRetryResearchBriefsBriefIdRetryPostResponse, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostError, PostScriptBriefsBriefIdScriptPostResponse, PostSendBriefsBriefIdPostSendPostData, PostSendBriefsBriefIdPostSendPostError, PostSendBriefsBriefIdPostSendPostResponse, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostError, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponse, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostError, PostStopVideoBriefsBriefIdVideoStopPostResponse, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostError, PostVideoBriefsBriefIdVideoPostResponse, PostWriteAgainBriefsBriefIdPostWriteAgainPostData, PostWriteAgainBriefsBriefIdPostWriteAgainPostError, PostWriteAgainBriefsBriefIdPostWriteAgainPostResponse, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostData, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostError, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostResponse, PostYoutubeLoginConnectedAccountsYoutubeLoginPostData, PostYoutubeLoginConnectedAccountsYoutubeLoginPostError, PostYoutubeLoginConnectedAccountsYoutubeLoginPostResponse, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostData, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostError, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostResponse, PutOwnerNoteBriefsBriefIdNotePutData, PutOwnerNoteBriefsBriefIdNotePutError, PutOwnerNoteBriefsBriefIdNotePutResponse } from '../types.gen';
 
 export type QueryKey<TOptions extends Options> = [
     Pick<TOptions, 'baseUrl' | 'body' | 'headers' | 'path' | 'query'> & {
@@ -292,6 +292,26 @@ export const getVideoFileBriefsBriefIdVideoFileGetOptions = (options: Options<Ge
     queryKey: getVideoFileBriefsBriefIdVideoFileGetQueryKey(options)
 });
 
+export const getVideoCoverBriefsBriefIdVideoCoverGetQueryKey = (options: Options<GetVideoCoverBriefsBriefIdVideoCoverGetData>) => createQueryKey('getVideoCoverBriefsBriefIdVideoCoverGet', options);
+
+/**
+ * Get Video Cover
+ *
+ * The made video's first picture, for its card on the board.
+ */
+export const getVideoCoverBriefsBriefIdVideoCoverGetOptions = (options: Options<GetVideoCoverBriefsBriefIdVideoCoverGetData>) => queryOptions<unknown, GetVideoCoverBriefsBriefIdVideoCoverGetError, unknown, ReturnType<typeof getVideoCoverBriefsBriefIdVideoCoverGetQueryKey>>({
+    queryFn: async ({ queryKey, signal }) => {
+        const { data } = await getVideoCoverBriefsBriefIdVideoCoverGet({
+            ...options,
+            ...queryKey[0],
+            signal,
+            throwOnError: true
+        });
+        return data;
+    },
+    queryKey: getVideoCoverBriefsBriefIdVideoCoverGetQueryKey(options)
+});
+
 /**
  * Post Show In Folder
  *
@@ -316,7 +336,7 @@ export const getConnectedAccountsConnectedAccountsGetQueryKey = (options?: Optio
 /**
  * Get Connected Accounts
  *
- * What the Connected accounts page shows for YouTube.
+ * What the Connected accounts page shows for YouTube and Instagram.
  */
 export const getConnectedAccountsConnectedAccountsGetOptions = (options?: Options<GetConnectedAccountsConnectedAccountsGetData>) => queryOptions<GetConnectedAccountsConnectedAccountsGetResponse, DefaultError, GetConnectedAccountsConnectedAccountsGetResponse, ReturnType<typeof getConnectedAccountsConnectedAccountsGetQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -393,8 +413,7 @@ export const postYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostMutation
 /**
  * Post Open
  *
- * Publish: make the video's post and queue its first draft, or give the Google login
- * address when the saved login no longer works.
+ * Publish: make the video's post and queue its first draft.
  */
 export const postOpenBriefsBriefIdPostOpenPostMutation = (options?: Partial<Options<PostOpenBriefsBriefIdPostOpenPostData>>): UseMutationOptions<PostOpenBriefsBriefIdPostOpenPostResponse, PostOpenBriefsBriefIdPostOpenPostError, Options<PostOpenBriefsBriefIdPostOpenPostData>> => {
     const mutationOptions: UseMutationOptions<PostOpenBriefsBriefIdPostOpenPostResponse, PostOpenBriefsBriefIdPostOpenPostError, Options<PostOpenBriefsBriefIdPostOpenPostData>> = {
@@ -469,15 +488,15 @@ export const postWriteAgainBriefsBriefIdPostWriteAgainPostMutation = (options?: 
 };
 
 /**
- * Post Post To Youtube
+ * Post Send
  *
- * Upload the video to the connected channel with the text and privacy on screen, or
- * give the Google login address when the saved login no longer works.
+ * Post the video to every ticked account with the text on screen. When the YouTube login
+ * no longer works, nothing is posted anywhere and the reply is Google's login address.
  */
-export const postPostToYoutubeBriefsBriefIdPostPostToYoutubePostMutation = (options?: Partial<Options<PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData>>): UseMutationOptions<PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponse, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostError, Options<PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData>> => {
-    const mutationOptions: UseMutationOptions<PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponse, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostError, Options<PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData>> = {
+export const postSendBriefsBriefIdPostSendPostMutation = (options?: Partial<Options<PostSendBriefsBriefIdPostSendPostData>>): UseMutationOptions<PostSendBriefsBriefIdPostSendPostResponse, PostSendBriefsBriefIdPostSendPostError, Options<PostSendBriefsBriefIdPostSendPostData>> => {
+    const mutationOptions: UseMutationOptions<PostSendBriefsBriefIdPostSendPostResponse, PostSendBriefsBriefIdPostSendPostError, Options<PostSendBriefsBriefIdPostSendPostData>> = {
         mutationFn: async (fnOptions) => {
-            const { data } = await postPostToYoutubeBriefsBriefIdPostPostToYoutubePost({
+            const { data } = await postSendBriefsBriefIdPostSendPost({
                 ...options,
                 ...fnOptions,
                 throwOnError: true

@@ -67,7 +67,7 @@ Domain terms used in this project. Updated as new concepts are introduced.
 | Credits file | `credits.txt` beside each video: every picture's title, creator, licence and source (or "AI-generated"), ready for the post's description. |
 | Video tools | What making a video needs on the machine: Node 22+, npx, FFmpeg, FFprobe and HyperFrames' Chrome. If one is missing, videos are switched off. |
 | Script ready / Video ready | The board's third and fourth columns: a card with a finished script, waiting for Make video, and a card with a finished video. |
-| Published | The board's fifth column: a card whose video is on YouTube. It moves there by itself once posting succeeds. |
+| Published | The board's fifth column: a card whose video is on at least one platform. It moves there by itself once the first posting succeeds. |
 | Issues | The board's last column: cards the owner moved there with Move to Issues, and research that didn't pass (Failed checks, Couldn't finish), which goes there by itself. They wait to be looked at with Claude. A card stays there even once resolved, and Issues wins over every other column. Its filter picks out Failed checks or Couldn't finish. Retry of research that went there by itself runs under Researching again; Retry of a card the owner moved keeps it in Issues. |
 | Note (owner's note) | One note per card, written by the owner on the board, with an Addressed tick. Claude reads notes from the database when asked; Simone doesn't act on them. Retry carries the note over. |
 | Angle question | The one question a brief is researched to answer and its video answers: the owner's topic word for word if it is a question, otherwise Simone's choice. A topic ending in "?" always counts as the owner's question. |
@@ -109,8 +109,13 @@ Domain terms used in this project. Updated as new concepts are introduced.
 - **Login attempt:** one press of Connect, valid for ten minutes.
 - **Waiting login:** a finished login to a different channel, kept ten minutes until the owner presses Switch.
 - **Pretend Google:** the local stand-in for Google and YouTube used in tests.
-- **Connected account:** a platform login Simone may post with. For YouTube it is one remembered channel.
-- **Post:** one video's entry on one platform, from draft to posted. At most one per video and platform.
+- **Connected account:** a platform login Simone may post with. For YouTube it is one remembered channel; for Instagram, the account the access token in `.env` was made for.
+- **Post:** the text and settings for sharing one video, used on every platform. At most one per video. The title is only for YouTube.
+- **Delivery:** how sending one post to one platform is going, or went: posting, posted (with its link) or failed (with the reason). At most one per post and platform.
+- **Container:** Instagram's word for a reel it has received but not made public. Publishing it is the only step anyone can see.
+- **Temporary video link:** a public web address for one finished video, open only while Instagram downloads it in full HD during a post. The video stays on this computer; Cloudflare's free `cloudflared` makes it reachable. Nobody can guess the address, and it stops working before the reel is published.
+- **Instagram copy:** a temporary, smaller copy (720 wide, about 6 MB) sent to Instagram only when the temporary video link doesn't work, because Instagram loses bigger files sent to it directly. When it is lost, Simone sends a lighter one (540 wide, about 3 MB), at most twice. The finished video itself is never changed.
+- **Pretend Instagram:** the local stand-in for Instagram used in tests.
 - **Draft:** the title and description Simone writes for a post. A post can have many drafts over time (Write again); a new draft replaces the text only once it is finished, and a failed one leaves the old text.
 - **Review panel:** where the owner checks and edits a draft before posting it.
 - **Credits line:** the fixed last line of a description when CC BY pictures are used: edited, credited on screen, licence links. With CC BY-SA pictures, a second line names who made them and says the video may be shared under CC BY-SA 4.0.

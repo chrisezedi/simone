@@ -74,14 +74,80 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - **Where to look:** `start_posting` in `src/core/db/posts_repo.py`, `src/core/api/post_routes.py`.
 - **Done when:** a video deleted on YouTube can be posted again from the board with its text kept, and one that is still there can't.
 
-### Simone posts to Instagram and Facebook
-- **What happens now:** Simone posts only to YouTube.
-- **Waiting for:** the owner's Meta account issue to be fixed. Two choices are still open: how photo credits are shown, and how the account is connected.
-- **Where to look:** `src/agents/publisher/`, `src/core/api/connected_accounts_routes.py`.
-- **Done when:** the owner posts a finished video to Instagram from the board. Facebook comes after.
+### Simone posts to Facebook
+- **What happens now:** the Post button sends to YouTube and Instagram.
+- **Why it can wait:** the owner wants Instagram working first. The access token already has a Meta app behind it.
+- **Where to look:** copy how Instagram is done: `src/agents/publisher/instagram_*.py`, `post_to_instagram_job.py`, `src/core/api/send_post.py`, `src/core/db/post_deliveries_repo.py`.
+- **Done when:** Facebook is a third tick under Where to post, and a finished video arrives there.
+
+### Stopping Simone while Instagram downloads the video
+- **What happens now:** Ctrl+C also stops `cloudflared`, so Simone waits up to 5 minutes and then posts the smaller copy. After a crash, `cloudflared` can keep running with nothing behind it.
+- **Why it can wait:** it has to happen in the middle of a post, and nothing is posted twice.
+- **Where to look:** `_run_cloudflared` in `src/agents/publisher/temporary_video_link.py`.
+- **Done when:** stopping Simone lets the download finish, and no `cloudflared` is left behind.
+
+### The card says when Instagram got the smaller copy
+- **What happens now:** Instagram downloads the full HD video from a temporary link. When that doesn't work (no `cloudflared`, no internet address from Cloudflare, Instagram can't use the link), a softer copy is posted and only the server's log says so.
+- **Why it can wait:** the video is still posted, and the link worked when it was tried for real.
+- **Where to look:** `_prepare_full_hd_by_link` in `src/agents/publisher/post_to_instagram_job.py`. If it happens often, use online storage (such as Cloudflare R2) instead of `cloudflared`.
+- **Done when:** the card says that a smaller copy was sent.
+
+### I can connect Instagram with a button
+- **What happens now:** the owner makes an access token on Meta's site and puts it in `.env` as `INSTAGRAM_ACCESS_TOKEN`.
+- **Why it can wait:** the token never runs out, so it is done once.
+- **Where to look:** `src/agents/publisher/instagram_connection.py`, `frontend/src/accounts/`.
+- **Done when:** Connect on the Connected accounts page is enough, as for YouTube.
+
+### Simone notices when I delete a reel
+- **What happens now:** a reel deleted on Instagram still shows as posted, and can't be posted again.
+- **Why it can wait:** rare. The same is true for YouTube (see the two YouTube tasks above).
+- **Where to look:** `src/core/db/post_deliveries_repo.py`.
+- **Done when:** the card says the reel is gone and offers to post it again.
+
+### I can try a reel on people who don't follow me first
+- **What happens now:** every reel goes to everyone at once. Instagram also has trial reels, shown to non-followers first.
+- **Why it can wait:** the account is new, with few followers to protect.
+- **Where to look:** `prepare_reel` in `src/agents/publisher/instagram_upload.py`; check Meta's docs for `trial_params`.
+- **Done when:** the review has a trial choice for Instagram and the reel shows as a trial in the app.
+
+### Stopping Simone doesn't wait for an Instagram post
+- **What happens now:** Ctrl+C while Instagram is processing a video can take several minutes, because Simone waits for the post to end. Killing it is safe: the next start says what happened and nothing is posted twice.
+- **Why it can wait:** annoying, but nothing is lost.
+- **Where to look:** `_stop_video_lane_then_pool` in `src/core/api/app.py`; the waits in `src/agents/publisher/post_to_instagram_job.py`.
+- **Done when:** Simone stops within a few seconds during an Instagram post, and the card says what happened.
+
+### Posting doesn't wait behind research
+- **What happens now:** posting and research share two workers, so with two researches running a post says "Posting to..." while it waits, and an Instagram post holds a research place for minutes.
+- **Why it can wait:** it is only slower.
+- **Where to look:** `submit_posting_job` in `src/core/api/app.py`.
+- **Done when:** a post starts at once while two researches run.
+
+### A lighter copy is sent when Instagram goes quiet too
+- **What happens now:** a lighter copy is sent only after Instagram answers "processing failed". If the answer itself is lost and the video never gets ready, Simone waits 5 minutes and gives up.
+- **Why it can wait:** nothing is posted, and Post can be pressed again.
+- **Where to look:** `_wait_until_ready` in `src/agents/publisher/instagram_upload.py`.
+- **Done when:** that case also tries the lighter copies.
+
+### An Instagram upload that can't be found is treated with care
+- **What happens now:** after a lost publish answer, "no such upload" from Instagram counts as not posted. Meta may give the same answer (code 100, subcode 33) to a token that isn't allowed to see it, so a new token from another app could lead to a second reel.
+- **Why it can wait:** it takes a lost answer and a new token between two presses.
+- **Where to look:** `ask_if_published` in `src/agents/publisher/instagram_upload.py`.
+- **Done when:** Simone tells the two apart, or asks the owner to check.
+
+### The card is clear when Simone isn't sure a video was posted
+- **What happens now:** after a lost answer the card says "Not posted to Instagram" and also "may already be posted". A reel found later links to the profile, though the link says it opens the video. For YouTube there is no way to say "it is there", so the warning stays.
+- **Why it can wait:** rare, and nothing is posted twice.
+- **Where to look:** `frontend/src/publishing/DeliveryLine.tsx`, `src/core/api/card.py`.
+- **Done when:** the card says "Not sure it's on X", and the owner can answer "it is there" for YouTube.
+
+### The board works better with only a keyboard
+- **What happens now:** after pressing Post with Enter, the focus leaves the panel. Opening a card with Enter puts the focus on Move to Issues, so a second Enter could move the card.
+- **Why it can wait:** the owner uses a mouse.
+- **Where to look:** `frontend/src/publishing/PostToAccountsButton.tsx`, `frontend/src/board/BriefDetail.tsx`.
+- **Done when:** the focus stays in the panel after Post, and a card opens with the focus on its heading.
 
 ### Simone sends videos to TikTok
-- **What happens now:** Simone posts only to YouTube.
+- **What happens now:** Simone posts to YouTube and Instagram.
 - **Waiting for:** a website, which TikTok asks for. Probably drafts only, finished by the owner in the TikTok app.
 - **Where to look:** `src/agents/publisher/`.
 - **Done when:** a finished video arrives as a draft in the owner's TikTok app.
@@ -224,6 +290,18 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - **Where to look:** the publish flow's first step in `frontend/src/publishing/` and the draft route in `src/core/api/post_routes.py`.
 - **Done when:** Publish on such a video says why at once, with no sign-in and no draft.
 
+### A card's picture is right when a video opens with a diagram
+- **What happens now:** the board's picture is cut from where the first photo sits, so a video that opens with a diagram shows only part of it. None of the 9 finished videos do (checked 2026-12-25).
+- **Why it can wait:** the picture is only for recognising the card.
+- **Where to look:** `src/agents/video/cards/cover_picture.py`.
+- **Done when:** a video that opens with a diagram has a whole, clear picture on its card.
+
+### Cards in a wide Issues column keep the keyboard's place
+- **What happens now:** with two cards side by side, the Tab key goes down the left side and then the right, and a new card moves the others across, which loses the keyboard's place and any message on a card.
+- **Why it can wait:** it only affects using the board by keyboard, or a card arriving at that moment.
+- **Where to look:** `SideBySide` in `frontend/src/board/Board.tsx`.
+- **Done when:** Tab follows newest to oldest, and a new card leaves the others' messages in place.
+
 ## Done
 
 - 2026-12-16: **Happy path first in the workflow.** Edge cases are marked now or later, the owner decides, and "later" goes in this file.
@@ -231,3 +309,5 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - 2026-12-24: **Research around one main answer.** Research finds one main answer to the question, checks it, then researches again to make the brief rich; How X works videos draw animated diagrams.
 - 2026-12-24: **Published, Issues and notes on the board.** Posted videos move to Published; the owner can move any card to Issues (from the card or its panel), and failed research goes there by itself; each card has one note that can be marked addressed.
 - 2026-12-24: **Finished videos live in Simone's own video library.** The board plays from it, has Download, and says plainly when a file can't be opened; the 8 earlier videos were moved there.
+- 2026-12-25: **One Post button for YouTube and Instagram.** A finished video goes to every ticked account; Instagram gets the full HD video through a temporary link, or a smaller copy when that fails.
+- 2026-12-25: **A tidier board with pictures.** Finished videos show a picture on their card, empty stages fold to strips, cards say less, and time per stage is in the panel.

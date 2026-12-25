@@ -80,11 +80,6 @@ describe("the Published column", () => {
     expect(cardIn(published, "Why the sky is blue")).toBeTruthy()
     expect(within(videoReady).queryByText("How bridges stay up")).toBeNull()
     expect(cardIn(videoReady, "How glaciers move")).toBeTruthy()
-    expect(
-      screen.getByText(
-        "0 researching, 0 briefs ready, 0 scripts ready, 1 video ready, 2 published"
-      )
-    ).toBeTruthy()
   })
 
   it("says what will appear there while it is empty", async () => {
@@ -145,11 +140,6 @@ describe("the Issues column", () => {
     expect(
       within(await region("Researching")).queryByText("Lost cities")
     ).toBeNull()
-    expect(
-      screen.getByText(
-        "0 researching, 0 briefs ready, 0 scripts ready, 1 in Issues"
-      )
-    ).toBeTruthy()
   })
 })
 
@@ -259,7 +249,7 @@ describe("Move to Issues on a card", () => {
 })
 
 describe("a card's note, on the board", () => {
-  it("shows Note on a card with a note, and Note · Addressed once it is addressed", async () => {
+  it("shows the note itself on its card, and says once it is addressed", async () => {
     server.use(
       listHandler(
         briefList([
@@ -282,15 +272,17 @@ describe("a card's note, on the board", () => {
     const published = await region("Published")
     const videoReady = await region("Video ready")
     expect(
-      within(cardIn(published, "How bridges stay up")).getByText("Note")
-    ).toBeTruthy()
-    expect(
-      within(cardIn(videoReady, "How glaciers move")).getByText(
-        "Note · Addressed"
+      within(cardIn(published, "How bridges stay up")).getByText(
+        "Check the title"
       )
     ).toBeTruthy()
     expect(
-      within(cardIn(videoReady, "Why cats purr")).queryByText(/^Note/)
+      within(cardIn(videoReady, "How glaciers move")).getByText(
+        "Your note, addressed"
+      )
+    ).toBeTruthy()
+    expect(
+      within(cardIn(videoReady, "Why cats purr")).queryByText(/^Your note/)
     ).toBeNull()
   })
 })

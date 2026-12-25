@@ -5,7 +5,8 @@ a ready script and a finished video with a real short mp4 (made with ffmpeg in a
 folder) and the credits that video would show:
 
 1. CC BY photos and an AI picture;
-2. CC BY photos and videos, of two licence versions (4.0 and 3.0);
+2. CC BY photos and videos, of two licence versions (4.0 and 3.0), already on YouTube only, as a
+   video posted before Simone could post to Instagram;
 3. no CC BY picture at all;
 4. a landscape video, which YouTube Shorts refuses.
 
@@ -23,9 +24,19 @@ from urllib.parse import parse_qs, urlsplit
 import sqlalchemy as sa
 from sqlmodel import Session
 
+from agents.publisher.credits_line import summarise_credits
+from agents.publisher.youtube_upload import youtube_address_of
 from core.config import read_env_value
 from core.db.briefs_repo import Judged, Pins, VerdictRow, complete_brief, create_running_brief
 from core.db.connection import make_engine, session_factory
+from core.db.post_deliveries_repo import record_posted
+from core.db.posts_repo import (
+    PostRecord,
+    finish_draft,
+    get_post_for_brief,
+    make_post_for_finished_video,
+    start_posting,
+)
 from core.db.scripts_repo import finish_script, record_script_prompt_and_model
 from core.db.videos_repo import (
     claim_waiting_video,
@@ -40,6 +51,7 @@ VERTICAL_SIZE = "360x640"
 LANDSCAPE_SIZE = "640x360"
 VIDEO_SECONDS = 3
 RULEBOOK_VERSION = 1
+SEEDED_YOUTUBE_VIDEO_ID = "seededVid01"
 
 
 class NotTheTestDatabaseError(Exception):
@@ -186,6 +198,46 @@ def _seed_finished_video(
     return video_path
 
 
+def _seed_post_on_youtube(session: Session, brief_id: str, seed: SeedTopic) -> None:
+    """The video's post with its text written, posted to YouTube and to nowhere else."""
+    credits = summarise_credits(seed.credits)
+    make_post_for_finished_video(
+        session,
+        brief_id,
+        title=seed.topic,
+        credits_line=credits.credits_line,
+        has_ai_content=credits.has_ai_content,
+    )
+    draft = get_post_for_brief(session, brief_id)
+    assert draft is not None, "the seeded post was not made"
+    finish_draft(
+        session,
+        brief_id,
+        draft_started_at=draft.updated_at,
+        title=seed.topic,
+        description=seed.answer,
+        numbers_to_check=[],
+        cost_usd=0.01,
+        langfuse_trace_id=None,
+    )
+    started = start_posting(
+        session,
+        brief_id,
+        platforms=("youtube",),
+        title=seed.topic,
+        description=seed.answer,
+        privacy="public",
+    )
+    assert isinstance(started, PostRecord), "the seeded post could not start"
+    was_posted = record_posted(
+        session,
+        started.posting_try_on("youtube"),
+        platform_post_id=SEEDED_YOUTUBE_VIDEO_ID,
+        address=youtube_address_of(SEEDED_YOUTUBE_VIDEO_ID),
+    )
+    assert was_posted, "the seeded post was not being posted"
+
+
 def seed_finished_videos(database_url: str, work_folder: Path) -> list[SeededVideo]:
     """Put the four topics on the board of the test database, with their video files made in
     ``work_folder``. Raises ``NotTheTestDatabaseError`` for any other database."""
@@ -198,6 +250,8 @@ def seed_finished_videos(database_url: str, work_folder: Path) -> list[SeededVid
             for seed in SEED_TOPICS:
                 brief_id = _seed_brief_and_script(session, seed)
                 video_path = _seed_finished_video(session, brief_id, seed, work_folder)
+                if seed.is_already_on_youtube:
+                    _seed_post_on_youtube(session, brief_id, seed)
                 seeded.append(SeededVideo(seed.topic, brief_id, video_path))
     finally:
         engine.dispose()

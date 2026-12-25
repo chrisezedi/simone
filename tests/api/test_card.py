@@ -15,6 +15,7 @@ from agents.research.pipeline.schemas import AngleSource
 from agents.research.pipeline.steps import BOARD_STEPS, BoardStep
 from core.api.card import CardOut, CardStep, CardTimes, card_for, card_reason
 from core.db.briefs_repo import INTERRUPTED, BriefSummary, Status
+from core.db.post_deliveries_repo import DeliveryRecord, DeliveryStatus, PostPlatform
 from core.db.scripts_repo import ScriptStatus
 from core.db.videos_repo import VideoStatus, VideoStep
 
@@ -518,16 +519,68 @@ def test_a_stage_still_running_has_no_time_yet() -> None:
 
 # --- Published and Issues columns, and the owner's note ---------------------------------------
 
-POSTED = {"youtube_video_id": "dQw4w9WgXcQ"}
+
+def delivery(
+    platform: PostPlatform,
+    status: DeliveryStatus,
+    *,
+    address: str | None = None,
+    failure_reason: str | None = None,
+) -> DeliveryRecord:
+    return DeliveryRecord(
+        platform=platform,
+        status=status,
+        platform_post_id=None,
+        address=address,
+        instagram_container_id=None,
+        instagram_container_account_id=None,
+        failure_reason=failure_reason,
+        may_already_be_posted=False,
+        started_at=WHEN,
+        posted_at=WHEN if status == "posted" else None,
+    )
+
+
+ON_YOUTUBE = delivery("youtube", "posted", address="https://www.youtube.com/shorts/dQw4w9WgXcQ")
+REFUSED_BY_INSTAGRAM = delivery("instagram", "failed", failure_reason="Instagram said no")
+POSTED: dict[str, object] = {"post_deliveries": (ON_YOUTUBE,)}
 IN_ISSUES = {"moved_to_issues_at": WHEN}
 
 
 def test_a_posted_video_moves_to_published(tmp_path: Path) -> None:
     video = tmp_path / "pistons.mp4"
     video.write_bytes(b"mp4")
-    card = card_for(with_video(video_status="ready", video_path=str(video), **POSTED))
+    deliveries = (ON_YOUTUBE, REFUSED_BY_INSTAGRAM)
+    card = card_for(
+        with_video(video_status="ready", video_path=str(video), post_deliveries=deliveries)
+    )
     assert (card.state, card.column) == ("video_ready", "published")
-    assert card.youtube_address is not None
+    assert [item.model_dump() for item in card.deliveries] == [
+        {
+            "platform": "youtube",
+            "status": "posted",
+            "address": "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "failure_reason": None,
+        },
+        {
+            "platform": "instagram",
+            "status": "failed",
+            "address": None,
+            "failure_reason": "Instagram said no",
+        },
+    ]
+
+
+def test_a_video_only_on_instagram_is_published_too(tmp_path: Path) -> None:
+    on_instagram = delivery("instagram", "posted", address="https://www.instagram.com/reel/1/")
+    card = card_for(
+        with_video(
+            video_status="ready",
+            video_path=str(tmp_path / "gone.mp4"),
+            post_deliveries=(on_instagram,),
+        )
+    )
+    assert card.column == "published"
 
 
 def test_a_posted_video_whose_file_is_gone_stays_in_published(tmp_path: Path) -> None:
@@ -541,11 +594,11 @@ def test_a_posted_video_whose_file_is_gone_stays_in_published(tmp_path: Path) ->
     "post",
     [
         {},  # ready, not posted
-        {"is_posting": True},  # on its way to YouTube
-        {"posting_failure_reason": "YouTube said no"},  # the last try failed
+        {"post_deliveries": (delivery("youtube", "posting"),)},  # on its way
+        {"post_deliveries": (REFUSED_BY_INSTAGRAM,)},  # the last try failed
     ],
 )
-def test_a_video_not_on_youtube_yet_stays_in_video_ready(
+def test_a_video_not_posted_anywhere_yet_stays_in_video_ready(
     tmp_path: Path, post: dict[str, object]
 ) -> None:
     video = tmp_path / "pistons.mp4"

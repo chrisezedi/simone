@@ -10,6 +10,7 @@ from uvicorn.logging import AccessFormatter
 from core.api.secret_free_logs import install_secret_free_logs
 
 PRETEND_ADDRESS = "http://127.0.0.1:8002"
+PRETEND_INSTAGRAM_ADDRESS = "http://127.0.0.1:8003"
 CALLBACK_PATH = "/connected-accounts/youtube/callback"
 
 
@@ -118,4 +119,39 @@ def test_without_a_pretend_address_only_the_real_google_is_hidden(
         request_through_httpx2(f"{PRETEND_ADDRESS}/token")
     finally:
         remove_filters()
+    assert len(messages_from(caplog, "httpx2")) == 1
+
+
+@pytest.fixture
+def installed_with_pretend_instagram(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    caplog.set_level(logging.INFO)
+    remove_filters = install_secret_free_logs(PRETEND_ADDRESS, PRETEND_INSTAGRAM_ADDRESS)
+    yield
+    remove_filters()
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://graph.facebook.com/v27.0/me/assigned_instagram_accounts?fields=id",
+        "https://rupload.facebook.com/ig-api-upload/v27.0/123?key=KEY",
+        "https://made-up-words.trycloudflare.com/secret-path.mp4",
+        f"{PRETEND_INSTAGRAM_ADDRESS}/v27.0/123",
+        f"{PRETEND_ADDRESS}/token",
+    ],
+)
+def test_a_request_line_for_instagram_is_not_logged(
+    address: str, caplog: pytest.LogCaptureFixture, installed_with_pretend_instagram: None
+) -> None:
+    request_through_httpx2(address)
+    assert messages_from(caplog, "httpx2") == []
+
+
+@pytest.mark.parametrize(
+    "address", ["https://notfacebook.com/x", "https://facebook.com.example.org/x"]
+)
+def test_request_lines_for_lookalikes_of_facebook_stay(
+    address: str, caplog: pytest.LogCaptureFixture, installed_with_pretend_instagram: None
+) -> None:
+    request_through_httpx2(address)
     assert len(messages_from(caplog, "httpx2")) == 1

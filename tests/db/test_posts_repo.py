@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
 from core.db.briefs_repo import get_brief, list_briefs
+from core.db.post_deliveries_repo import PostPlatform, record_posted, record_posting_failure
 from core.db.posts_repo import (
     DRAFT_INTERRUPTED_REASON,
     MakePostOutcome,
@@ -23,6 +24,7 @@ from core.db.posts_repo import (
     make_post_for_finished_video,
     record_draft_prompt_and_model,
     start_another_draft,
+    start_posting,
 )
 from tests.db.test_videos_repo import finish, queue_video, start_video
 
@@ -82,6 +84,25 @@ def finish_first_draft(session: Session, brief_id: str, *, cost_usd: float = 0.0
     )
 
 
+def start_on(session: Session, brief_id: str, *platforms: PostPlatform) -> PostRecord:
+    """Start posting to the platforms, as the Post button does."""
+    started = start_posting(
+        session, brief_id, platforms=platforms, title="T", description="D", privacy="public"
+    )
+    assert isinstance(started, PostRecord)
+    return started
+
+
+def put_on_platform(session: Session, post: PostRecord, platform: PostPlatform) -> None:
+    """The platform has the video."""
+    assert record_posted(
+        session,
+        post.posting_try_on(platform),
+        platform_post_id="id-there",
+        address=f"https://{platform}.example/id-there",
+    )
+
+
 class TestMakingThePost:
     def test_there_is_no_post_before_one_is_made(self, session: Session) -> None:
         brief_id = make_finished_video(session)
@@ -96,8 +117,7 @@ class TestMakingThePost:
 
         post = post_of(session, brief_id)
         assert post.brief_id == brief_id
-        assert post.platform == "youtube"
-        assert post.status == "draft"
+        assert post.deliveries == ()
         assert post.draft_status == "writing"
         assert post.draft_failure_reason is None
         assert post.title == "why cats"
@@ -206,9 +226,9 @@ class TestTheTableRefusesBadRows:
         values.update(changes)
         session.execute(
             sa.text(
-                "INSERT INTO posts (video_id, platform, status, draft_status, "
+                "INSERT INTO posts (video_id, draft_status, "
                 "draft_failure_reason, title, description, draft_cost_usd) "
-                "SELECT id, 'youtube', 'draft', CAST(:draft_status AS post_draft_status), "
+                "SELECT id, CAST(:draft_status AS post_draft_status), "
                 ":draft_failure_reason, :title, :description, :draft_cost_usd "
                 "FROM videos WHERE brief_id = :brief_id"
             ),
@@ -324,25 +344,6 @@ class TestFinishingADraft:
         post = post_of(session, brief_id)
         assert post.title == "Why cats purr"
         assert post.draft_cost_usd == Decimal("0.01")
-
-    def test_it_changes_nothing_when_the_post_is_no_longer_a_draft(self, session: Session) -> None:
-        brief_id = make_post(session)
-        session.execute(sa.text("UPDATE posts SET status = 'waiting'"))
-        session.commit()
-
-        late = finish_draft(
-            session,
-            brief_id,
-            draft_started_at=post_of(session, brief_id).updated_at,
-            title="Late",
-            description="Late",
-            numbers_to_check=[],
-            cost_usd=0.5,
-            langfuse_trace_id=None,
-        )
-
-        assert late is False
-        assert post_of(session, brief_id).draft_status == "writing"
 
 
 class TestTellingDraftsApart:
@@ -502,13 +503,28 @@ class TestWritingAnotherDraft:
         brief_id = make_post(session)
         assert start_another_draft(session, brief_id, replace_owner_edits=True) == "already_writing"
 
-    def test_it_is_refused_when_the_post_is_no_longer_a_draft(self, session: Session) -> None:
+    def test_it_is_refused_while_posting_and_once_a_platform_has_the_video(
+        self, session: Session
+    ) -> None:
         brief_id = make_post(session)
         finish_first_draft(session, brief_id)
-        session.execute(sa.text("UPDATE posts SET status = 'posted'"))
-        session.commit()
+        post = start_on(session, brief_id, "youtube")
+        assert not post.can_write_again
+        assert start_another_draft(session, brief_id, replace_owner_edits=True) == "being_posted"
 
-        assert start_another_draft(session, brief_id, replace_owner_edits=True) == "not_a_draft"
+        put_on_platform(session, post, "youtube")
+
+        assert start_another_draft(session, brief_id, replace_owner_edits=True) == "already_posted"
+        assert not post_of(session, brief_id).can_write_again
+
+    def test_it_is_allowed_after_posting_failed(self, session: Session) -> None:
+        brief_id = make_post(session)
+        finish_first_draft(session, brief_id)
+        post = start_on(session, brief_id, "youtube")
+        record_posting_failure(session, post.posting_try_on("youtube"), reason="no")
+
+        assert post_of(session, brief_id).can_write_again
+        assert start_another_draft(session, brief_id, replace_owner_edits=True) == "started"
 
     def test_it_is_refused_after_the_owner_edited_unless_they_agree(self, session: Session) -> None:
         brief_id = make_post(session)
@@ -599,13 +615,23 @@ class TestTheOwnersEdit:
         assert edit_post(session, brief_id, title="Mine") == "draft_being_written"
         assert post_of(session, brief_id).title == "why cats"
 
-    def test_it_is_refused_when_the_post_is_no_longer_a_draft(self, session: Session) -> None:
+    def test_it_is_refused_while_posting_and_allowed_until_every_platform_has_the_video(
+        self, session: Session
+    ) -> None:
         brief_id = make_post(session)
         finish_first_draft(session, brief_id)
-        session.execute(sa.text("UPDATE posts SET status = 'waiting'"))
-        session.commit()
+        post = start_on(session, brief_id, "youtube")
+        assert not post.can_edit
+        assert edit_post(session, brief_id, title="Mine") == "being_posted"
 
-        assert edit_post(session, brief_id, title="Mine") == "not_a_draft"
+        put_on_platform(session, post, "youtube")
+        assert post_of(session, brief_id).can_edit
+        assert edit_post(session, brief_id, title="Mine") == "saved"
+
+        put_on_platform(session, start_on(session, brief_id, "instagram"), "instagram")
+        assert not post_of(session, brief_id).can_edit
+        assert edit_post(session, brief_id, title="Later") == "posted_everywhere"
+        assert post_of(session, brief_id).title == "T"
 
     def test_a_missing_post_is_named(self, session: Session) -> None:
         assert edit_post(session, "b_none", title="Mine") == "no_such_post"

@@ -9,6 +9,7 @@ import { sendThisTabTo } from "@/browserAddress"
 import { PageLink } from "@/PageLink"
 import type { Page } from "@/navigation"
 
+import { InstagramAccountDetails } from "./InstagramAccountDetails"
 import { CONNECTED_SENTENCE_TEXT } from "./loginResult"
 import { ComingLaterRow, PlatformRow } from "./PlatformRow"
 import { useLoginSentence } from "./useLoginSentence"
@@ -86,7 +87,9 @@ export function ConnectedAccountsPage({
               headingToFocus={youTubeHeadingRef}
             />
           </PlatformRow>
-          <ComingLaterRow name="Instagram" />
+          <PlatformRow name="Instagram">
+            <InstagramAccountDetails instagram={accounts.data.instagram} />
+          </PlatformRow>
           <ComingLaterRow name="TikTok" />
           <ComingLaterRow name="Facebook" />
         </ul>

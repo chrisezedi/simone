@@ -1,8 +1,10 @@
 import { delay, http, HttpResponse } from "msw"
 import { describe, expect, it } from "vitest"
 
+import { instagramPostAccount, youTubePostAccount } from "@/mocks/fixtures"
 import { server } from "@/test/server"
 
+import type { SendPostRequest } from "./generated"
 import {
   POST_UNREACHABLE,
   PostRefusedError,
@@ -11,21 +13,22 @@ import {
   postFailureSentence,
   requestPublish,
   requestAnotherDraft,
+  requestSendPost,
   isPostBusy,
 } from "./postDraft"
 
 describe("requestPublish", () => {
-  it("sends the board address and returns the outcome", async () => {
-    let received: unknown = null
+  it("sends nothing but the video and returns the outcome", async () => {
+    let received: string | null = null
     server.use(
       http.post("*/briefs/b_1/post/open", async ({ request }) => {
-        received = await request.json()
-        return HttpResponse.json({ outcome: "ready", login_url: null })
+        received = await request.text()
+        return HttpResponse.json({ outcome: "ready" })
       })
     )
-    const outcome = await requestPublish("b_1", "http://localhost:5173")
-    expect(outcome).toEqual({ outcome: "ready", login_url: null })
-    expect(received).toEqual({ board_address: "http://localhost:5173" })
+    const outcome = await requestPublish("b_1")
+    expect(outcome).toEqual({ outcome: "ready" })
+    expect(received).toBe("")
   })
 
   it("rejects with the server's own sentence for a refusal", async () => {
@@ -39,9 +42,7 @@ describe("requestPublish", () => {
         )
       )
     )
-    const failure = await requestPublish("b_1", "http://x").catch(
-      (error: unknown) => error
-    )
+    const failure = await requestPublish("b_1").catch((error: unknown) => error)
     expect(failure).toBeInstanceOf(PostRefusedError)
     expect(postFailureSentence(failure)).toBe(
       "Couldn't reach Google. Check your internet and try again."
@@ -52,10 +53,10 @@ describe("requestPublish", () => {
     server.use(
       http.post("*/briefs/b_1/post/open", async () => {
         await delay(300)
-        return HttpResponse.json({ outcome: "ready", login_url: null })
+        return HttpResponse.json({ outcome: "ready" })
       })
     )
-    const failure = await requestPublish("b_1", "http://x", 20).catch(
+    const failure = await requestPublish("b_1", 20).catch(
       (error: unknown) => error
     )
     expect(failure).toBeInstanceOf(Error)
@@ -107,12 +108,55 @@ describe("savePostEdits and requestAnotherDraft", () => {
   })
 })
 
+describe("requestSendPost", () => {
+  const approved = {
+    title: "T",
+    description: "D",
+    privacy: "public",
+    accounts: [{ platform: "instagram", account_name: "@example_account" }],
+    board_address: "http://x",
+  } satisfies SendPostRequest
+
+  it("sends what is on screen and returns the login address when one is needed", async () => {
+    let received: unknown = null
+    const answer = { outcome: "login_needed", login_url: "https://g.test/" }
+    server.use(
+      http.post("*/briefs/b_1/post/send", async ({ request }) => {
+        received = await request.json()
+        return HttpResponse.json(answer, { status: 202 })
+      })
+    )
+    expect(await requestSendPost("b_1", approved)).toEqual(answer)
+    expect(received).toEqual(approved)
+  })
+
+  it("rejects with the server's own sentence for a refusal", async () => {
+    const sentence = "The connected Instagram account has changed."
+    server.use(
+      http.post("*/briefs/b_1/post/send", () =>
+        HttpResponse.json({ error: sentence }, { status: 409 })
+      )
+    )
+    const failure = await requestSendPost("b_1", approved).catch(
+      (error: unknown) => error
+    )
+    expect(postFailureSentence(failure)).toBe(sentence)
+  })
+})
+
 describe("isPostBusy", () => {
-  it("is true while a draft is being written or a post is waiting or posting", () => {
-    expect(isPostBusy({ draft_status: "writing", status: "draft" })).toBe(true)
-    expect(isPostBusy({ draft_status: "ready", status: "waiting" })).toBe(true)
-    expect(isPostBusy({ draft_status: "ready", status: "posting" })).toBe(true)
-    expect(isPostBusy({ draft_status: "ready", status: "draft" })).toBe(false)
-    expect(isPostBusy({ draft_status: "failed", status: "draft" })).toBe(false)
+  it("is true while a draft is being written or any account is being posted to", () => {
+    const posting = [
+      youTubePostAccount({ delivery_status: "failed" }),
+      instagramPostAccount({ delivery_status: "posting" }),
+    ]
+    const still = [
+      youTubePostAccount({ delivery_status: "posted" }),
+      instagramPostAccount({ delivery_status: "failed" }),
+    ]
+    expect(isPostBusy({ draft_status: "writing", accounts: still })).toBe(true)
+    expect(isPostBusy({ draft_status: "ready", accounts: posting })).toBe(true)
+    expect(isPostBusy({ draft_status: "ready", accounts: still })).toBe(false)
+    expect(isPostBusy({ draft_status: "failed", accounts: still })).toBe(false)
   })
 })

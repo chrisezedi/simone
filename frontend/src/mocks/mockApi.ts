@@ -3,6 +3,7 @@ import { delay, http, HttpResponse, type JsonBodyType } from "msw"
 import type {
   BriefOut,
   BriefSummaryOut,
+  CardDeliveryOut,
   CardOut,
   CreateBriefResponse,
   ErrorOut,
@@ -31,7 +32,6 @@ import {
   VIDEO_REASONS,
   madeVideo,
   movedToIssues,
-  publishedCard,
   scriptReadyCard,
   videoInScriptReadyCard,
   videoReadyCard,
@@ -61,11 +61,12 @@ import { createMockPosts } from "./mockPosts"
  * - Videos: one card of each video state, and Make video on a script-ready card waits a moment,
  *   steps through the 7 editorial video steps, then moves to Video ready. Stop fails a
  *   waiting or making video with "Video stopped"; Retry on a failed one starts it again.
- * - Posts (Publish on a finished video): see `mockPosts.ts`. The login is needed unless the address
- *   has `?mockaccount=connected`; "Why the ocean is salty" has a draft that fails, "How glaciers
+ * - Posts (Publish on a finished video): see `mockPosts.ts`. Open the board with
+ *   `?mockaccount=connected` to have both accounts connected; "Why the ocean is salty" has a draft that fails, "How glaciers
  *   move" one with numbers to check, "Why the sky is blue" a moved file, "How bridges stay up" a
  *   draft that is written.
- * - Published and Issues: "Why volcanoes erupt" was posted (Published) and "Why leaves change
+ * - Published and Issues: "Why volcanoes erupt" is on YouTube only, "Why cats land on their feet"
+ *   is on YouTube but failed on Instagram, and "Why leaves change
  *   colour" waits in Issues with a note. Move to Issues and the note box work on every card, as
  *   the API's do (a note over 5000 characters is refused with 400).
  * - Connected accounts (`?page=connected-accounts`): `?mockaccount=` picks the YouTube row's state:
@@ -351,7 +352,9 @@ type SavedOwnerNote = { note: string | null; addressed: boolean }
 export function createMockApi(
   loadedAt: number,
   /** Whether a finished video's post draft is being written; its card then says so. */
-  isWritingPost: (id: string) => boolean = () => false
+  isWritingPost: (id: string) => boolean = () => false,
+  /** How posting the video to each platform went; the card shows a line for each. */
+  deliveriesOf: (id: string) => CardDeliveryOut[] = () => []
 ): MockApi {
   let nextId = 100
   const newId = () => `b_mock_${String(nextId++).padStart(4, "0")}`
@@ -472,7 +475,7 @@ export function createMockApi(
     briefItem({
       id: "b_mock_0013",
       topic: "Why volcanoes erupt",
-      card: publishedCard(12),
+      card: videoReadyCard(12),
       createdAt: new Date(old + 12 * 60 * 60_000),
       finishedAt: new Date(old + 12 * 60 * 60_000 + 5 * 60_000),
     }),
@@ -485,6 +488,13 @@ export function createMockApi(
       ),
       createdAt: new Date(old + 13 * 60 * 60_000),
       finishedAt: new Date(old + 13 * 60 * 60_000 + 5 * 60_000),
+    }),
+    briefItem({
+      id: "b_mock_0015",
+      topic: "Why cats land on their feet",
+      card: videoReadyCard(14),
+      createdAt: new Date(old + 14 * 60 * 60_000),
+      finishedAt: new Date(old + 14 * 60 * 60_000 + 5 * 60_000),
     }),
   ]
   // What the owner did to cards in mock mode, by id: moved to Issues, and the note saved.
@@ -511,6 +521,17 @@ export function createMockApi(
   // the cards whose video was stopped.
   const videosAskedAt = new Map<string, number>()
   const videosStopped = new Set<string>()
+  /** The card with its post's draft and deliveries; posted anywhere, it is Published. */
+  const withPostOnCard = (card: CardOut, id: string): CardOut => {
+    const deliveries = deliveriesOf(id)
+    const isPosted = deliveries.some(({ status }) => status === "posted")
+    return {
+      ...card,
+      ...(isPosted && { column: "published" }),
+      is_writing_post: isWritingPost(id),
+      deliveries,
+    }
+  }
   const seededNow = (now: number): BriefSummaryOut[] =>
     seeded.map((item) => {
       if (videosStopped.has(item.id))
@@ -527,9 +548,7 @@ export function createMockApi(
       const askedAt = videosAskedAt.get(item.id)
       if (askedAt !== undefined)
         return { ...item, card: mockVideoCard(item.card, askedAt, now) }
-      return isWritingPost(item.id)
-        ? { ...item, card: { ...item.card, is_writing_post: true } }
-        : item
+      return { ...item, card: withPostOnCard(item.card, item.id) }
     })
 
   // Staggered so they don't all move at once. All are already under way when the page loads: the
@@ -749,12 +768,12 @@ export function mockHandlers({
 
   const accounts = createMockAccounts(account, isDown, loadedAt)
   const posts: ReturnType<typeof createMockPosts> = createMockPosts({
-    isConnected: accounts.isYouTubeConnected,
+    youTubeConnection: accounts.youTubeConnection,
     isDown,
     now,
     topicOf: (id) => api.topicOf(id, now()),
   })
-  const api = createMockApi(loadedAt, posts.isWritingPost)
+  const api = createMockApi(loadedAt, posts.isWritingPost, posts.deliveriesOf)
   return [
     ...accounts.handlers,
     ...posts.handlers,

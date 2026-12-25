@@ -81,15 +81,8 @@ describe("scripts on the board", () => {
 
     const scriptReady = await region("Script ready")
     expect(within(scriptReady).getByText(TOPIC)).toBeTruthy()
-    const card = within(scriptReady).getByRole("article", {
-      name: new RegExp(TOPIC),
-    })
-    expect(within(card).getByText("Script ready")).toBeTruthy()
     const briefReady = await region("Brief ready")
     expect(within(briefReady).getByText("Honey bees")).toBeTruthy()
-    expect(
-      screen.getByText("0 researching, 1 brief ready, 1 script ready")
-    ).toBeTruthy()
   })
 
   it("shows Writing script… on a card whose script is being written, with no button", async () => {

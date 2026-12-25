@@ -96,7 +96,7 @@ def test_a_failure_before_the_file_never_sends_the_file(
     tmp_path: Path, details_answer: Answer, reason: str
 ) -> None:
     result, sent = upload(tmp_path, details_answer, connection_drops)
-    assert result == UploadFailed(reason)
+    assert result == UploadFailed(reason, may_already_be_posted=False)
     assert len(sent) == 1
 
 
@@ -125,7 +125,7 @@ def test_once_the_file_is_sent_an_unclear_end_says_to_check_the_channel(
     tmp_path: Path, file_answer: Answer, reason: str
 ) -> None:
     result, sent = upload(tmp_path, address_given, file_answer)
-    assert result == UploadFailed(reason)
+    assert result == UploadFailed(reason, may_already_be_posted=True)
     assert "Check your channel" in reason
     assert len(sent) == 2  # never tried again by itself
 

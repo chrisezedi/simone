@@ -5,7 +5,8 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * The research desk: cool paper, white cards, ink text, and one deep colour per state.
+ * The research desk: the paper, navy ink and amber edge of Simone's own videos, and one deep
+ * colour per state.
  * Newsreader is for topic titles and the Simone wordmark; everything else is Instrument Sans. Both come from
  * Google Fonts (index.html), with system fallbacks for when the board runs offline.
  */
@@ -34,6 +35,15 @@
   --color-ink-muted: var(--ink-muted);
   --color-hairline: var(--hairline);
   --color-hairline-strong: var(--hairline-strong);
+
+  /* The videos' amber (waits for the owner), and the cards' shadows. */
+  --color-amber: var(--amber);
+  --color-amber-ink: var(--amber-ink);
+  --color-amber-tint: var(--amber-tint);
+
+  --shadow-card: 0 0 0 1px rgb(20 33 61 / 0.07), 0 1px 2px rgb(20 33 61 / 0.06);
+  --shadow-card-hover:
+    0 0 0 1px rgb(20 33 61 / 0.2), 0 4px 12px rgb(20 33 61 / 0.1);
 
   /* States: the colour for fills and accents, -ink for text on the -tint. */
   --color-running: var(--running);
@@ -92,16 +102,22 @@
 }
 
 :root {
-  /* The desk. Contrast: ink 15.6:1 on white, ink-soft 5.8:1 on white and 5.4:1 on paper. */
-  --paper: #f6f7f9;
-  /* A column: a shade under the paper, so it reads as an area, not a box. */
-  --desk: #f1f3f6;
+  /* The desk. Contrast: ink 16.0:1 on white; ink-soft 6.2:1 on white,
+     5.7:1 on paper and 5.1:1 on a folded stage. */
+  --paper: #f2f6f7;
+  /* A folded or empty stage: a shade under the paper, so it reads as an area, not a box. */
+  --desk: #e2eaec;
   --surface: #ffffff;
-  --ink: #1b2430;
-  --ink-soft: #5b6675;
-  --ink-muted: #3d4756;
-  --hairline: #e3e7ed;
-  --hairline-strong: #cdd3dc;
+  --ink: #14213d;
+  --ink-soft: #55617a;
+  --ink-muted: #3a4762;
+  --hairline: #dbe3e6;
+  --hairline-strong: #c3ced3;
+
+  /* The videos' amber: a finished video waits for the owner. */
+  --amber: #eba627;
+  --amber-ink: #6b4705;
+  --amber-tint: #fbe9c4;
 
   /* States. The base colours are for fills and accents; the -ink shades keep text at AA on
        their tint (running and idle are too light for small text at their base colour). */

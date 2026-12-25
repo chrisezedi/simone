@@ -87,21 +87,13 @@ describe("videos on the board", () => {
     renderWithQuery(<BoardPage />)
 
     const videoReady = await region("Video ready")
-    const made = within(videoReady).getByRole("article", {
-      name: new RegExp(TOPIC),
-    })
-    expect(within(made).getByText("Video ready")).toBeTruthy()
+    expect(within(videoReady).getByText(TOPIC)).toBeTruthy()
     const missing = within(videoReady).getByRole("article", {
       name: /Why the sky is blue/,
     })
     expect(within(missing).getByText("Video file missing")).toBeTruthy()
     expect(
       within(await region("Script ready")).getByText("Honey bees")
-    ).toBeTruthy()
-    expect(
-      screen.getByText(
-        "0 researching, 0 briefs ready, 1 script ready, 1 video being made, 2 videos ready"
-      )
     ).toBeTruthy()
   })
 
@@ -196,31 +188,6 @@ describe("videos on the board", () => {
     expect(
       within(await region("Script ready")).getByText("Video $0.61")
     ).toBeTruthy()
-  })
-
-  it("shows how long each finished stage took, and the total", async () => {
-    serve(() => [
-      item({
-        ...videoReadyCard(12),
-        times: {
-          research_seconds: 360,
-          script_seconds: 50,
-          video_seconds: 1680,
-          total_seconds: 2090,
-        },
-      }),
-    ])
-    renderWithQuery(<BoardPage />)
-
-    const videoReady = await region("Video ready")
-    for (const shown of [
-      "Research 6 min",
-      "Script 50 s",
-      "Video 28 min",
-      "Total 35 min",
-    ]) {
-      expect(within(videoReady).getByText(shown)).toBeTruthy()
-    }
   })
 
   it("shows no cost on a card whose video hasn't spent anything", async () => {

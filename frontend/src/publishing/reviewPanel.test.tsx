@@ -2,7 +2,11 @@ import { act, screen, waitFor, within } from "@testing-library/react"
 import { HttpResponse } from "msw"
 import { describe, expect, it } from "vitest"
 
-import { samplePost } from "@/mocks/fixtures"
+import {
+  instagramPostAccount,
+  samplePost,
+  youTubePostAccount,
+} from "@/mocks/fixtures"
 import { openReviewOf } from "@/test/openReview"
 import { VIDEO_TOPIC } from "@/test/servePost"
 
@@ -24,9 +28,9 @@ describe("the review panel", () => {
       within(review).getByRole("textbox", { name: "Description" })
     ).toHaveProperty("value", "Short text.")
     expect(within(review).getByText("29 / 100")).toBeTruthy()
-    expect(within(review).getByText("11 / 5,000")).toBeTruthy()
+    expect(within(review).getByText("11 / 2,200")).toBeTruthy()
     const privacy = within(review).getByRole("group", {
-      name: "Who can see it",
+      name: "Who can see it on YouTube",
     })
     expect(
       within(privacy).getByRole("radio", { name: "Public" })
@@ -69,7 +73,7 @@ describe("the review panel", () => {
     ).toBeNull()
     // 3 + the blank line (2) + the credits line.
     expect(
-      within(review).getByText(`${3 + 2 + CREDITS.length} / 5,000`)
+      within(review).getByText(`${3 + 2 + CREDITS.length} / 2,200`)
     ).toBeTruthy()
   })
 
@@ -96,16 +100,23 @@ describe("the review panel", () => {
 
   it.each([
     "The video file was moved or deleted",
-    "YouTube Shorts must be vertical or square",
-    "YouTube Shorts can be at most 3 minutes",
-  ])("shows %s in place of the final button", async (reason) => {
+    "Simone isn't allowed to open the video file",
+  ])("shows %s for both accounts, and Post stays off", async (reason) => {
     const { review } = await openReviewOf(
-      samplePost({ cannot_post_reason: reason })
+      samplePost({
+        accounts: [
+          youTubePostAccount({ cannot_post_reason: reason }),
+          instagramPostAccount({ cannot_post_reason: reason }),
+        ],
+      })
     )
-    expect(within(review).getByText(reason)).toBeTruthy()
-    expect(
-      within(review).queryByRole("button", { name: /^Post to/ })
-    ).toBeNull()
+    expect(within(review).getAllByText(reason)).toHaveLength(2)
+    for (const box of within(review).getAllByRole("checkbox"))
+      expect(box).toHaveProperty("disabled", true)
+    expect(within(review).getByRole("button", { name: "Post" })).toHaveProperty(
+      "disabled",
+      true
+    )
   })
 
   it("says a failed draft's reason, keeps the text, and offers Write again", async () => {

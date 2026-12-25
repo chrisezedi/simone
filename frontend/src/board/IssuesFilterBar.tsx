@@ -24,13 +24,13 @@ export function IssuesFilterBar({ value, onChange }: Props) {
         const next = values[0]
         if (next !== undefined && isIssuesFilter(next)) onChange(next)
       }}
-      className="flex-wrap rounded-lg border border-hairline bg-surface p-0.5"
+      className="-ml-2 flex-wrap"
     >
       {ISSUES_FILTERS.map((filter) => (
         <ToggleGroupItem
           key={filter.value}
           value={filter.value}
-          className="h-7 rounded-md px-2 text-xs text-ink-soft hover:bg-paper hover:text-ink aria-pressed:bg-ink aria-pressed:text-white aria-pressed:hover:bg-ink aria-pressed:hover:text-white sm:px-2.5"
+          className="h-7 rounded-md px-2 text-xs text-ink-soft hover:bg-desk hover:text-ink aria-pressed:bg-desk aria-pressed:font-semibold aria-pressed:text-ink"
         >
           {filter.label}
         </ToggleGroupItem>

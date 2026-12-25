@@ -14,7 +14,6 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from agents.publisher.youtube_upload import youtube_address_of
 from agents.research.pipeline.check_main_answer import (
     MAIN_ANSWER_CHECK_ERROR,
     MAIN_ANSWER_FAILED,
@@ -26,6 +25,7 @@ from agents.research.pipeline.schemas import AngleSource
 from agents.research.pipeline.steps import TOTAL_STEPS, step_for_key
 from agents.video.cards.card_steps import CARD_STEP_LABELS, CARD_STEPS_IN_ORDER, card_step_number
 from core.db.briefs_repo import INTERRUPTED, BriefSummary
+from core.db.post_deliveries_repo import DeliveryStatus, PostPlatform, is_posted_anywhere
 from core.finished_video_store import video_file_state_on_this_computer
 
 CardColumn = Literal[
@@ -103,6 +103,15 @@ class CardTimes(BaseModel):
     total_seconds: float  # the finished stages added up
 
 
+class CardDeliveryOut(BaseModel):
+    """The video on one platform it was sent to."""
+
+    platform: PostPlatform
+    status: DeliveryStatus
+    address: str | None  # the video there, once posted
+    failure_reason: str | None  # why the last try to post failed, in plain words
+
+
 class CardOut(BaseModel):
     column: CardColumn
     state: CardState
@@ -122,9 +131,8 @@ class CardOut(BaseModel):
     video_cost_usd: float | None = None
     times: CardTimes | None = None  # None until a stage has finished
     is_writing_post: bool = False  # a draft of the video's post is being written
-    is_posting: bool = False  # the video is on its way to YouTube
-    youtube_address: str | None = None  # the video on YouTube, once posted
-    posting_failure_reason: str | None = None  # why the last try to post failed, in plain words
+    # Every platform the video was sent to, YouTube first; empty when it was never sent.
+    deliveries: list[CardDeliveryOut] = []
     # In Issues: the owner moved it there, or its research failed. It keeps its state and buttons.
     in_issues: bool = False
     note: str | None = None  # the owner's note on the card; None when there is none
@@ -177,17 +185,18 @@ RESEARCH_FAILED_STATES: frozenset[CardState] = frozenset({"failed_checks", "coul
 def _board_column(summary: BriefSummary, state: CardState) -> CardColumn:
     """The board column: Issues once the owner moved the card there or its research failed (it
     wins over every other column, so a card never shows twice), else Published once the video is
-    on YouTube (even if its file has since gone from disk), else the column its state belongs in.
-    A Retry of failed research is a new, running card, so it shows under Researching again."""
+    on at least one platform (even if its file has since gone from disk), else the column its
+    state belongs in. A Retry of failed research is a new, running card, so it shows under
+    Researching again."""
     if summary.moved_to_issues_at is not None or state in RESEARCH_FAILED_STATES:
         return "issues"
-    if summary.youtube_video_id is not None:
+    if is_posted_anywhere(summary.post_deliveries):
         return "published"
     return _column_for_state(state)
 
 
 def _column_for_state(state: CardState) -> CardColumn:
-    """The column a card's state belongs in, before the owner's Issues move or a YouTube post is
+    """The column a card's state belongs in, before the owner's Issues move or a posted video is
     considered."""
     if state in ("video_ready", "video_missing"):
         return "video_ready"
@@ -286,13 +295,15 @@ def card_for(summary: BriefSummary) -> CardOut:
         video_cost_usd=_cost_so_far(summary),
         times=_times(summary),
         is_writing_post=summary.is_writing_post,
-        is_posting=summary.is_posting,
-        youtube_address=(
-            None
-            if summary.youtube_video_id is None
-            else youtube_address_of(summary.youtube_video_id)
-        ),
-        posting_failure_reason=summary.posting_failure_reason,
+        deliveries=[
+            CardDeliveryOut(
+                platform=delivery.platform,
+                status=delivery.status,
+                address=delivery.address,
+                failure_reason=delivery.failure_reason,
+            )
+            for delivery in summary.post_deliveries
+        ],
         in_issues=column == "issues",
         note=summary.owner_note,
         note_addressed=summary.owner_note_addressed,

@@ -383,9 +383,7 @@ class TestStartupCleanup:
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
             "is_writing_post": False,
-            "is_posting": False,
-            "youtube_address": None,
-            "posting_failure_reason": None,
+            "deliveries": [],
             "in_issues": True,
             "note": None,
             "note_addressed": False,
@@ -964,16 +962,14 @@ class TestCards:
         brief_id = client.post("/briefs", json={"topic": "t"}).json()["id"]
         with session_factory(migrated_engine)() as db:
             assert set_current_step(db, brief_id, "extracting_claims")
-        expected = {
+        expected: dict[str, object] = {
             "column": "researching", "state": "running",
             "step": {"number": 3, "total": 10, "label": "Extracting claims"},
             "reason": None, "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
             "is_writing_post": False,
-            "is_posting": False,
-            "youtube_address": None,
-            "posting_failure_reason": None,
+            "deliveries": [],
             "in_issues": False,
             "note": None,
             "note_addressed": False,
@@ -985,14 +981,12 @@ class TestCards:
         self, client: TestClient, migrated_engine: sa.Engine
     ) -> None:
         brief_id = seed_gated(migrated_engine)  # saved passed, so its script is being written
-        expected = {
+        expected: dict[str, object] = {
             "column": "brief_ready", "state": "writing_script", "step": None, "reason": None,
             "fact_count": 8, "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
             "is_writing_post": False,
-            "is_posting": False,
-            "youtube_address": None,
-            "posting_failure_reason": None,
+            "deliveries": [],
             "in_issues": False,
             "note": None,
             "note_addressed": False,
@@ -1004,15 +998,13 @@ class TestCards:
         self, client: TestClient, migrated_engine: sa.Engine
     ) -> None:
         brief_id = seed_gated(migrated_engine, insufficient=True)
-        expected = {
+        expected: dict[str, object] = {
             "column": "issues", "state": "failed_checks", "step": None,
             "reason": "Too few facts passed fact-checking (8 needed)", "fact_count": None,
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
             "is_writing_post": False,
-            "is_posting": False,
-            "youtube_address": None,
-            "posting_failure_reason": None,
+            "deliveries": [],
             "in_issues": True,
             "note": None,
             "note_addressed": False,
@@ -1046,9 +1038,7 @@ class TestCards:
             "angle_question": None, "angle_source": None, "angle_attempt": None,
             "first_angle_question": None, "first_angle_failure": None, "video_cost_usd": None,
             "is_writing_post": False,
-            "is_posting": False,
-            "youtube_address": None,
-            "posting_failure_reason": None,
+            "deliveries": [],
             "in_issues": True,
             "note": None,
             "note_addressed": False,
@@ -1098,7 +1088,7 @@ class TestCards:
             assert set_second_angle(db, brief_id, second, first, "Not enough facts found")
         detail = client.get(f"/briefs/{brief_id}").json()
         listed = next(i for i in client.get("/briefs").json()["items"] if i["id"] == brief_id)
-        expected = {
+        expected: dict[str, object] = {
             "angle_question": second, "angle_source": "simone", "angle_attempt": 2,
             "first_angle_question": first, "first_angle_failure": "Not enough facts found",
         }  # fmt: skip

@@ -438,3 +438,35 @@ def test_youtube_settings_come_from_the_env_file(
     settings = load_settings_from_env(env_file=env_file)
     assert settings.youtube_client_id == "from-file"
     assert settings.pretend_youtube_url == "http://localhost:1"
+
+
+def test_instagram_settings_are_optional() -> None:
+    settings = load_settings(REQUIRED)
+    assert settings.instagram_access_token is None
+    assert settings.pretend_instagram_url is None
+
+
+def test_instagram_settings_come_from_the_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in REQUIRED:
+        monkeypatch.setenv(name, REQUIRED[name])
+    for name in ("INSTAGRAM_ACCESS_TOKEN", "SIMONE_PRETEND_INSTAGRAM_URL"):
+        monkeypatch.delenv(name, raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "INSTAGRAM_ACCESS_TOKEN=' token-1 '\nSIMONE_PRETEND_INSTAGRAM_URL=http://127.0.0.1:8003/\n"
+    )
+    settings = load_settings_from_env(env_file=env_file)
+    assert settings.instagram_access_token == "token-1"
+    assert settings.pretend_instagram_url == "http://127.0.0.1:8003"
+
+
+def test_the_instagram_token_never_shows_when_settings_are_printed() -> None:
+    settings = load_settings({**REQUIRED, "INSTAGRAM_ACCESS_TOKEN": "instagram-token-1"})
+    assert "instagram-token-1" not in repr(settings)
+
+
+def test_a_pretend_instagram_address_on_another_machine_is_refused() -> None:
+    with pytest.raises(ConfigError, match="SIMONE_PRETEND_INSTAGRAM_URL"):
+        load_settings({**REQUIRED, "SIMONE_PRETEND_INSTAGRAM_URL": "http://example.com:8003"})

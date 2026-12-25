@@ -6,9 +6,8 @@ import { PublishNoticeLine } from "./PublishNoticeLine"
 import { usePublishFlowFromBoard } from "./usePublishFlowFromBoard"
 
 /**
- * Publish, on a finished video's panel. Simone checks the Google login, then the review panel
- * opens (or Google's login does). What went wrong is said under it; what the login came back with
- * is said at the top of the panel instead (see `NoticePlacement`).
+ * Publish, on a finished video's panel: opens the review of its post. What went wrong is said under
+ * it; what a login came back with is said at the top of the panel instead (see `NoticePlacement`).
  */
 export function PublishButton({ briefId }: { briefId: string }) {
   const { checkingBriefId, notice, publish } = usePublishFlowFromBoard()

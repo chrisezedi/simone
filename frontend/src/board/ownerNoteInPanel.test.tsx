@@ -116,7 +116,7 @@ describe("the note in a card's panel", () => {
     expect(within(panel).getByText("Saved")).toBeTruthy()
     expect(addressedTick(panel)).toHaveProperty("disabled", false)
     const card = boardCard()
-    expect(within(card).getByText("Note")).toBeTruthy()
+    expect(within(card).getByText("Your note")).toBeTruthy()
   })
 
   it("ticks Addressed straight away, greying the note, and unticks it", async () => {
@@ -136,7 +136,7 @@ describe("the note in a card's panel", () => {
     )
     expect(noteBox(panel).dataset.addressed).toBe("true")
     const card = boardCard()
-    expect(within(card).getByText("Note · Addressed")).toBeTruthy()
+    expect(within(card).getByText("Your note, addressed")).toBeTruthy()
 
     await user.click(addressedTick(panel))
     await waitFor(() =>
@@ -232,7 +232,7 @@ describe("the note in a card's panel", () => {
       ])
     )
     await waitFor(() =>
-      expect(within(boardCard()).getByText("Note")).toBeTruthy()
+      expect(within(boardCard()).getByText("Your note")).toBeTruthy()
     )
   })
 
@@ -261,7 +261,7 @@ describe("the note in a card's panel", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     expect(sent).toEqual([])
-    expect(within(boardCard()).getByText("Note")).toBeTruthy()
+    expect(within(boardCard()).getByText("Your note")).toBeTruthy()
   })
 
   it("can't take more characters than the server keeps", async () => {

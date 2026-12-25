@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, LoaderCircle } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
-import type { PostOut } from "@/api/generated"
+import type { PostAccountOut, PostOut } from "@/api/generated"
 import { endSentence, postQueryOptions } from "@/api/postDraft"
 import { briefQueryKey } from "@/board/briefQuery"
 import { refreshBoard } from "@/board/boardQuery"
@@ -13,13 +13,25 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
+import type { Page } from "@/navigation"
 
+import { canBeTicked, type OwnerTicks } from "./accountTicks"
 import { PostDraftFields } from "./PostDraftFields"
 import { PostNotes } from "./PostNotes"
-import { PostToChannelButton } from "./PostToChannelButton"
+import { platformName } from "./platforms"
+import { descriptionLimitFor, reasonNotToPost } from "./postFieldRules"
+import { PostToAccountsButton } from "./PostToAccountsButton"
+import {
+  forgetKeptTicks,
+  hasKeptTicks,
+  readKeptTicks,
+} from "./ticksKeptDuringLogin"
+import { useAccountTicks } from "./useAccountTicks"
 import { usePostFieldSaver } from "./usePostFieldSaver"
-import { usePostToChannel } from "./usePostToChannel"
+import { usePostToAccounts } from "./usePostToAccounts"
+import { usePublishFlowFromBoard } from "./usePublishFlowFromBoard"
 import { useWriteAgain } from "./useWriteAgain"
+import { WhereToPost } from "./WhereToPost"
 
 /**
  * What the sheet asks before it closes: the review saves what is unsaved, then calls `proceed`
@@ -34,18 +46,21 @@ type ReviewPanelProps = {
   onBack: () => void
   /** Lets the review hand the sheet its guard, for the X, Escape and outside click. */
   registerLeaveGuard: (guard: LeaveGuard | null) => void
+  /** Opens another page: an account that isn't connected links to Connected accounts. */
+  onNavigate?: (page: Page) => void
 }
 
 /**
  * The review panel (it replaces the card panel's content in the same side sheet): the post Simone
  * wrote for a finished video, which the owner can change. It reads the post itself, and again
- * every 3 seconds while the draft is being written.
+ * every 3 seconds while the draft is being written or the video is being posted.
  */
 export function ReviewPanel({
   briefId,
   topic,
   onBack,
   registerLeaveGuard,
+  onNavigate,
 }: ReviewPanelProps) {
   const post = useQuery(postQueryOptions(briefId))
   const heading = useRef<HTMLHeadingElement>(null)
@@ -78,6 +93,7 @@ export function ReviewPanel({
           post={post.data}
           onBack={onBack}
           registerLeaveGuard={registerLeaveGuard}
+          onNavigate={onNavigate}
         />
       ) : post.isError ? (
         <div
@@ -162,20 +178,58 @@ function useWarnBeforeTabCloses(somethingIsUnsaved: boolean) {
   }, [somethingIsUnsaved])
 }
 
+/**
+ * What this review starts with: after a trip to Google's login, the ticks it had before, also when
+ * the owner came back another way than through the login; otherwise none of the owner's own. And
+ * whether the owner has just logged in. Both are taken once, so opening the review again later
+ * starts afresh.
+ */
+function useStartAfterLogin(briefId: string): {
+  startingTicks: OwnerTicks
+  justLoggedIn: boolean
+} {
+  const { returnFromLogin, forgetReturnFromLogin } = usePublishFlowFromBoard()
+  const cameBackToThisVideo = returnFromLogin?.briefId === briefId
+  const [start] = useState(() => {
+    if (returnFromLogin?.briefId === briefId)
+      return {
+        startingTicks: returnFromLogin.ticks,
+        justLoggedIn: returnFromLogin.loggedIn,
+      }
+    return {
+      startingTicks: hasKeptTicks(briefId) ? readKeptTicks(briefId) : {},
+      justLoggedIn: false,
+    }
+  })
+  useEffect(() => {
+    if (cameBackToThisVideo) forgetReturnFromLogin()
+    forgetKeptTicks(briefId)
+  }, [briefId, cameBackToThisVideo, forgetReturnFromLogin])
+  return start
+}
+
 function ReviewForm({
   briefId,
   post,
   onBack,
   registerLeaveGuard,
+  onNavigate,
 }: {
   briefId: string
   post: PostOut
   onBack: () => void
   registerLeaveGuard: (guard: LeaveGuard | null) => void
+  onNavigate?: (page: Page) => void
 }) {
   const saver = usePostFieldSaver(briefId, post)
   const writeAgain = useWriteAgain(briefId, saver)
-  const postToChannel = usePostToChannel(briefId, post.channel_name, saver)
+  const { startingTicks, justLoggedIn } = useStartAfterLogin(briefId)
+  const ticks = useAccountTicks(
+    post.accounts,
+    saver.shown.privacy,
+    startingTicks
+  )
+  const postToAccounts = usePostToAccounts(briefId, ticks, saver)
   const [leaveQuestion, setLeaveQuestion] = useState<{
     proceed: () => void
   } | null>(null)
@@ -185,8 +239,25 @@ function ReviewForm({
   // While the question is up, more close presses don't try the failed save again.
   const questionIsUp = useRef(false)
   const writing = post.draft_status === "writing"
-  // Once the button is pressed, what was approved can't change.
-  const sentToYouTube = post.status !== "draft" || postToChannel.sending
+  const busy = writing || writeAgain.sending || postToAccounts.sending
+  const tickedPlatforms = ticks.tickedAccounts.map(({ platform }) => platform)
+  const whyNotPost = reasonNotToPost(
+    saver.shown,
+    post.credits_line,
+    tickedPlatforms
+  )
+  const saidBesideItsField =
+    whyNotPost === saver.problems.title ||
+    whyNotPost === saver.problems.description
+  const somewhereIsLeftToPost = post.accounts.some(
+    ({ delivery_status }) =>
+      delivery_status === "not_posted" || delivery_status === "failed"
+  )
+  const youTubeHasTheVideo = post.accounts.some(
+    ({ platform, delivery_status }) =>
+      platform === "youtube" && delivery_status === "posted"
+  )
+  const anAccountCanBeTicked = post.accounts.some(canBeTicked)
   useRefreshCostsWhenDraftFinishes(briefId, post)
   useWarnBeforeTabCloses(saver.hasUnsavedWork)
 
@@ -271,8 +342,14 @@ function ReviewForm({
       <PostDraftFields
         post={post}
         saver={saver}
-        locked={writing || writeAgain.sending || sentToYouTube}
+        // Once Post is pressed, what was approved can't change.
+        locked={busy || !post.can_edit}
+        privacyIsSettled={youTubeHasTheVideo}
+        descriptionLimit={descriptionLimitFor(tickedPlatforms)}
+        titleIsNeeded={tickedPlatforms.includes("youtube")}
+        onPrivacyChosen={ticks.followPrivacyChoice}
       />
+      {post.can_edit && <WhoStillGetsChanges accounts={post.accounts} />}
 
       {saver.status.kind === "failed" && (
         <div
@@ -293,19 +370,60 @@ function ReviewForm({
 
       <PostNotes post={post} />
 
-      {post.status === "draft" && (
+      {/* While a draft is being written the button stays, switched off. */}
+      {(post.can_write_again || writing) && (
         <WriteAgainSection
           writeAgain={writeAgain}
-          disabled={writing || postToChannel.sending}
+          disabled={writing || postToAccounts.sending}
         />
       )}
 
-      <PostToChannelButton
-        post={post}
-        postToChannel={postToChannel}
-        disabled={writing || writeAgain.sending}
+      <WhereToPost
+        accounts={post.accounts}
+        ticks={ticks}
+        privacy={saver.shown.privacy}
+        locked={postToAccounts.sending}
+        onOpenPage={
+          onNavigate === undefined
+            ? undefined
+            : (page) => void saveThenLeave(() => onNavigate(page))
+        }
       />
+
+      {somewhereIsLeftToPost && (
+        <PostToAccountsButton
+          postToAccounts={postToAccounts}
+          disabled={busy || whyNotPost !== null}
+          whyOff={
+            busy || saidBesideItsField || !anAccountCanBeTicked
+              ? null
+              : whyNotPost
+          }
+          justLoggedIn={justLoggedIn}
+          neverSentAnywhere={post.accounts.every(
+            ({ delivery_status }) => delivery_status === "not_posted"
+          )}
+        />
+      )}
     </div>
+  )
+}
+
+/** Once one account has the video, says that changes to the text only reach the others. */
+function WhoStillGetsChanges({ accounts }: { accounts: PostAccountOut[] }) {
+  const namesWhere = (posted: boolean) =>
+    accounts
+      .filter(
+        ({ delivery_status }) => (delivery_status === "posted") === posted
+      )
+      .map(({ platform }) => platformName(platform))
+      .join(" and ")
+  const alreadyThere = namesWhere(true)
+  if (alreadyThere === "") return null
+  return (
+    <p className="text-sm text-ink-soft">
+      {`${alreadyThere} already has the video. Changes here only reach ${namesWhere(false)}.`}
+    </p>
   )
 }
 

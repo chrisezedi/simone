@@ -1,6 +1,6 @@
 import { http, HttpResponse } from "msw"
 
-import type { YouTubeAccountOut } from "@/api/generated"
+import type { PostAccountOut, YouTubeAccountOut } from "@/api/generated"
 
 import {
   ACCOUNT_API_ERRORS,
@@ -46,7 +46,7 @@ export function mockAccountsHandlers(
   return createMockAccounts(startingWord, isDown, now).handlers
 }
 
-/** The same routes, with a way to ask whether the YouTube login works now (Publish needs it). */
+/** The same routes, with a way to ask whether YouTube can be posted to now (the review needs it). */
 export function createMockAccounts(
   startingWord: string | null,
   isDown: () => boolean,
@@ -102,6 +102,7 @@ export function createMockAccounts(
 
   return {
     handlers,
-    isYouTubeConnected: () => youtube.state === "connected",
+    youTubeConnection: (): PostAccountOut["connection_status"] =>
+      youtube.state === "keys_missing" ? "not_connected" : youtube.state,
   }
 }

@@ -12,6 +12,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
+from core.api.app import NO_COVER_PICTURE
 from core.api.show_in_folder import (
     CANNOT_OPEN_VIDEO_FILE,
     FINDER_FAILED,
@@ -373,6 +374,30 @@ class TestWatchVideo:
         gone = client.get(f"/briefs/{brief_id}/video/file")
         assert (gone.status_code, gone.json()) == (404, {"error": MOVED_OR_DELETED})
         no_video = client.get(f"/briefs/{brief_with_ready_script(db)}/video/file")
+        assert no_video.status_code == 404
+
+    def test_the_cover_is_a_jpeg_the_browser_may_keep(
+        self, client: TestClient, db: Engine, job: FakeVideoJob, tmp_path: Path
+    ) -> None:
+        brief_id = self.made_video(client, db, job)
+        (tmp_path / f"{brief_id} cover.jpg").write_bytes(b"jpeg")
+        cover = client.get(f"/briefs/{brief_id}/video/cover")
+        assert (cover.status_code, cover.content) == (200, b"jpeg")
+        assert cover.headers["content-type"] == "image/jpeg"
+        assert cover.headers["cache-control"] == "private, max-age=3600"
+
+    def test_no_cover_without_a_video_that_plays_is_a_plain_404(
+        self, client: TestClient, db: Engine, job: FakeVideoJob, tmp_path: Path
+    ) -> None:
+        brief_id = self.made_video(client, db, job)
+        not_a_real_video = client.get(f"/briefs/{brief_id}/video/cover")
+        assert (not_a_real_video.status_code, not_a_real_video.json()) == (
+            404,
+            {"error": NO_COVER_PICTURE},
+        )
+        (tmp_path / f"{brief_id}.mp4").unlink()
+        assert client.get(f"/briefs/{brief_id}/video/cover").status_code == 404
+        no_video = client.get(f"/briefs/{brief_with_ready_script(db)}/video/cover")
         assert no_video.status_code == 404
 
     def test_show_in_folder_reveals_the_recorded_path(

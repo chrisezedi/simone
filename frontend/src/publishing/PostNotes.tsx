@@ -6,7 +6,7 @@ export function PostNotes({ post }: { post: PostOut }) {
     <div className="flex flex-col gap-2 text-sm text-ink">
       <p>
         {post.has_ai_content
-          ? "AI content: on. This video has AI-made pictures or clips, so YouTube is told."
+          ? "AI content: on. This video has AI-made pictures or clips, so YouTube and Instagram are told."
           : "AI content: off. This video has no AI-made pictures or clips."}
       </p>
       {post.numbers_to_check.length > 0 && (

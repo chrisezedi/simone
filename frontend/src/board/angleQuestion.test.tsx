@@ -26,8 +26,8 @@ import { BoardPage } from "./BoardPage"
 import { angleLabel } from "./cardDisplay"
 
 /**
- * Angle first: every new brief answers one question. The card shows it under the topic with who
- * asked it ("Your question" or "Simone's angle"); the panel leads with it, then the answer. Old
+ * Angle first: every new brief answers one question. The card shows it under the topic when it
+ * says something new; the panel leads with it and who asked it, then the answer. Old
  * briefs, made before angle first, show as they always did.
  */
 
@@ -57,7 +57,7 @@ async function openPanel(topic: string) {
 }
 
 describe("the question on the card", () => {
-  it("shows the owner's question, labelled, as soon as the run starts", async () => {
+  it("doesn't repeat the owner's question under a topic with the same words", async () => {
     serve([
       briefItem({
         id: "b_1",
@@ -67,11 +67,10 @@ describe("the question on the card", () => {
     ])
     renderWithQuery(<BoardPage />)
     const card = await cardFor("cats")
-    expect(within(card).getByText("Your question:")).toBeTruthy()
-    expect(within(card).getAllByText(OWNERS)).toHaveLength(2) // the topic and the question
+    expect(within(card).getAllByText(OWNERS)).toHaveLength(1)
   })
 
-  it("shows Simone's angle, labelled, while the topic is being researched", async () => {
+  it("shows Simone's angle while the topic is being researched", async () => {
     serve([
       briefItem({
         id: "b_1",
@@ -81,7 +80,6 @@ describe("the question on the card", () => {
     ])
     renderWithQuery(<BoardPage />)
     const card = await cardFor("Spanish election")
-    expect(within(card).getByText("Simone's angle:")).toBeTruthy()
     expect(within(card).getByText(SIMONES)).toBeTruthy()
   })
 
@@ -97,7 +95,7 @@ describe("the question on the card", () => {
     renderWithQuery(<BoardPage />)
     const card = await cardFor("Spanish election")
     expect(within(card).getByText(reason)).toBeTruthy()
-    expect(within(card).getByText("Simone's angle:")).toBeTruthy()
+    expect(within(card).queryByText(SIMONES)).toBeNull() // the reason already names it
   })
 
   it("shows the ready-made reason when the main answer didn't hold up", async () => {
@@ -112,7 +110,7 @@ describe("the question on the card", () => {
     renderWithQuery(<BoardPage />)
     const card = await cardFor("Spanish election")
     expect(within(card).getByText(reason)).toBeTruthy()
-    expect(within(card).getByText("Simone's angle:")).toBeTruthy()
+    expect(within(card).queryByText(SIMONES)).toBeNull() // the reason already names it
   })
 
   it("shows no question on an old brief", async () => {

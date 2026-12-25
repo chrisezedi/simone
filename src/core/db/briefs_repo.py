@@ -32,11 +32,17 @@ from agents.research.pipeline.schemas import (
 from core.db.models import (
     BriefEventRow,
     BriefRow,
+    PostDeliveryRow,
     PostRow,
     ScriptRow,
     SourcePageRow,
     VerdictRecordRow,
     VideoRow,
+)
+from core.db.post_deliveries_repo import (
+    DeliveryRecord,
+    list_deliveries_of_briefs,
+    read_deliveries_of_brief,
 )
 from core.db.scripts_repo import ScriptStatus, insert_writing_script_without_commit
 from core.db.videos_repo import VideoStatus, VideoStep
@@ -152,13 +158,11 @@ class BriefSummary(BaseModel):
     video_finished_at: datetime | None = None  # None while it waits or is being made
     video_earlier_tries_seconds: float | None = None
     video_cost_usd: Decimal | None = None  # every try of the video alone, in dollars; no drafts
-    # The video's post (``posts_repo``): what its drafts cost so far (None: no post), and
-    # whether a draft is being written right now.
+    # The video's post (``posts_repo``): what its drafts cost so far (None: no post), whether a
+    # draft is being written right now, and how sending it to each platform is going.
     post_draft_cost_usd: Decimal | None = None
     is_writing_post: bool = False
-    is_posting: bool = False  # the video is on its way to YouTube
-    youtube_video_id: str | None = None  # once it is on YouTube
-    posting_failure_reason: str | None = None  # why the last try to post failed
+    post_deliveries: tuple[DeliveryRecord, ...] = ()
     # The question the brief answers, once known (``set_angle``); None on old briefs.
     angle_question: str | None = None
     angle_source: AngleSource | None = None
@@ -704,20 +708,16 @@ def get_brief(session: Session, brief_id: str) -> BriefRecord | None:
     ).first()
     if post is not None:
         record = record.model_copy(update=dict(post._mapping))
+    record.post_deliveries = read_deliveries_of_brief(session, brief_id)
     return record
 
 
-def _post_columns() -> tuple[
-    sa.Label[Decimal], sa.Label[bool], sa.Label[bool], sa.Label[str | None], sa.Label[str | None]
-]:
+def _post_columns() -> tuple[sa.Label[Decimal], sa.Label[bool]]:
     """The post's columns a brief's card needs, named as ``BriefSummary``'s fields. They need the
     post joined in through its video."""
     return (
         col(PostRow.draft_cost_usd).label("post_draft_cost_usd"),
         sa.func.coalesce(col(PostRow.draft_status) == "writing", False).label("is_writing_post"),
-        sa.func.coalesce(col(PostRow.status) == "posting", False).label("is_posting"),
-        col(PostRow.youtube_video_id).label("youtube_video_id"),
-        col(PostRow.posting_failure_reason).label("posting_failure_reason"),
     )
 
 
@@ -848,6 +848,14 @@ def get_source_pages_for_trace(session: Session, trace_id: str) -> dict[str, Sou
     return {} if brief_id is None else get_source_pages(session, brief_id)
 
 
+def _is_being_posted_to_any_platform() -> sa.ColumnElement[bool]:
+    """Needs the post joined in. ``EXISTS``, not a join: two deliveries must not make two cards."""
+    return sa.exists().where(
+        col(PostDeliveryRow.post_id) == col(PostRow.id),
+        col(PostDeliveryRow.status) == "posting",
+    )
+
+
 def list_briefs(
     session: Session,
     *,
@@ -860,10 +868,10 @@ def list_briefs(
 ) -> Page[BriefSummary]:
     """List briefs newest first, each with its script's and video's status. ``cursor`` is the
     ``next_cursor`` of the previous page. ``active`` keeps only the briefs with something in
-    progress: research running, a script being written, a video waiting or being made, or a
-    post's draft being written (what
-    the board polls). Briefs that were retried (``retried_as_brief_id`` set) are left out: the
-    new run's card takes their place."""
+    progress: research running, a script being written, a video waiting or being made, a post's
+    draft being written, or a video being posted to any platform (what the board polls). Briefs
+    that were retried (``retried_as_brief_id`` set) are left out: the new run's card takes their
+    place."""
     # Summary columns only: the brief document and pins stay in the database (its facts are
     # counted there).
     claims = col(BriefRow.brief).op("->")("claims")
@@ -916,7 +924,7 @@ def list_briefs(
                 col(ScriptRow.status) == "writing",
                 col(VideoRow.status).in_(("waiting", "making")),
                 col(PostRow.draft_status) == "writing",
-                col(PostRow.status) == "posting",
+                _is_being_posted_to_any_platform(),
             )
         )
     if status is not None:
@@ -927,6 +935,9 @@ def list_briefs(
         stmt = stmt.where(col(BriefRow.id) < cursor)
     rows = session.execute(stmt.order_by(col(BriefRow.id).desc()).limit(limit + 1)).all()
     items = [BriefSummary.model_validate(r._mapping) for r in rows[:limit]]
+    deliveries_by_brief = list_deliveries_of_briefs(session, [item.id for item in items])
+    for item in items:
+        item.post_deliveries = deliveries_by_brief.get(item.id, ())
     next_cursor = items[-1].id if len(rows) > limit and items else None
     return Page(items=items, next_cursor=next_cursor)
 

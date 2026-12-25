@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetConnectedAccountsConnectedAccountsGetData, GetConnectedAccountsConnectedAccountsGetResponses, GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, GetPostBriefsBriefIdPostGetData, GetPostBriefsBriefIdPostGetErrors, GetPostBriefsBriefIdPostGetResponses, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetErrors, GetVideoFileBriefsBriefIdVideoFileGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostEditBriefsBriefIdPostEditPostData, PostEditBriefsBriefIdPostEditPostErrors, PostEditBriefsBriefIdPostEditPostResponses, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostErrors, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponses, PostOpenBriefsBriefIdPostOpenPostData, PostOpenBriefsBriefIdPostOpenPostErrors, PostOpenBriefsBriefIdPostOpenPostResponses, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostErrors, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponses, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostErrors, PostRetryResearchBriefsBriefIdRetryPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostErrors, PostStopVideoBriefsBriefIdVideoStopPostResponses, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostErrors, PostVideoBriefsBriefIdVideoPostResponses, PostWriteAgainBriefsBriefIdPostWriteAgainPostData, PostWriteAgainBriefsBriefIdPostWriteAgainPostErrors, PostWriteAgainBriefsBriefIdPostWriteAgainPostResponses, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostData, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostErrors, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostResponses, PostYoutubeLoginConnectedAccountsYoutubeLoginPostData, PostYoutubeLoginConnectedAccountsYoutubeLoginPostErrors, PostYoutubeLoginConnectedAccountsYoutubeLoginPostResponses, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostData, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostErrors, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostResponses, PutOwnerNoteBriefsBriefIdNotePutData, PutOwnerNoteBriefsBriefIdNotePutErrors, PutOwnerNoteBriefsBriefIdNotePutResponses } from './types.gen';
+import type { GetConnectedAccountsConnectedAccountsGetData, GetConnectedAccountsConnectedAccountsGetResponses, GetOneBriefsBriefIdGetData, GetOneBriefsBriefIdGetErrors, GetOneBriefsBriefIdGetResponses, GetPostBriefsBriefIdPostGetData, GetPostBriefsBriefIdPostGetErrors, GetPostBriefsBriefIdPostGetResponses, GetVideoCoverBriefsBriefIdVideoCoverGetData, GetVideoCoverBriefsBriefIdVideoCoverGetErrors, GetVideoCoverBriefsBriefIdVideoCoverGetResponses, GetVideoFileBriefsBriefIdVideoFileGetData, GetVideoFileBriefsBriefIdVideoFileGetErrors, GetVideoFileBriefsBriefIdVideoFileGetResponses, ListAllBriefsGetData, ListAllBriefsGetErrors, ListAllBriefsGetResponses, PostBriefBriefsPostData, PostBriefBriefsPostErrors, PostBriefBriefsPostResponses, PostEditBriefsBriefIdPostEditPostData, PostEditBriefsBriefIdPostEditPostErrors, PostEditBriefsBriefIdPostEditPostResponses, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostData, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostErrors, PostMoveToIssuesBriefsBriefIdMoveToIssuesPostResponses, PostOpenBriefsBriefIdPostOpenPostData, PostOpenBriefsBriefIdPostOpenPostErrors, PostOpenBriefsBriefIdPostOpenPostResponses, PostRetryResearchBriefsBriefIdRetryPostData, PostRetryResearchBriefsBriefIdRetryPostErrors, PostRetryResearchBriefsBriefIdRetryPostResponses, PostScriptBriefsBriefIdScriptPostData, PostScriptBriefsBriefIdScriptPostErrors, PostScriptBriefsBriefIdScriptPostResponses, PostSendBriefsBriefIdPostSendPostData, PostSendBriefsBriefIdPostSendPostErrors, PostSendBriefsBriefIdPostSendPostResponses, PostShowInFolderBriefsBriefIdVideoShowInFolderPostData, PostShowInFolderBriefsBriefIdVideoShowInFolderPostErrors, PostShowInFolderBriefsBriefIdVideoShowInFolderPostResponses, PostStopVideoBriefsBriefIdVideoStopPostData, PostStopVideoBriefsBriefIdVideoStopPostErrors, PostStopVideoBriefsBriefIdVideoStopPostResponses, PostVideoBriefsBriefIdVideoPostData, PostVideoBriefsBriefIdVideoPostErrors, PostVideoBriefsBriefIdVideoPostResponses, PostWriteAgainBriefsBriefIdPostWriteAgainPostData, PostWriteAgainBriefsBriefIdPostWriteAgainPostErrors, PostWriteAgainBriefsBriefIdPostWriteAgainPostResponses, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostData, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostErrors, PostYoutubeDisconnectConnectedAccountsYoutubeDisconnectPostResponses, PostYoutubeLoginConnectedAccountsYoutubeLoginPostData, PostYoutubeLoginConnectedAccountsYoutubeLoginPostErrors, PostYoutubeLoginConnectedAccountsYoutubeLoginPostResponses, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostData, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostErrors, PostYoutubeSwitchConnectedAccountsYoutubeSwitchPostResponses, PutOwnerNoteBriefsBriefIdNotePutData, PutOwnerNoteBriefsBriefIdNotePutErrors, PutOwnerNoteBriefsBriefIdNotePutResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -104,6 +104,13 @@ export const postStopVideoBriefsBriefIdVideoStopPost = <ThrowOnError extends boo
 export const getVideoFileBriefsBriefIdVideoFileGet = <ThrowOnError extends boolean = false>(options: Options<GetVideoFileBriefsBriefIdVideoFileGetData, ThrowOnError>): RequestResult<GetVideoFileBriefsBriefIdVideoFileGetResponses, GetVideoFileBriefsBriefIdVideoFileGetErrors, ThrowOnError> => (options.client ?? client).get<GetVideoFileBriefsBriefIdVideoFileGetResponses, GetVideoFileBriefsBriefIdVideoFileGetErrors, ThrowOnError>({ url: '/briefs/{brief_id}/video/file', ...options });
 
 /**
+ * Get Video Cover
+ *
+ * The made video's first picture, for its card on the board.
+ */
+export const getVideoCoverBriefsBriefIdVideoCoverGet = <ThrowOnError extends boolean = false>(options: Options<GetVideoCoverBriefsBriefIdVideoCoverGetData, ThrowOnError>): RequestResult<GetVideoCoverBriefsBriefIdVideoCoverGetResponses, GetVideoCoverBriefsBriefIdVideoCoverGetErrors, ThrowOnError> => (options.client ?? client).get<GetVideoCoverBriefsBriefIdVideoCoverGetResponses, GetVideoCoverBriefsBriefIdVideoCoverGetErrors, ThrowOnError>({ url: '/briefs/{brief_id}/video/cover', ...options });
+
+/**
  * Post Show In Folder
  *
  * Open Finder with the made video selected (the panel's Show in folder button).
@@ -113,7 +120,7 @@ export const postShowInFolderBriefsBriefIdVideoShowInFolderPost = <ThrowOnError 
 /**
  * Get Connected Accounts
  *
- * What the Connected accounts page shows for YouTube.
+ * What the Connected accounts page shows for YouTube and Instagram.
  */
 export const getConnectedAccountsConnectedAccountsGet = <ThrowOnError extends boolean = false>(options?: Options<GetConnectedAccountsConnectedAccountsGetData, ThrowOnError>): RequestResult<GetConnectedAccountsConnectedAccountsGetResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetConnectedAccountsConnectedAccountsGetResponses, unknown, ThrowOnError>({ url: '/connected-accounts', ...options });
 
@@ -150,17 +157,9 @@ export const postYoutubeDisconnectConnectedAccountsYoutubeDisconnectPost = <Thro
 /**
  * Post Open
  *
- * Publish: make the video's post and queue its first draft, or give the Google login
- * address when the saved login no longer works.
+ * Publish: make the video's post and queue its first draft.
  */
-export const postOpenBriefsBriefIdPostOpenPost = <ThrowOnError extends boolean = false>(options: Options<PostOpenBriefsBriefIdPostOpenPostData, ThrowOnError>): RequestResult<PostOpenBriefsBriefIdPostOpenPostResponses, PostOpenBriefsBriefIdPostOpenPostErrors, ThrowOnError> => (options.client ?? client).post<PostOpenBriefsBriefIdPostOpenPostResponses, PostOpenBriefsBriefIdPostOpenPostErrors, ThrowOnError>({
-    url: '/briefs/{brief_id}/post/open',
-    ...options,
-    headers: {
-        'Content-Type': 'application/json',
-        ...options.headers
-    }
-});
+export const postOpenBriefsBriefIdPostOpenPost = <ThrowOnError extends boolean = false>(options: Options<PostOpenBriefsBriefIdPostOpenPostData, ThrowOnError>): RequestResult<PostOpenBriefsBriefIdPostOpenPostResponses, PostOpenBriefsBriefIdPostOpenPostErrors, ThrowOnError> => (options.client ?? client).post<PostOpenBriefsBriefIdPostOpenPostResponses, PostOpenBriefsBriefIdPostOpenPostErrors, ThrowOnError>({ url: '/briefs/{brief_id}/post/open', ...options });
 
 /**
  * Get Post
@@ -198,13 +197,13 @@ export const postWriteAgainBriefsBriefIdPostWriteAgainPost = <ThrowOnError exten
 });
 
 /**
- * Post Post To Youtube
+ * Post Send
  *
- * Upload the video to the connected channel with the text and privacy on screen, or
- * give the Google login address when the saved login no longer works.
+ * Post the video to every ticked account with the text on screen. When the YouTube login
+ * no longer works, nothing is posted anywhere and the reply is Google's login address.
  */
-export const postPostToYoutubeBriefsBriefIdPostPostToYoutubePost = <ThrowOnError extends boolean = false>(options: Options<PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostData, ThrowOnError>): RequestResult<PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponses, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostErrors, ThrowOnError> => (options.client ?? client).post<PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostResponses, PostPostToYoutubeBriefsBriefIdPostPostToYoutubePostErrors, ThrowOnError>({
-    url: '/briefs/{brief_id}/post/post-to-youtube',
+export const postSendBriefsBriefIdPostSendPost = <ThrowOnError extends boolean = false>(options: Options<PostSendBriefsBriefIdPostSendPostData, ThrowOnError>): RequestResult<PostSendBriefsBriefIdPostSendPostResponses, PostSendBriefsBriefIdPostSendPostErrors, ThrowOnError> => (options.client ?? client).post<PostSendBriefsBriefIdPostSendPostResponses, PostSendBriefsBriefIdPostSendPostErrors, ThrowOnError>({
+    url: '/briefs/{brief_id}/post/send',
     ...options,
     headers: {
         'Content-Type': 'application/json',

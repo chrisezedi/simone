@@ -1,10 +1,14 @@
 """Persistence for posts: the post Simone prepares for one finished video (publisher agent).
 
+One post per video holds the text every platform gets. How sending it to each platform went is in
+its deliveries (``post_deliveries_repo``). Posting, editing and Write again all lock the post's row
+first and then read its deliveries, so none of them can slip in between another's check and write.
+
 A post is made when the owner presses Publish on a finished video, with the title, credits line
 and AI flag its caller worked out, an empty description and its first draft ``writing``. A
 draft's life: ``writing`` -> ``ready`` (the text is replaced) or ``failed`` (with a plain-words
-reason; the old text stays). Every write by the draft job is guarded on the post still being a
-draft that is being written, so a late write after shutdown changes nothing.
+reason; the old text stays). Every write by the draft job is guarded on the draft still being
+written, so a late write after shutdown changes nothing.
 
 Drafts are told apart without a column of their own: starting a draft (the first, when the post
 is made, or another, by ``start_another_draft``) sets the post's ``updated_at``, and nothing
@@ -16,6 +20,7 @@ draft's moment on the row and changes nothing.
 Posts are found by the brief of their video, as everything else on the board is.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -25,18 +30,28 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlmodel import Session, col, select, update
 
-from core.db.connected_accounts_repo import SocialPlatform
 from core.db.models import PostRow, VideoRow
+from core.db.post_deliveries_repo import (
+    DeliveryRecord,
+    PostingTry,
+    PostPlatform,
+    is_being_posted,
+    is_posted_anywhere,
+    is_posted_everywhere,
+    mark_platforms_posting_without_commit,
+    read_deliveries_of_brief,
+)
 
 __all__ = [
     "DRAFT_INTERRUPTED_REASON",
     "EditPostOutcome",
     "MakePostOutcome",
+    "PlatformAlreadyTaken",
     "PostDraftStatus",
     "PostPrivacy",
     "PostRecord",
-    "PostStatus",
     "StartDraftOutcome",
+    "StartPostingRefusal",
     "edit_post",
     "fail_draft",
     "finish_draft",
@@ -45,14 +60,10 @@ __all__ = [
     "interrupt_writing_drafts",
     "make_post_for_finished_video",
     "record_draft_prompt_and_model",
-    "record_posted",
-    "record_posting_failure",
-    "record_stopped_postings",
     "start_another_draft",
     "start_posting",
 ]
 
-PostStatus = Literal["draft", "waiting", "posting", "posted", "failed", "unsure"]
 PostDraftStatus = Literal["writing", "ready", "failed"]
 PostPrivacy = Literal["public", "unlisted", "private"]
 
@@ -64,27 +75,33 @@ MakePostOutcome = Literal[
 StartDraftOutcome = Literal[
     "started",  # the draft is now writing; the caller submits the job
     "no_such_post",
-    "not_a_draft",  # the post has moved on from being a draft
+    "being_posted",
+    "already_posted",  # a platform has the video; the owner can still edit by hand
     "already_writing",
     "owner_edits_need_consent",  # the owner edited and did not agree to replace their edits
 ]
-EditPostOutcome = Literal["saved", "no_such_post", "not_a_draft", "draft_being_written"]
-StartPostingOutcome = Literal["started", "no_such_post", "not_a_draft", "draft_being_written"]
+EditPostOutcome = Literal[
+    "saved", "no_such_post", "being_posted", "posted_everywhere", "draft_being_written"
+]
+StartPostingRefusal = Literal["no_such_post", "draft_being_written"]
 
 # The reason a draft cut off by a restart or shutdown shows on the panel.
 DRAFT_INTERRUPTED_REASON = "Simone was stopped while writing it"
 
-# Only YouTube posts exist so far.
-POST_PLATFORM: SocialPlatform = "youtube"
+
+@dataclass(frozen=True)
+class PlatformAlreadyTaken:
+    """The platform already has the video, or is getting it, so nothing was started anywhere."""
+
+    platform: PostPlatform
 
 
 @dataclass(frozen=True)
 class PostRecord:
-    """One video's post row, as stored, with the brief its video belongs to."""
+    """One video's post row, as stored, with the brief its video belongs to and its deliveries
+    in the board's platform order."""
 
     brief_id: str
-    platform: SocialPlatform
-    status: PostStatus
     draft_status: PostDraftStatus
     draft_failure_reason: str | None
     title: str
@@ -98,20 +115,37 @@ class PostRecord:
     prompt_version: int | None
     model: str | None
     langfuse_trace_id: str | None
-    youtube_video_id: str | None
-    posting_failure_reason: str | None
     created_at: datetime
     updated_at: datetime
+    deliveries: tuple[DeliveryRecord, ...]
+
+    def delivery_on(self, platform: PostPlatform) -> DeliveryRecord | None:
+        """How sending it to ``platform`` is going; ``None`` when it was never sent there."""
+        return next((found for found in self.deliveries if found.platform == platform), None)
+
+    def posting_try_on(self, platform: PostPlatform) -> PostingTry:
+        """The latest try on ``platform``, which must have one (``start_posting`` made it)."""
+        delivery = self.delivery_on(platform)
+        if delivery is None:
+            raise ValueError(f"the post of brief {self.brief_id} was never sent to {platform}")
+        return PostingTry(self.brief_id, platform, delivery.started_at)
+
+    @property
+    def can_edit(self) -> bool:
+        """The text can change until it is being posted or is on every platform, except while a
+        draft is being written."""
+        return not (
+            self.draft_status == "writing"
+            or is_being_posted(self.deliveries)
+            or is_posted_everywhere(self.deliveries)
+        )
+
+    @property
+    def can_write_again(self) -> bool:
+        """Simone can write another draft until the first platform has the video."""
+        return self.can_edit and not is_posted_anywhere(self.deliveries)
 
 
-_STATUS_BY_NAME: dict[str, PostStatus] = {
-    "draft": "draft",
-    "waiting": "waiting",
-    "posting": "posting",
-    "posted": "posted",
-    "failed": "failed",
-    "unsure": "unsure",
-}
 _DRAFT_STATUS_BY_NAME: dict[str, PostDraftStatus] = {
     "writing": "writing",
     "ready": "ready",
@@ -124,12 +158,12 @@ _PRIVACY_BY_NAME: dict[str, PostPrivacy] = {
 }
 
 
-def _record_from_row(brief_id: str, row: PostRow) -> PostRecord:
+def _record_from_row(
+    brief_id: str, row: PostRow, deliveries: tuple[DeliveryRecord, ...]
+) -> PostRecord:
     # The database enums allow only the names looked up here.
     return PostRecord(
         brief_id=brief_id,
-        platform=POST_PLATFORM,
-        status=_STATUS_BY_NAME[row.status],
         draft_status=_DRAFT_STATUS_BY_NAME[row.draft_status],
         draft_failure_reason=row.draft_failure_reason,
         title=row.title,
@@ -143,10 +177,9 @@ def _record_from_row(brief_id: str, row: PostRow) -> PostRecord:
         prompt_version=row.prompt_version,
         model=row.model,
         langfuse_trace_id=row.langfuse_trace_id,
-        youtube_video_id=row.youtube_video_id,
-        posting_failure_reason=row.posting_failure_reason,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        deliveries=deliveries,
     )
 
 
@@ -154,12 +187,8 @@ def _video_id_of_brief(brief_id: str) -> sa.ScalarSelect[int]:
     return sa.select(col(VideoRow.id)).where(col(VideoRow.brief_id) == brief_id).scalar_subquery()
 
 
-def _is_post_of_brief(brief_id: str) -> list[sa.ColumnElement[bool]]:
-    return [col(PostRow.video_id) == _video_id_of_brief(brief_id), _is_youtube()]
-
-
-def _is_youtube() -> sa.ColumnElement[bool]:
-    return col(PostRow.platform) == POST_PLATFORM
+def _is_post_of_brief(brief_id: str) -> sa.ColumnElement[bool]:
+    return col(PostRow.video_id) == _video_id_of_brief(brief_id)
 
 
 def _is_draft_being_written(
@@ -168,8 +197,7 @@ def _is_draft_being_written(
     """The conditions of a draft being written; with ``draft_started_at``, of that very draft
     (the one that was started at that moment), not a newer one."""
     conditions = [
-        *_is_post_of_brief(brief_id),
-        col(PostRow.status) == "draft",
+        _is_post_of_brief(brief_id),
         col(PostRow.draft_status) == "writing",
     ]
     if draft_started_at is not None:
@@ -191,13 +219,11 @@ def _commit_and_say_if_changed(session: Session, statement: sa.Update) -> bool:
 def get_post_for_brief(session: Session, brief_id: str) -> PostRecord | None:
     """The post of the brief's video, or ``None`` when it has none."""
     row = session.exec(
-        select(PostRow)
-        .where(*_is_post_of_brief(brief_id))
-        .execution_options(populate_existing=True)
+        select(PostRow).where(_is_post_of_brief(brief_id)).execution_options(populate_existing=True)
     ).one_or_none()
     if row is None:
         return None
-    return _record_from_row(brief_id, row)
+    return _record_from_row(brief_id, row, read_deliveries_of_brief(session, brief_id))
 
 
 # --- making the post -------------------------------------------------------------------------
@@ -227,14 +253,13 @@ def make_post_for_finished_video(
         postgres_insert(PostRow)
         .values(
             video_id=video_id,
-            platform=POST_PLATFORM,
             draft_status="writing",
             title=title,
             description="",
             credits_line=credits_line,
             has_ai_content=has_ai_content,
         )
-        .on_conflict_do_nothing(constraint="uq_posts_video_id_platform")
+        .on_conflict_do_nothing(constraint="uq_posts_video_id")
         .returning(col(PostRow.id))
     )
     try:
@@ -255,7 +280,7 @@ def start_another_draft(
     """Start another draft on a post whose draft is ready or failed. The old text stays until a
     draft finishes. One transaction with the post's row locked, so two requests cannot both
     start a draft. Refused when the owner has edited their text and has not agreed to replace
-    it."""
+    it, while the post is being posted, and once a platform has the video."""
     try:
         outcome = _start_draft(session, brief_id, replace_owner_edits)
         session.commit()
@@ -267,22 +292,25 @@ def start_another_draft(
 
 def _start_draft(session: Session, brief_id: str, replace_owner_edits: bool) -> StartDraftOutcome:
     row = session.execute(
-        sa.select(col(PostRow.status), col(PostRow.draft_status), col(PostRow.edited_by_owner))
-        .where(*_is_post_of_brief(brief_id))
+        sa.select(col(PostRow.draft_status), col(PostRow.edited_by_owner))
+        .where(_is_post_of_brief(brief_id))
         .with_for_update()
     ).first()
     if row is None:
         return "no_such_post"
-    status, draft_status, edited_by_owner = row
-    if status != "draft":
-        return "not_a_draft"
+    draft_status, edited_by_owner = row
+    deliveries = read_deliveries_of_brief(session, brief_id)
+    if is_being_posted(deliveries):
+        return "being_posted"
+    if is_posted_anywhere(deliveries):
+        return "already_posted"
     if draft_status == "writing":
         return "already_writing"
     if edited_by_owner and not replace_owner_edits:
         return "owner_edits_need_consent"
     session.execute(
         update(PostRow)
-        .where(*_is_post_of_brief(brief_id))
+        .where(_is_post_of_brief(brief_id))
         .values(
             draft_status="writing",
             draft_failure_reason=None,
@@ -414,7 +442,7 @@ def interrupt_writing_drafts(session: Session) -> list[str]:
 def interrupt_writing_draft_for_brief(session: Session, brief_id: str) -> bool:
     """At shutdown: fail one brief's draft that is still being written
     (``DRAFT_INTERRUPTED_REASON``); ``False`` when it was not writing."""
-    statement = _interrupt_statement(*_is_post_of_brief(brief_id))
+    statement = _interrupt_statement(_is_post_of_brief(brief_id))
     return _commit_and_say_if_changed(session, statement)
 
 
@@ -431,8 +459,9 @@ def edit_post(
 ) -> EditPostOutcome:
     """Save the owner's changes: only the fields given. Changing the title or the description
     marks the post as edited by the owner (a changed privacy alone does not). Refused while a
-    draft is being written, or when the post is no longer a draft. The text limits are the
-    caller's to check; the table refuses a title over 100 or a description over 5,000."""
+    draft is being written, while it is being posted, or once every platform has it. The text
+    limits are the caller's to check; the table refuses a title over 100 or a description over
+    5,000."""
     try:
         outcome = _save_edit(session, brief_id, title, description, privacy)
         session.commit()
@@ -451,19 +480,21 @@ def _save_edit(
 ) -> EditPostOutcome:
     row = session.execute(
         sa.select(
-            col(PostRow.status),
             col(PostRow.draft_status),
             col(PostRow.title),
             col(PostRow.description),
         )
-        .where(*_is_post_of_brief(brief_id))
+        .where(_is_post_of_brief(brief_id))
         .with_for_update()
     ).first()
     if row is None:
         return "no_such_post"
-    status, draft_status, stored_title, stored_description = row
-    if status != "draft":
-        return "not_a_draft"
+    draft_status, stored_title, stored_description = row
+    deliveries = read_deliveries_of_brief(session, brief_id)
+    if is_being_posted(deliveries):
+        return "being_posted"
+    if is_posted_everywhere(deliveries):
+        return "posted_everywhere"
     if draft_status == "writing":
         return "draft_being_written"
     values: dict[str, object] = {"updated_at": sa.func.now()}
@@ -478,83 +509,63 @@ def _save_edit(
     )
     if text_changed:
         values["edited_by_owner"] = True
-    session.execute(update(PostRow).where(*_is_post_of_brief(brief_id)).values(**values))
+    session.execute(update(PostRow).where(_is_post_of_brief(brief_id)).values(**values))
     return "saved"
 
 
-# --- posting to YouTube ----------------------------------------------------------------------
+# --- posting ---------------------------------------------------------------------------------
 
 
 def start_posting(
-    session: Session, brief_id: str, *, title: str, description: str, privacy: PostPrivacy
-) -> StartPostingOutcome:
-    """Store exactly what the owner approved and mark the post ``posting``. The row is locked, so
-    two presses at once start one upload: the other hears ``not_a_draft``."""
+    session: Session,
+    brief_id: str,
+    *,
+    platforms: Sequence[PostPlatform],
+    title: str,
+    description: str,
+    privacy: PostPrivacy,
+) -> PostRecord | PlatformAlreadyTaken | StartPostingRefusal:
+    """Store exactly what the owner approved and start a try on every one of ``platforms``, or
+    change nothing at all. One transaction with the post's row locked, so two presses at once
+    start one try on each platform: the other hears ``PlatformAlreadyTaken``.
+
+    Gives the post as it was stored in that transaction. The jobs use this copy, so nothing saved
+    later can change what they send."""
     try:
-        row = session.execute(
-            sa.select(col(PostRow.status), col(PostRow.draft_status))
-            .where(*_is_post_of_brief(brief_id))
-            .with_for_update()
-        ).first()
-        if row is None:
-            return "no_such_post"
-        if row[0] != "draft":
-            return "not_a_draft"
-        if row[1] == "writing":
-            return "draft_being_written"
-        session.execute(
-            update(PostRow)
-            .where(*_is_post_of_brief(brief_id))
-            .values(
-                status="posting",
-                title=title,
-                description=description,
-                privacy=privacy,
-                posting_failure_reason=None,
-                updated_at=sa.func.now(),
-            )
-        )
-        return "started"
+        outcome = _start_posting(session, brief_id, platforms, title, description, privacy)
+        session.commit()
     except BaseException:
         session.rollback()
         raise
-    finally:
-        session.commit()
+    return outcome
 
 
-def record_posted(session: Session, brief_id: str, *, youtube_video_id: str) -> bool:
-    """The video is on YouTube; ``False`` when the post was not being posted."""
-    return _commit_and_say_if_changed(
-        session,
+def _start_posting(
+    session: Session,
+    brief_id: str,
+    platforms: Sequence[PostPlatform],
+    title: str,
+    description: str,
+    privacy: PostPrivacy,
+) -> PostRecord | PlatformAlreadyTaken | StartPostingRefusal:
+    locked_post = session.execute(
+        sa.select(col(PostRow.id), col(PostRow.draft_status))
+        .where(_is_post_of_brief(brief_id))
+        .with_for_update()
+    ).first()
+    if locked_post is None:
+        return "no_such_post"
+    post_id, draft_status = locked_post
+    for delivery in read_deliveries_of_brief(session, brief_id):
+        if delivery.platform in platforms and delivery.status != "failed":
+            return PlatformAlreadyTaken(delivery.platform)
+    if draft_status == "writing":
+        return "draft_being_written"
+    session.execute(
         update(PostRow)
-        .where(*_is_post_of_brief(brief_id), col(PostRow.status) == "posting")
-        .values(
-            status="posted",
-            youtube_video_id=youtube_video_id,
-            posted_at=sa.func.now(),
-            updated_at=sa.func.now(),
-        ),
+        .where(col(PostRow.id) == post_id)
+        .values(title=title, description=description, privacy=privacy, updated_at=sa.func.now())
     )
-
-
-def record_posting_failure(session: Session, brief_id: str, *, reason: str) -> bool:
-    """Posting failed: the post is a draft again, with the reason in plain words."""
-    return _commit_and_say_if_changed(
-        session,
-        update(PostRow)
-        .where(*_is_post_of_brief(brief_id), col(PostRow.status) == "posting")
-        .values(status="draft", posting_failure_reason=reason, updated_at=sa.func.now()),
-    )
-
-
-def record_stopped_postings(session: Session, *, reason: str) -> int:
-    """At server startup: an upload still ``posting`` stopped with the earlier server. Makes each
-    a draft again with the reason, and returns how many there were."""
-    stopped = session.execute(
-        update(PostRow)
-        .where(col(PostRow.status) == "posting")
-        .values(status="draft", posting_failure_reason=reason, updated_at=sa.func.now())
-        .returning(col(PostRow.id))
-    ).all()
-    session.commit()
-    return len(stopped)
+    mark_platforms_posting_without_commit(session, post_id, platforms)
+    started_post = get_post_for_brief(session, brief_id)
+    return "no_such_post" if started_post is None else started_post

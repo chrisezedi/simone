@@ -91,7 +91,12 @@ export function BriefDetail({
     return (
       <>
         {video !== null && video.status === "ready" && (
-          <VideoSection briefId={id} topic={brief.data.topic} video={video} />
+          <VideoSection
+            briefId={id}
+            topic={brief.data.topic}
+            video={video}
+            deliveries={card.deliveries ?? []}
+          />
         )}
         {video !== null && video.status !== "ready" && video.cost_usd > 0 && (
           // A failed or unfinished video: what it cost so far, before Retry spends more.

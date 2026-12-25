@@ -25,29 +25,30 @@ from sqlmodel import Session
 from core.api.app import create_app
 from core.api.board_only_requests import FOREIGN_ORIGIN_REFUSED
 from core.api.connected_accounts_routes import (
-    BOARD_ADDRESS_NEEDED,
-    BOARD_ADDRESS_NOT_ALLOWED,
     ConnectedAccountsDependencies,
 )
+from core.api.post_accounts import CONNECT_YOUTUBE_FIRST, LOGIN_COMES_WITH_POST
 from core.api.post_routes import (
+    ALREADY_POSTED_SO_NO_NEW_DRAFT,
     ALREADY_WRITING_A_DRAFT,
-    ANGLE_BRACKETS_REFUSED,
     CANNOT_EDIT_WHILE_WRITING,
-    DESCRIPTION_TOO_LONG,
-    DESCRIPTION_WITH_CREDITS_TOO_LONG,
     EDITS_NEED_CONSENT,
-    GOOGLE_UNREACHABLE,
     INVALID_EDIT_REQUEST,
     INVALID_WRITE_AGAIN_REQUEST,
     NO_FINISHED_VIDEO,
-    NO_POST_YET,
     NOT_FOUND,
-    POST_IS_NOT_A_DRAFT,
-    SERVER_IS_STOPPING,
+    POSTED_EVERYWHERE,
+    VIDEO_IS_BEING_POSTED,
+)
+from core.api.post_text_limits import (
+    ANGLE_BRACKETS_REFUSED,
+    DESCRIPTION_TOO_LONG,
+    DESCRIPTION_WITH_CREDITS_TOO_LONG,
     TITLE_IS_EMPTY,
     TITLE_TOO_LONG,
 )
 from core.api.secret_free_logs import install_secret_free_logs
+from core.api.send_post import NO_POST_YET, SERVER_IS_STOPPING
 from core.db.connected_accounts_repo import save_connected_account
 from core.db.connection import SessionFactory, session_factory
 from core.db.posts_repo import (
@@ -62,23 +63,21 @@ from core.db.posts_repo import (
 )
 from tests.api.test_briefs_api import noop_runner, noop_script_writer, wait_until
 from tests.api.test_connected_accounts_api import (
-    BOARD,
     CLIENT_SECRET,
-    ONE_DAY_LOGIN,
+    INSTAGRAM_TOKEN,
     PRETEND_ADDRESS,
-    BrokenTransport,
+    PRETEND_INSTAGRAM_ADDRESS,
     GoogleChoices,
-    GoogleRefusesTransport,
     Harness,
     HarnessBuilder,
     RefusingTransport,
-    account_now,
     come_back,
     google_decides,
     log_in,
+    start_login,
 )
-from tests.db.test_posts_repo import make_finished_video
-from tests.pretend_youtube.pretend_server import WRONG_SECRET_THE_TESTS_SEND
+from tests.db.test_posts_repo import make_finished_video, put_on_platform, start_on
+from tests.pretend_instagram.pretend_server import REFUSED_TOKEN
 
 CC_BY_LICENCE = "https://creativecommons.org/licenses/by/4.0/"
 CC_BY_CREDITS: list[object] = [
@@ -100,24 +99,8 @@ NO_CC_BY_CREDITS: list[object] = [
     {"kind": "commons_photo", "media": "photo", "licence": "CC0", "subject": "Moon"},
     {"kind": "voice", "text": "AI narration (Qwen)"},
 ]
-POST_FIELDS = {
-    "status",
-    "draft_status",
-    "draft_failure_reason",
-    "title",
-    "description",
-    "credits_line",
-    "privacy",
-    "has_ai_content",
-    "edited_by_owner",
-    "numbers_to_check",
-    "channel_name",
-    "cannot_post_reason",
-    "posting_failure_reason",
-    "youtube_address",
-}
-THE_THREE_POSTS_BUTTONS = (
-    ("/briefs/{id}/post/open", {"board_address": BOARD}),
+THE_THREE_POSTS_BUTTONS: tuple[tuple[str, dict[str, object]], ...] = (
+    ("/briefs/{id}/post/open", {}),
     ("/briefs/{id}/post/edit", {"title": "Mine"}),
     ("/briefs/{id}/post/write-again", {"replace_my_edits": True}),
 )
@@ -219,10 +202,8 @@ class PostHarness:
     harness: Harness
     writer: FakeDraftWriter
 
-    def open(self, brief_id: str, board_address: str = BOARD) -> httpx2.Response:
-        return self.harness.simone.post(
-            f"/briefs/{brief_id}/post/open", json={"board_address": board_address}
-        )
+    def open(self, brief_id: str) -> httpx2.Response:
+        return self.harness.simone.post(f"/briefs/{brief_id}/post/open")
 
     def connect(self) -> None:
         """Log in to the pretend Google, as the owner has done once."""
@@ -248,6 +229,14 @@ class PostHarness:
         assert reply.status_code == 200
         body: dict[str, object] = reply.json()
         return body
+
+    def account(self, brief_id: str, platform: str) -> dict[str, object]:
+        """One platform in the post's "Where to post" list."""
+        reply = self.harness.simone.get(f"/briefs/{brief_id}/post").json()
+        found: dict[str, object] = next(
+            account for account in reply["accounts"] if account["platform"] == platform
+        )
+        return found
 
     def ready_post(
         self, *, credits: list[object] | None = None, video_path: Path | None = None
@@ -307,7 +296,7 @@ def test_publish_with_a_working_login_makes_the_post_and_queues_one_draft(ph: Po
     reply = ph.open(brief_id)
 
     assert reply.status_code == 200
-    assert reply.json() == {"outcome": "ready", "login_url": None}
+    assert reply.json() == {"outcome": "ready"}
     ph.wait_for_draft(brief_id)
     assert ph.writer.briefs == [brief_id]
     post = ph.post(brief_id)
@@ -398,7 +387,7 @@ def test_pressing_publish_again_makes_no_second_post_or_draft(ph: PostHarness) -
 
     reply = ph.open(brief_id)
 
-    assert reply.json() == {"outcome": "ready", "login_url": None}
+    assert reply.json() == {"outcome": "ready"}
     assert ph.count_posts() == 1
     assert ph.writer.briefs == [brief_id]
 
@@ -428,7 +417,7 @@ def test_publish_after_the_draft_failed_makes_nothing_new_and_queues_no_draft(
 
     reply = ph.open(brief_id)
 
-    assert reply.json() == {"outcome": "ready", "login_url": None}
+    assert reply.json() == {"outcome": "ready"}
     assert ph.writer.briefs == [brief_id]  # the first draft only: Write again is the owner's
     post = ph.post(brief_id)
     assert post is not None
@@ -436,163 +425,21 @@ def test_publish_after_the_draft_failed_makes_nothing_new_and_queues_no_draft(
     assert ph.count_posts() == 1
 
 
-# --- Publish when the owner is not logged in ------------------------------------------------
+# --- Publish asks no platform anything -------------------------------------------------------
 
 
-def test_publish_while_disconnected_opens_google_login_and_makes_nothing(ph: PostHarness) -> None:
-    brief_id = finished_video_brief(ph.harness.session)
-
-    reply = ph.open(brief_id)
-
-    assert reply.status_code == 200
-    body = reply.json()
-    assert body["outcome"] == "login_needed"
-    assert body["login_url"].startswith(f"{PRETEND_ADDRESS}/o/oauth2/v2/auth?")
-    assert CLIENT_SECRET not in body["login_url"]
-    assert ph.count_posts() == 0
-    assert ph.writer.briefs == []
-
-
-@pytest.mark.parametrize(
-    ("choices", "result"),
-    [
-        (GoogleChoices(), "connected"),
-        (GoogleChoices(decision="cancel"), "cancelled"),
-        (GoogleChoices(permissions=("https://www.googleapis.com/auth/youtube.upload",)),
-         "permission_missing"),
-        (GoogleChoices(long_lived="no"), "no_long_lived_login"),
-        (GoogleChoices(account="no_channel"), "no_channel"),
-    ],
-)  # fmt: skip
-def test_every_login_result_returns_to_the_same_video_and_the_return_makes_no_post(
-    ph: PostHarness, choices: GoogleChoices, result: str
+@pytest.mark.parametrize("missing", ["YOUTUBE_CLIENT_SECRET", "SIMONE_PRETEND_YOUTUBE_URL", None])
+def test_publish_needs_no_youtube_login_or_keys_and_asks_nobody(
+    post_harness_builder: PostHarnessStarter, missing: str | None
 ) -> None:
+    ph = post_harness_builder(None if missing is None else {missing: ""}, None)
     brief_id = finished_video_brief(ph.harness.session)
-    login_url = ph.open(brief_id).json()["login_url"]
 
-    reply = come_back(ph.harness, google_decides(ph.harness, login_url, choices))
+    assert ph.open(brief_id).json() == {"outcome": "ready"}
 
-    assert reply.status_code == 303
-    assert reply.location == f"{BOARD}/?video={brief_id}&login={result}"
-    assert ph.count_posts() == 0
-    assert ph.writer.briefs == []
-
-
-def test_keys_google_refuses_return_to_the_same_video_as_keys_refused(
-    post_harness_builder: PostHarnessStarter,
-) -> None:
-    ph = post_harness_builder({"YOUTUBE_CLIENT_SECRET": WRONG_SECRET_THE_TESTS_SEND}, None)
-    brief_id = finished_video_brief(ph.harness.session)
-    login_url = ph.open(brief_id).json()["login_url"]
-
-    reply = come_back(ph.harness, google_decides(ph.harness, login_url))
-
-    assert reply.location == f"{BOARD}/?video={brief_id}&login=keys_refused"
-    assert ph.count_posts() == 0
-
-
-def test_a_cancelled_login_makes_nothing_and_publish_still_asks_for_a_login(
-    ph: PostHarness,
-) -> None:
-    brief_id = finished_video_brief(ph.harness.session)
-    login_url = ph.open(brief_id).json()["login_url"]
-    come_back(ph.harness, google_decides(ph.harness, login_url, GoogleChoices(decision="cancel")))
-
-    assert ph.open(brief_id).json()["outcome"] == "login_needed"
-    assert ph.count_posts() == 0
-    assert account_now(ph.harness)["state"] == "not_connected"
-
-
-def test_after_a_successful_login_publish_makes_the_post(ph: PostHarness) -> None:
-    brief_id = finished_video_brief(ph.harness.session)
-    login_url = ph.open(brief_id).json()["login_url"]
-    come_back(ph.harness, google_decides(ph.harness, login_url))
-
-    reply = ph.open(brief_id)
-
-    assert reply.json() == {"outcome": "ready", "login_url": None}
     ph.wait_for_draft(brief_id)
-
-
-def test_a_different_channel_goes_to_the_connected_accounts_page_where_the_choice_is(
-    ph: PostHarness,
-) -> None:
-    ph.connect()
-    ph.harness.now.move_forward(timedelta(days=8))  # the saved login has run out
-    brief_id = finished_video_brief(ph.harness.session)
-    login_url = ph.open(brief_id).json()["login_url"]
-
-    reply = come_back(
-        ph.harness, google_decides(ph.harness, login_url, GoogleChoices(account="second"))
-    )
-
-    assert reply.location == f"{BOARD}/?page=connected-accounts&login=other_channel"
-
-
-def test_a_login_from_the_accounts_page_still_returns_to_the_accounts_page(
-    ph: PostHarness,
-) -> None:
-    reply = log_in(ph.harness)
-    assert reply.location == f"{BOARD}/?page=connected-accounts&login=connected"
-
-
-@pytest.mark.parametrize(
-    ("transport", "result"),
-    [(RefusingTransport(), "google_unreachable"), (GoogleRefusesTransport(), "google_refused"),
-     (BrokenTransport(), "google_refused")],
-)  # fmt: skip
-def test_a_login_that_fails_on_the_way_back_still_returns_to_the_video(
-    post_harness_builder: PostHarnessStarter,
-    transport: httpx2.BaseTransport,
-    result: str,
-) -> None:
-    ph = post_harness_builder(None, transport)
-    brief_id = finished_video_brief(ph.harness.session)
-    login_url = ph.open(brief_id).json()["login_url"]
-
-    reply = come_back(ph.harness, google_decides(ph.harness, login_url))
-
-    assert reply.location == f"{BOARD}/?video={brief_id}&login={result}"
-
-
-def test_the_way_back_is_built_from_the_stored_id_and_the_allowed_board_address_only(
-    ph: PostHarness,
-) -> None:
-    brief_id = finished_video_brief(ph.harness.session)
-    login_url = ph.open(brief_id).json()["login_url"]
-    callback_address = google_decides(ph.harness, login_url)
-    tampered = callback_address + "&video=b_other&board_address=http://evil.example"
-
-    reply = come_back(ph.harness, tampered)
-
-    assert reply.location == f"{BOARD}/?video={brief_id}&login=connected"
-
-
-def test_a_saved_login_google_no_longer_accepts_opens_the_login_and_makes_nothing(
-    post_harness_builder: PostHarnessStarter,
-) -> None:
-    ph = post_harness_builder(None, None)
-    ph.connect()
-    brief_id = finished_video_brief(ph.harness.session)
-    ph.harness.session.execute(
-        sa.text("UPDATE connected_accounts SET refresh_token = 'not-a-token-google-knows'")
-    )
-    ph.harness.session.commit()
-
-    reply = ph.open(brief_id)
-
-    assert reply.json()["outcome"] == "login_needed"
-    assert ph.count_posts() == 0
-    assert account_now(ph.harness)["state"] == "login_ran_out"
-
-
-def test_publish_with_a_login_that_ran_out_by_the_clock_opens_the_login(ph: PostHarness) -> None:
-    log_in(ph.harness, GoogleChoices(lifetime=ONE_DAY_LOGIN))
-    ph.harness.now.move_forward(timedelta(days=2))
-    brief_id = finished_video_brief(ph.harness.session)
-
-    assert ph.open(brief_id).json()["outcome"] == "login_needed"
-    assert ph.count_posts() == 0
+    assert ph.harness.transport.sent_addresses == []
+    assert ph.harness.instagram.paths == []
 
 
 # --- Publish: every refusal -----------------------------------------------------------------
@@ -611,19 +458,6 @@ def test_a_foreign_website_cannot_press_any_post_button_and_nothing_changes(
         assert reply.json() == {"error": FOREIGN_ORIGIN_REFUSED}
     assert ph.get_post_reply(brief_id) == before
     assert ph.writer.briefs == [brief_id]
-
-
-def test_a_board_address_that_is_not_allowed_is_refused_and_makes_nothing(ph: PostHarness) -> None:
-    ph.connect()
-    brief_id = finished_video_brief(ph.harness.session)
-    reply = ph.open(brief_id, "http://evil.example")
-    assert (reply.status_code, reply.json()) == (400, {"error": BOARD_ADDRESS_NOT_ALLOWED})
-    assert ph.count_posts() == 0
-
-
-def test_a_request_with_no_board_address_is_refused_in_plain_words(ph: PostHarness) -> None:
-    reply = ph.harness.simone.post("/briefs/b_x/post/open", json={})
-    assert (reply.status_code, reply.json()) == (400, {"error": BOARD_ADDRESS_NEEDED})
 
 
 def test_a_brief_that_does_not_exist_is_404(ph: PostHarness) -> None:
@@ -650,68 +484,6 @@ def test_a_video_that_is_not_finished_is_409_and_makes_nothing(ph: PostHarness) 
     assert ph.count_posts() == 0
 
 
-def test_missing_google_keys_are_409_and_named(post_harness_builder: PostHarnessStarter) -> None:
-    ph = post_harness_builder({"YOUTUBE_CLIENT_SECRET": ""}, None)
-    brief_id = finished_video_brief(ph.harness.session)
-    reply = ph.open(brief_id)
-    assert reply.status_code == 409
-    assert "YOUTUBE_CLIENT_SECRET" in reply.json()["error"]
-    assert ph.count_posts() == 0
-
-
-def test_the_test_database_without_a_pretend_google_is_409_and_nothing_is_sent(
-    post_harness_builder: PostHarnessStarter,
-) -> None:
-    ph = post_harness_builder({"SIMONE_PRETEND_YOUTUBE_URL": ""}, None)
-    brief_id = finished_video_brief(ph.harness.session)
-    reply = ph.open(brief_id)
-    assert reply.status_code == 409
-    assert "simone_test" in reply.json()["error"]
-    assert ph.harness.transport.sent_addresses == []
-
-
-def test_google_that_cannot_be_reached_is_503_and_makes_nothing(
-    post_harness_builder: PostHarnessStarter,
-) -> None:
-    ph = post_harness_builder(None, RefusingTransport())
-    brief_id = finished_video_brief(ph.harness.session)
-    ph.save_login_google_will_judge()
-
-    reply = ph.open(brief_id)
-
-    assert (reply.status_code, reply.json()) == (503, {"error": GOOGLE_UNREACHABLE})
-    assert ph.count_posts() == 0
-
-
-def test_an_unexpected_error_asking_google_is_503_and_makes_nothing(
-    post_harness_builder: PostHarnessStarter,
-) -> None:
-    ph = post_harness_builder(None, BrokenTransport())
-    brief_id = finished_video_brief(ph.harness.session)
-    ph.save_login_google_will_judge()
-
-    reply = ph.open(brief_id)
-
-    assert (reply.status_code, reply.json()) == (503, {"error": GOOGLE_UNREACHABLE})
-    assert ph.count_posts() == 0
-
-
-def test_keys_google_refuses_are_503_and_make_nothing(
-    post_harness_builder: PostHarnessStarter,
-) -> None:
-    ph = post_harness_builder({"YOUTUBE_CLIENT_SECRET": WRONG_SECRET_THE_TESTS_SEND}, None)
-    brief_id = finished_video_brief(ph.harness.session)
-    ph.save_login_google_will_judge()
-
-    reply = ph.open(brief_id)
-
-    assert (reply.status_code, reply.json()) == (
-        503,
-        {"error": "Google didn't accept the YouTube keys in .env"},
-    )
-    assert ph.count_posts() == 0
-
-
 def test_a_server_that_is_not_running_its_pool_is_503_and_makes_nothing_and_asks_google_nothing(
     harness_builder: HarnessBuilder, migrated_engine: sa.Engine, session: Session
 ) -> None:
@@ -723,13 +495,13 @@ def test_a_server_that_is_not_running_its_pool_is_503_and_makes_nothing_and_asks
         script_writer=noop_script_writer,
         post_draft_writer=writer,
         connected_accounts=ConnectedAccountsDependencies(
-            http_client=httpx2.Client(transport=RefusingTransport())
+            google_http_client=httpx2.Client(transport=RefusingTransport())
         ),
     )
     brief_id = finished_video_brief(session)
     stopped_server = TestClient(app)  # not started: the worker pool is not there
 
-    reply = stopped_server.post(f"/briefs/{brief_id}/post/open", json={"board_address": BOARD})
+    reply = stopped_server.post(f"/briefs/{brief_id}/post/open")
 
     assert (reply.status_code, reply.json()) == (503, {"error": SERVER_IS_STOPPING})
     assert get_post_for_brief(session, brief_id) is None
@@ -773,9 +545,9 @@ def test_the_post_reply_has_exactly_these_fields(
 
     body = ph.get_post_reply(brief_id)
 
-    assert set(body) == POST_FIELDS
     assert body == {
-        "status": "draft",
+        "can_edit": True,
+        "can_write_again": True,
         "draft_status": "ready",
         "draft_failure_reason": None,
         "title": "A written title",
@@ -785,10 +557,23 @@ def test_the_post_reply_has_exactly_these_fields(
         "has_ai_content": True,
         "edited_by_owner": False,
         "numbers_to_check": [],
-        "channel_name": "@example_channel",
-        "cannot_post_reason": None,
-        "posting_failure_reason": None,
-        "youtube_address": None,
+        "accounts": [
+            {
+                "platform": platform,
+                "account_name": account_name,
+                "connection_status": "connected",
+                "connection_problem": None,
+                "delivery_status": "not_posted",
+                "address": None,
+                "failure_reason": None,
+                "may_already_be_posted": False,
+                "cannot_post_reason": None,
+            }
+            for platform, account_name in (
+                ("youtube", "@example_channel"),
+                ("instagram", "@example_account"),
+            )
+        ],
     }
 
 
@@ -797,29 +582,73 @@ def test_the_channel_name_is_the_title_when_the_channel_has_no_handle(ph: PostHa
     brief_id = finished_video_brief(ph.harness.session)
     ph.open(brief_id)
     ph.wait_for_draft(brief_id)
-    assert ph.get_post_reply(brief_id)["channel_name"] == "Channel with no handle"
+    assert ph.account(brief_id, "youtube")["account_name"] == "Channel with no handle"
 
 
 def test_the_channel_name_is_none_after_disconnecting(ph: PostHarness) -> None:
     brief_id = ph.ready_post()
     ph.harness.simone.post("/connected-accounts/youtube/disconnect")
-    assert ph.get_post_reply(brief_id)["channel_name"] is None
+    assert ph.account(brief_id, "youtube")["account_name"] is None
 
 
-def test_a_moved_file_says_so_in_place_of_the_final_button(ph: PostHarness) -> None:
-    brief_id = ph.ready_post(video_path=Path("/gone/video.mp4"))
-    assert ph.get_post_reply(brief_id)["cannot_post_reason"] == (
-        "The video file was moved or deleted"
+def test_what_to_do_about_youtube_is_said_in_the_list(ph: PostHarness) -> None:
+    brief_id = ph.ready_post()
+    ph.harness.now.move_forward(timedelta(days=8))
+    ran_out = ph.account(brief_id, "youtube")
+    assert (
+        ran_out["account_name"],
+        ran_out["connection_status"],
+        ran_out["connection_problem"],
+    ) == (
+        "@example_channel",
+        "login_ran_out",
+        LOGIN_COMES_WITH_POST,
+    )
+    ph.harness.simone.post("/connected-accounts/youtube/disconnect")
+    gone = ph.account(brief_id, "youtube")
+    assert (gone["account_name"], gone["connection_status"], gone["connection_problem"]) == (
+        None,
+        "not_connected",
+        CONNECT_YOUTUBE_FIRST,
     )
 
 
-def test_a_landscape_video_cannot_be_posted_as_a_short(
+@pytest.mark.parametrize(
+    ("changes", "platform", "problem"),
+    [
+        ({"YOUTUBE_CLIENT_ID": ""}, "youtube", "Add YOUTUBE_CLIENT_ID to .env, then restart"),
+        ({"INSTAGRAM_ACCESS_TOKEN": ""}, "instagram", "Add INSTAGRAM_ACCESS_TOKEN to .env"),
+        ({"INSTAGRAM_ACCESS_TOKEN": REFUSED_TOKEN}, "instagram", "refused the access token"),
+        ({"SIMONE_PRETEND_INSTAGRAM_URL": ""}, "instagram", "simone_test"),
+    ],
+)
+def test_a_platform_missing_a_setting_is_not_connected_and_says_what_to_do(
+    post_harness_builder: PostHarnessStarter, changes: dict[str, str], platform: str, problem: str
+) -> None:
+    ph = post_harness_builder(changes, None)
+    brief_id = finished_video_brief(ph.harness.session)
+    assert ph.open(brief_id).status_code == 200
+    account = ph.account(brief_id, platform)
+    assert account["connection_status"] == "not_connected"
+    assert problem in str(account["connection_problem"])
+
+
+def test_a_moved_file_can_go_to_no_platform(ph: PostHarness) -> None:
+    brief_id = ph.ready_post(video_path=Path("/gone/video.mp4"))
+    for platform in ("youtube", "instagram"):
+        assert ph.account(brief_id, platform)["cannot_post_reason"] == (
+            "The video file was moved or deleted"
+        )
+
+
+def test_a_landscape_video_cannot_be_a_short_but_can_go_to_instagram(
     ph: PostHarness, landscape_video_file: Path
 ) -> None:
     brief_id = ph.ready_post(video_path=landscape_video_file)
-    assert ph.get_post_reply(brief_id)["cannot_post_reason"] == (
+    assert ph.account(brief_id, "youtube")["cannot_post_reason"] == (
         "YouTube Shorts must be vertical or square"
     )
+    assert ph.account(brief_id, "instagram")["cannot_post_reason"] is None
 
 
 def test_numbers_to_check_lists_only_numbers_still_in_the_title_or_description(
@@ -950,12 +779,28 @@ def test_editing_while_a_draft_is_being_written_is_409_and_changes_nothing(
     assert title_while_writing == "why cats"
 
 
-def test_editing_a_post_that_is_no_longer_a_draft_is_409(ph: PostHarness) -> None:
+def test_the_text_can_change_until_it_is_being_posted_or_is_everywhere(ph: PostHarness) -> None:
     brief_id = ph.ready_post()
-    ph.harness.session.execute(sa.text("UPDATE posts SET status = 'waiting'"))
-    ph.harness.session.commit()
+    session = ph.harness.session
+    session.rollback()
+    on_youtube = start_on(session, brief_id, "youtube")
+
     reply = edit(ph, brief_id, title="Mine")
-    assert (reply.status_code, reply.json()) == (409, {"error": POST_IS_NOT_A_DRAFT})
+    assert (reply.status_code, reply.json()) == (409, {"error": VIDEO_IS_BEING_POSTED})
+    assert ph.get_post_reply(brief_id)["can_edit"] is False
+    again = write_again(ph, brief_id, True)
+    assert (again.status_code, again.json()) == (409, {"error": VIDEO_IS_BEING_POSTED})
+
+    put_on_platform(session, on_youtube, "youtube")
+    edited = edit(ph, brief_id, title="Mine")
+    assert edited.status_code == 200
+    assert (edited.json()["can_edit"], edited.json()["can_write_again"]) == (True, False)
+    again = write_again(ph, brief_id, True)
+    assert (again.status_code, again.json()) == (409, {"error": ALREADY_POSTED_SO_NO_NEW_DRAFT})
+
+    put_on_platform(session, start_on(session, brief_id, "instagram"), "instagram")
+    reply = edit(ph, brief_id, title="Mine")
+    assert (reply.status_code, reply.json()) == (409, {"error": POSTED_EVERYWHERE})
 
 
 # --- write again ----------------------------------------------------------------------------
@@ -1085,16 +930,10 @@ def test_write_again_after_a_failed_draft_works_and_needs_no_consent_for_the_fal
     assert write_again(ph, brief_id, False).status_code == 202
 
 
-def test_write_again_for_a_missing_post_is_404_and_for_a_non_draft_is_409(ph: PostHarness) -> None:
+def test_write_again_for_a_missing_post_is_404(ph: PostHarness) -> None:
     brief_id = finished_video_brief(ph.harness.session)
     reply = write_again(ph, brief_id, True)
     assert (reply.status_code, reply.json()) == (404, {"error": NO_POST_YET})
-
-    ready_brief = ph.ready_post()
-    ph.harness.session.execute(sa.text("UPDATE posts SET status = 'waiting'"))
-    ph.harness.session.commit()
-    reply = write_again(ph, ready_brief, True)
-    assert (reply.status_code, reply.json()) == (409, {"error": POST_IS_NOT_A_DRAFT})
 
 
 def test_a_write_again_body_that_is_not_understood_is_400_with_its_own_sentence(
@@ -1251,7 +1090,7 @@ def test_a_draft_that_finishes_after_a_newer_draft_started_changes_nothing(
 def secret_free_logs(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
     caplog.set_level(logging.INFO)
     caplog.set_level(logging.WARNING, logger="httpx")
-    remove_filters = install_secret_free_logs(PRETEND_ADDRESS)
+    remove_filters = install_secret_free_logs(PRETEND_ADDRESS, PRETEND_INSTAGRAM_ADDRESS)
     yield
     remove_filters()
 
@@ -1260,8 +1099,8 @@ def test_no_reply_or_log_holds_a_token_a_code_or_the_secret(
     ph: PostHarness, caplog: pytest.LogCaptureFixture, secret_free_logs: None
 ) -> None:
     brief_id = finished_video_brief(ph.harness.session)
-    opened = ph.open(brief_id)  # disconnected: the login address is the one place a state shows
-    callback_address = google_decides(ph.harness, opened.json()["login_url"])
+    login_url = start_login(ph.harness)  # the one place a state shows
+    callback_address = google_decides(ph.harness, login_url)
     query = parse_qs(urlsplit(callback_address).query)
     callback = come_back(ph.harness, callback_address)
     published = ph.open(brief_id)
@@ -1279,12 +1118,12 @@ def test_no_reply_or_log_holds_a_token_a_code_or_the_secret(
         r"pretend-(?:access|refresh)-[\w-]+", " ".join(ph.harness.transport.reply_texts)
     )
     assert tokens
-    secrets = [query["code"][0], CLIENT_SECRET, *tokens]
+    secrets = [query["code"][0], CLIENT_SECRET, INSTAGRAM_TOKEN, *tokens]
     for reply in replies:
         for secret in (*secrets, query["state"][0]):
             assert secret not in reply
     logged = " ".join(
         f"{record.name} {record.getMessage()} {record.args}" for record in caplog.records
     )
-    for secret in (*secrets, query["state"][0], "127.0.0.1:8002"):
+    for secret in (*secrets, query["state"][0], "127.0.0.1:8002", "127.0.0.1:8003"):
         assert secret not in logged

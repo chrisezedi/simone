@@ -16,7 +16,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
-import httpx2
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -26,13 +25,24 @@ from langfuse import Langfuse
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from agents.publisher.instagram_connection import InstagramConnection
 from agents.publisher.post_draft_job import PostDraftJobDeps, write_board_post_draft
-from agents.publisher.post_to_youtube_job import (
-    STOPPED_BEFORE_POSTING,
-    STOPPED_WHILE_POSTING,
-    PostToUpload,
-    post_to_youtube,
+from agents.publisher.post_to_instagram_job import (
+    STOPPED_BEFORE_PUBLISHING,
+    STOPPED_WHILE_PUBLISHING,
+    InstagramPostingOrder,
+    post_to_instagram,
+    reason_when_stopped,
 )
+from agents.publisher.post_to_youtube_job import (
+    STOPPED_BEFORE_SENDING_TO_YOUTUBE,
+    STOPPED_WHILE_POSTING_TO_YOUTUBE,
+    YouTubePostingOrder,
+    post_to_youtube,
+    reason_with_earlier_warning,
+)
+from agents.publisher.save_posting_result import save_posting_failure
+from agents.publisher.temporary_video_link import choose_link_opener
 from agents.research.pipeline.gate import GateFactory, GateJudges
 from agents.research.pipeline.jev import JevClient
 from agents.research.pipeline.run import PipelineRunner, make_runner
@@ -40,6 +50,7 @@ from agents.research.pipeline.run_context import PipelineDeps
 from agents.research.search.exa_search import ExaSearch
 from agents.video.board_video_job import BoardVideoJobDeps, make_board_video
 from agents.video.cards.card_video_services import connect_card_services
+from agents.video.cards.cover_picture import load_or_make_cover_picture
 from agents.video.cards.make_card_video_job import CARD_FOLDER_NAME
 from agents.video.video_tools_check import check_tools_for
 from core.agent_prompt_warning import warn_if_agent_prompt_differs
@@ -108,12 +119,11 @@ from core.db.briefs_repo import (
     save_owner_note,
 )
 from core.db.connection import SessionFactory, make_engine, session_factory
+from core.db.post_deliveries_repo import PostingTry, record_stopped_postings
 from core.db.posts_repo import (
     fail_draft,
     interrupt_writing_draft_for_brief,
     interrupt_writing_drafts,
-    record_posting_failure,
-    record_stopped_postings,
 )
 from core.db.scripts_repo import (
     SCRIPT_INTERRUPTED_REASON,
@@ -143,6 +153,9 @@ from core.prompt_sync import PUBLISHER_AGENT_NAME, SCRIPTWRITER_AGENT_NAME
 from core.tracing import LangfusePostDraftTracer, LangfuseScriptTracer, LangfuseTracer
 
 logger = logging.getLogger(__name__)
+
+NO_COVER_PICTURE = "This video has no cover picture"
+COVER_MAY_BE_KEPT_FOR_AN_HOUR = {"Cache-Control": "private, max-age=3600"}
 
 HOST = "127.0.0.1"  # localhost only; there is no auth
 # At shutdown the running video is told to stop and given this long; it ends sooner (the render
@@ -375,27 +388,42 @@ def _interrupt_dead_post_drafts(session_factory: SessionFactory) -> None:
         logger.warning("marked %d post drafts interrupted at startup", len(interrupted))
 
 
-def _record_dead_uploads(session_factory: SessionFactory) -> None:
-    """At startup: an upload still ``posting`` stopped with an earlier server. The post is a
-    draft again and says to check the channel; nothing is sent again by itself. Best effort,
-    as above."""
+def _record_dead_youtube_uploads(session_factory: SessionFactory) -> None:
+    """At startup: an upload to YouTube still ``posting`` stopped with an earlier server. The
+    video may have arrived, so the owner is told to check the channel; nothing is sent again by
+    itself. Best effort, as above."""
     try:
         with session_factory() as session:
-            stopped_count = record_stopped_postings(session, reason=STOPPED_WHILE_POSTING)
+            stopped_count = record_stopped_postings(
+                session,
+                "youtube",
+                reason=STOPPED_WHILE_POSTING_TO_YOUTUBE,
+                may_already_be_posted=True,
+            )
     except Exception:
-        logger.exception("could not mark stopped uploads at startup")
+        logger.exception("could not mark stopped YouTube uploads at startup")
         return
     if stopped_count:
-        logger.warning("marked %d uploads stopped at startup", stopped_count)
+        logger.warning("marked %d YouTube uploads stopped at startup", stopped_count)
 
 
-def _record_upload_never_started(session_factory: SessionFactory, brief_id: str) -> None:
-    """Shutdown cancelled an upload that was still waiting its turn."""
+def _record_dead_instagram_posts(session_factory: SessionFactory) -> None:
+    """At startup: the same for Instagram. Only a try with a saved container id can have been
+    published, and it keeps that id, so the next Post asks Instagram first. Best effort, as
+    above."""
     try:
         with session_factory() as session:
-            record_posting_failure(session, brief_id, reason=STOPPED_BEFORE_POSTING)
+            stopped_count = record_stopped_postings(
+                session, "instagram", reason=STOPPED_WHILE_PUBLISHING, with_saved_container=True
+            )
+            stopped_count += record_stopped_postings(
+                session, "instagram", reason=STOPPED_BEFORE_PUBLISHING, with_saved_container=False
+            )
     except Exception:
-        logger.exception("could not mark the upload of brief %s stopped", brief_id)
+        logger.exception("could not mark stopped Instagram posts at startup")
+        return
+    if stopped_count:
+        logger.warning("marked %d Instagram posts stopped at startup", stopped_count)
 
 
 def _interrupt_dead_videos(session_factory: SessionFactory) -> None:
@@ -448,8 +476,8 @@ class _VideoLaneSlot:
 
 
 class _BackgroundJobs:
-    """The research runs, script jobs and post draft jobs of one server, queued on its one worker
-    pool."""
+    """The research runs, script jobs, post draft jobs and posting jobs of one server, queued on
+    its one worker pool."""
 
     def __init__(
         self,
@@ -510,21 +538,22 @@ class _BackgroundJobs:
             ),
         )
 
-    def submit_upload(
-        self, executor: ThreadPoolExecutor, to_upload: PostToUpload, http_client: httpx2.Client
+    def submit_posting_job(
+        self,
+        executor: ThreadPoolExecutor,
+        posting_try: PostingTry,
+        job: Callable[[SessionFactory], None],
+        reason_when_never_started: str,
     ) -> None:
-        """Queue the upload of a post marked ``posting``. Raises ``RuntimeError`` when the pool
-        has been shut down."""
-        brief_id = to_upload.post.brief_id
+        """Queue one platform's posting job. If shutdown cancels it before it starts, only that
+        platform's delivery fails. Raises ``RuntimeError`` when the pool has been shut down."""
         self._pool.submit(
             executor,
-            lambda: post_to_youtube(
-                to_upload, session_factory=self._session_factory, http_client=http_client
-            ),
+            lambda: job(self._session_factory),
             _QueuedJob(
-                brief_id,
-                when_cancelled=lambda: _record_upload_never_started(
-                    self._session_factory, brief_id
+                posting_try.brief_id,
+                when_cancelled=lambda: save_posting_failure(
+                    self._session_factory, posting_try, reason=reason_when_never_started
                 ),
             ),
         )
@@ -576,32 +605,61 @@ class _BackgroundJobs:
 
 
 class _PostJobQueue:
-    """Where the post routes queue draft jobs and uploads: the worker pool, through the
+    """Where the post routes queue draft jobs and posting jobs: the worker pool, through the
     background jobs."""
 
-    def __init__(self, jobs: _BackgroundJobs, google_http_client: httpx2.Client) -> None:
+    def __init__(
+        self, jobs: _BackgroundJobs, account_dependencies: ConnectedAccountsDependencies
+    ) -> None:
         self._jobs = jobs
-        self._google_http_client = google_http_client
+        self._google_http_client = account_dependencies.google_http_client
+        self._instagram_http_client = account_dependencies.instagram_http_client
+        self._sleep = account_dependencies.sleep
 
     def is_accepting(self) -> bool:
         return self._jobs.executor is not None
 
-    def queue(self, brief_id: str) -> bool:
-        executor = self._jobs.executor
-        if executor is None:
-            return False
-        try:
-            self._jobs.submit_post_draft_job(executor, brief_id)
-        except RuntimeError:  # the pool was shut down meanwhile
-            return False
-        return True
+    def queue_draft(self, brief_id: str) -> bool:
+        return self._submit(lambda executor: self._jobs.submit_post_draft_job(executor, brief_id))
 
-    def queue_upload(self, to_upload: PostToUpload) -> bool:
+    def queue_youtube(self, posting_order: YouTubePostingOrder) -> bool:
+        def job(session_factory: SessionFactory) -> None:
+            post_to_youtube(
+                posting_order, session_factory=session_factory, http_client=self._google_http_client
+            )
+
+        posting_try = posting_order.post.posting_try_on("youtube")
+        reason = reason_with_earlier_warning(
+            posting_order.post.delivery_on("youtube"), STOPPED_BEFORE_SENDING_TO_YOUTUBE
+        )
+        return self._submit(
+            lambda executor: self._jobs.submit_posting_job(executor, posting_try, job, reason)
+        )
+
+    def queue_instagram(self, posting_order: InstagramPostingOrder) -> bool:
+        def job(session_factory: SessionFactory) -> None:
+            post_to_instagram(
+                posting_order,
+                session_factory=session_factory,
+                http_client=self._instagram_http_client,
+                open_video_link=choose_link_opener(posting_order.addresses),
+                sleep=self._sleep,
+            )
+
+        posting_try = posting_order.post.posting_try_on("instagram")
+        # An earlier try that ended unclearly is still unclear when this one never started.
+        reason = reason_when_stopped(posting_order.post.delivery_on("instagram"))
+        return self._submit(
+            lambda executor: self._jobs.submit_posting_job(executor, posting_try, job, reason)
+        )
+
+    def _submit(self, submit_on: Callable[[ThreadPoolExecutor], None]) -> bool:
+        """False when the pool has been stopped, in which case nothing was queued."""
         executor = self._jobs.executor
         if executor is None:
             return False
         try:
-            self._jobs.submit_upload(executor, to_upload, self._google_http_client)
+            submit_on(executor)
         except RuntimeError:  # the pool was shut down meanwhile
             return False
         return True
@@ -626,7 +684,8 @@ def _make_lifespan(
         _interrupt_dead_runs(session_factory)  # before any run of this server can start
         _interrupt_dead_scripts(session_factory)
         _interrupt_dead_post_drafts(session_factory)
-        _record_dead_uploads(session_factory)
+        _record_dead_youtube_uploads(session_factory)
+        _record_dead_instagram_posts(session_factory)
         _interrupt_dead_videos(session_factory)
         pool.executor = ThreadPoolExecutor(
             max_workers=settings.max_concurrent_runs, thread_name_prefix="simone-run"
@@ -1008,7 +1067,7 @@ def _add_video_routes(
     show_in_folder_works: bool,
 ) -> None:
     """The routes that make, stop and show a brief's video: POST /briefs/{brief_id}/video,
-    .../video/stop, .../video/file and .../video/show-in-folder."""
+    .../video/stop, .../video/file, .../video/cover and .../video/show-in-folder."""
     video_store = LocalFolderVideoStore(settings.videos_dir)
 
     @app.post(
@@ -1053,6 +1112,22 @@ def _add_video_routes(
             return FileResponse(path, media_type="video/mp4", filename=path.name)
         return FileResponse(path, media_type="video/mp4")
 
+    @app.get(
+        "/briefs/{brief_id}/video/cover",
+        response_class=Response,
+        responses={
+            200: {"content": {"image/jpeg": {}}},
+            404: {"model": ErrorOut},
+            409: {"model": ErrorOut},
+        },
+    )
+    def get_video_cover(brief_id: str) -> Response:
+        """The made video's first picture, for its card on the board."""
+        cover = load_or_make_cover_picture(_made_video_file(session_factory, video_store, brief_id))
+        if cover is None:
+            raise HTTPException(status_code=404, detail=NO_COVER_PICTURE)
+        return Response(cover, media_type="image/jpeg", headers=COVER_MAY_BE_KEPT_FOR_AN_HOUR)
+
     @app.post(
         "/briefs/{brief_id}/video/show-in-folder",
         status_code=204,
@@ -1096,15 +1171,16 @@ def create_app(
     videos); ``video_tools_problem`` says why the video tools aren't ready, or ``None``.
     ``reveal_in_folder`` opens Finder at a made video (Show in folder), which only works when
     ``can_show_in_folder`` (default: the server is on a Mac). ``connected_accounts`` replaces the
-    Google client, clock and login attempts of the Connected accounts routes. ``on_startup``
-    runs once in the background after the startup sweeps (the scriptwriter and publisher prompt
-    warnings);
-    ``on_shutdown`` runs after the pool has finished (sending Langfuse data)."""
+    Google and Instagram clients, clock, waits and login attempts used to connect and to post.
+    ``on_startup`` runs once in the background after the startup sweeps (the scriptwriter and
+    publisher prompt warnings); ``on_shutdown`` runs after the pool has
+    finished (sending Langfuse data)."""
     pool = _Pool()
     jobs = _BackgroundJobs(
         pool, session_factory, runner, script_writer, post_draft_writer or _write_no_post_draft
     )
-    google = connected_accounts or ConnectedAccountsDependencies()
+    account_dependencies = connected_accounts or ConnectedAccountsDependencies()
+    instagram = InstagramConnection(settings, account_dependencies.instagram_http_client)
     show_in_folder_works = (
         can_reveal_in_finder() if can_show_in_folder is None else can_show_in_folder
     )
@@ -1146,14 +1222,19 @@ def create_app(
         show_in_folder_works=show_in_folder_works,
     )
     add_connected_accounts_routes(
-        app, settings=settings, session_factory=session_factory, dependencies=google
+        app,
+        settings=settings,
+        session_factory=session_factory,
+        dependencies=account_dependencies,
+        instagram=instagram,
     )
     add_post_routes(
         app,
         settings=settings,
         session_factory=session_factory,
-        google=google,
-        job_queue=_PostJobQueue(jobs, google.http_client),
+        account_dependencies=account_dependencies,
+        instagram=instagram,
+        job_queue=_PostJobQueue(jobs, account_dependencies),
     )
     return app
 
@@ -1348,7 +1429,7 @@ def main() -> None:
         app = build_app()
     except ConfigError as error:
         raise SystemExit(f"configuration error: {error}") from None
-    install_secret_free_logs(settings.pretend_youtube_url)
+    install_secret_free_logs(settings.pretend_youtube_url, settings.pretend_instagram_url)
     uvicorn.run(app, host=HOST, port=settings.port)
 
 

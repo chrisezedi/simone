@@ -7,6 +7,7 @@ import { sendThisTabTo } from "@/browserAddress"
 import { PublishFlowContext } from "@/publishing/PublishFlowContext"
 import { useCarryOnAfterLogin } from "@/publishing/useCarryOnAfterLogin"
 import { useCreatePublishFlow } from "@/publishing/useCreatePublishFlow"
+import { useOpenLoginForPost } from "@/publishing/useOpenLoginForPost"
 
 import { AddTopicButton, AddTopicDialog } from "./AddTopic"
 import { Board } from "./Board"
@@ -60,43 +61,56 @@ export function BoardPage({
   // this page is gone.
   const whatIsOpen = useRef<{
     panelId: string | null
-    panelOpen: boolean
+    reviewOpen: boolean
     addingTopic: boolean
   } | null>(null)
   useEffect(() => {
     whatIsOpen.current = {
       panelId: panel.id,
-      panelOpen: panel.open,
+      reviewOpen: panel.open && panel.showing === "review",
       addingTopic: adding,
     }
     return () => {
       whatIsOpen.current = null
     }
-  }, [panel.id, panel.open, adding])
-  // The tab may only leave for Google when that video's panel is still the one open and no other
+  }, [panel.id, panel.open, panel.showing, adding])
+  // The tab may only leave for Google when that video's review is still open and no other
   // dialog (Add topic) is open, so a late "login needed" never throws away what the owner is doing.
   const mayLeaveForGoogle = useCallback((briefId: string) => {
     const open = whatIsOpen.current
     return (
       open !== null &&
-      open.panelOpen &&
+      open.reviewOpen &&
       open.panelId === briefId &&
       !open.addingTopic
     )
   }, [])
-  const publishing = useCreatePublishFlow(
+  const publishing = useCreatePublishFlow(openReview)
+  const openLoginForPost = useOpenLoginForPost(
     sendTabTo,
-    openReview,
-    mayLeaveForGoogle
+    mayLeaveForGoogle,
+    publishing.showNotice
   )
-  useCarryOnAfterLogin(publishing, openCard)
+  const { returnFromLogin, forgetReturnFromLogin } = useCarryOnAfterLogin(
+    publishing,
+    openCard
+  )
   const setPanelOpen = useCallback(
     (open: boolean) => setPanel((current) => ({ ...current, open })),
     []
   )
 
   return (
-    <PublishFlowContext value={publishing.flow}>
+    <PublishFlowContext
+      value={{
+        checkingBriefId: publishing.checkingBriefId,
+        notice: publishing.notice,
+        publish: publishing.publish,
+        openLoginForPost,
+        returnFromLogin,
+        forgetReturnFromLogin,
+      }}
+    >
       <Board
         headerActions={
           <div className="flex flex-wrap items-center gap-2">
@@ -127,7 +141,8 @@ export function BoardPage({
         onOpenChange={setPanelOpen}
         showing={panel.showing}
         onBackToTopic={backToTopic}
-        notice={publishing.flow.notice}
+        notice={publishing.notice}
+        onNavigate={onNavigate}
       />
     </PublishFlowContext>
   )

@@ -5,13 +5,13 @@ import {
   getPostBriefsBriefIdPostGet,
   postEditBriefsBriefIdPostEditPost,
   postOpenBriefsBriefIdPostOpenPost,
-  postPostToYoutubeBriefsBriefIdPostPostToYoutubePost,
+  postSendBriefsBriefIdPostSendPost,
   postWriteAgainBriefsBriefIdPostWriteAgainPost,
   type EditPostRequest,
   type OpenPostOut,
   type PostOut,
-  type PostToYouTubeOut,
-  type PostToYouTubeRequest,
+  type SendPostOut,
+  type SendPostRequest,
 } from "./generated"
 import { getPostBriefsBriefIdPostGetQueryKey } from "./generated/@tanstack/react-query.gen"
 import { REQUEST_TIMEOUT_MS, withTimeout } from "./timeout"
@@ -19,8 +19,14 @@ import { REQUEST_TIMEOUT_MS, withTimeout } from "./timeout"
 /** What the review panel says when the API didn't answer with a refusal it explains. */
 export const POST_UNREACHABLE = "Couldn't reach Simone, try again"
 
-/** Publish waits longer than other requests: Simone checks the login with Google first. */
-export const PUBLISH_WAIT_MS = 15_000
+/**
+ * Reading or saving the post waits longer than other requests: Simone may first ask Instagram
+ * which account is connected, which can take 4 seconds.
+ */
+export const POST_ANSWER_WAIT_MS = 10_000
+
+/** Post waits longest: Simone checks the accounts with both Instagram and Google first. */
+export const SEND_WAIT_MS = 20_000
 
 /** While a draft is being written, the panel asks for the post this often. */
 export const POST_POLL_MS = 3000
@@ -69,18 +75,16 @@ export function endSentence(sentence: string): string {
 }
 
 /**
- * `POST /briefs/{id}/post/open`, the Publish button. Waits up to 15 seconds. Rejects with a
+ * `POST /briefs/{id}/post/open`, the Publish button. Rejects with a
  * `PostRefusedError` for a refusal the API explains, and with a plain error when no answer came:
  * the caller then reads the post before saying anything failed.
  */
 export async function requestPublish(
   briefId: string,
-  boardAddress: string,
-  timeoutMs: number = PUBLISH_WAIT_MS
+  timeoutMs: number = REQUEST_TIMEOUT_MS
 ): Promise<OpenPostOut> {
   const result = await postOpenBriefsBriefIdPostOpenPost({
     path: { brief_id: briefId },
-    body: { board_address: boardAddress },
     signal: withTimeout(new AbortController().signal, timeoutMs),
   })
   if (result.data !== undefined) return result.data
@@ -90,7 +94,7 @@ export async function requestPublish(
 /** `GET /briefs/{id}/post`; `null` when the video has no post yet (a normal 404). */
 export async function fetchPost(
   briefId: string,
-  timeoutMs: number = REQUEST_TIMEOUT_MS
+  timeoutMs: number = POST_ANSWER_WAIT_MS
 ): Promise<PostOut | null> {
   const result = await getPostBriefsBriefIdPostGet({
     path: { brief_id: briefId },
@@ -105,7 +109,7 @@ export async function fetchPost(
 export async function savePostEdits(
   briefId: string,
   changes: EditPostRequest,
-  timeoutMs: number = REQUEST_TIMEOUT_MS
+  timeoutMs: number = POST_ANSWER_WAIT_MS
 ): Promise<PostOut> {
   const result = await postEditBriefsBriefIdPostEditPost({
     path: { brief_id: briefId },
@@ -132,21 +136,21 @@ export async function requestAnotherDraft(
 }
 
 /**
- * `POST /briefs/{id}/post/post-to-youtube`, the final button: uploads the video with what is on
- * screen. Simone checks the login with Google first, so it waits as long as Publish does.
+ * `POST /briefs/{id}/post/send`, the Post button: sends the video, with what is on screen, to
+ * every ticked account. When a login is needed nothing is posted, and the answer says where to go.
  */
-export async function requestPostToYouTube(
+export async function requestSendPost(
   briefId: string,
-  approved: PostToYouTubeRequest,
-  timeoutMs: number = PUBLISH_WAIT_MS
-): Promise<PostToYouTubeOut> {
-  const result = await postPostToYoutubeBriefsBriefIdPostPostToYoutubePost({
+  approved: SendPostRequest,
+  timeoutMs: number = SEND_WAIT_MS
+): Promise<SendPostOut> {
+  const result = await postSendBriefsBriefIdPostSendPost({
     path: { brief_id: briefId },
     body: approved,
     signal: withTimeout(new AbortController().signal, timeoutMs),
   })
   if (result.data !== undefined) return result.data
-  throw failureOf(`POST /briefs/${briefId}/post/post-to-youtube`, result)
+  throw failureOf(`POST /briefs/${briefId}/post/send`, result)
 }
 
 /** The query key of a video's post, `GET /briefs/{id}/post`. */
@@ -156,12 +160,11 @@ export function postQueryKey(briefId: string) {
 
 /** Work is going on at Simone's end, so the panel keeps asking: a draft, or a post on its way. */
 export function isPostBusy(
-  post: Pick<PostOut, "draft_status" | "status">
+  post: Pick<PostOut, "draft_status" | "accounts">
 ): boolean {
   return (
     post.draft_status === "writing" ||
-    post.status === "waiting" ||
-    post.status === "posting"
+    post.accounts.some((account) => account.delivery_status === "posting")
   )
 }
 

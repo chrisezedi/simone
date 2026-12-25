@@ -10,14 +10,14 @@ import { BoardColumn } from "./BoardColumn"
 import { isConnectionLost, useBoardQuery } from "./boardQuery"
 import {
   ISSUES_FILTERS,
-  boardSummary,
   columnFor,
-  isActiveState,
+  isReadyToPost,
   passesIssuesFilter,
   type IssuesFilter,
 } from "./cardDisplay"
 import { IssuesFilterBar } from "./IssuesFilterBar"
 import { clockTime, useNow } from "./time"
+import { useHasRoomForWideIssues } from "./useHasRoomForWideIssues"
 
 type BoardProps = {
   /** Shown at the top of the board, next to the title (part 2: the Add topic button). */
@@ -28,6 +28,9 @@ type BoardProps = {
   onOpenCard?: (id: string) => void
 }
 
+/** With more stages than this open (Issues included), Issues stays one card wide. */
+const MOST_OPEN_STAGES_WITH_WIDE_ISSUES = 4
+
 type Columns = {
   researching: BriefSummaryOut[]
   briefReady: BriefSummaryOut[]
@@ -36,6 +39,17 @@ type Columns = {
   published: BriefSummaryOut[]
   issues: BriefSummaryOut[]
 }
+
+type Stage = keyof Columns
+
+const STAGES: ReadonlyArray<Stage> = [
+  "researching",
+  "briefReady",
+  "scriptReady",
+  "videoReady",
+  "published",
+  "issues",
+]
 
 /** Splits the list by `card.column` (checked at run time), keeping the API's newest-first order. */
 function splitColumns(items: BriefSummaryOut[]): Columns {
@@ -80,38 +94,54 @@ export function Board({
   const shownInIssues = columns.issues.filter((item) =>
     passesIssuesFilter(item.card.state, filter)
   )
-  const videosBeingMade = columns.scriptReady.filter((item) =>
-    isActiveState(item.card.state)
+  const isBoardEmpty = items === undefined || items.length === 0
+  // The empty stages the owner opened by hand.
+  const [openedStages, setOpenedStages] = useState<ReadonlySet<Stage>>(
+    new Set()
+  )
+
+  function foldingOf(stage: Stage) {
+    const canFold = columns[stage].length === 0 && !isBoardEmpty
+    return {
+      canFold,
+      isFolded: canFold && !openedStages.has(stage),
+      onToggleFold: () =>
+        setOpenedStages((opened) => {
+          const next = new Set(opened)
+          if (!next.delete(stage)) next.add(stage)
+          return next
+        }),
+    }
+  }
+
+  const openStageCount = STAGES.filter(
+    (stage) => !foldingOf(stage).isFolded
   ).length
+  const hasRoomForWideIssues = useHasRoomForWideIssues()
+  // With one card there is nothing to put beside it; on a busy board the other stages need the room.
+  const issuesIsWide =
+    hasRoomForWideIssues &&
+    shownInIssues.length > 1 &&
+    openStageCount <= MOST_OPEN_STAGES_WITH_WIDE_ISSUES
+
+  function renderCards(briefs: BriefSummaryOut[]) {
+    return briefs.map((item) => (
+      <BoardCard key={item.id} item={item} now={now} onOpen={onOpenCard} />
+    ))
+  }
 
   return (
     // Side by side (md and up), the board fits the window and each column scrolls on its own, so
     // a long column never makes the whole page scroll. Stacked on a phone, the page scrolls. Wide
     // enough for six columns on a large screen.
-    <div className="mx-auto flex w-full max-w-[100rem] flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-8 sm:py-8 md:h-dvh">
-      <header className="flex shrink-0 flex-wrap items-end justify-between gap-x-4 gap-y-3 border-b border-hairline pb-5">
-        <div className="flex flex-col gap-1">
-          <h1
-            tabIndex={-1}
-            className="font-serif text-[1.75rem] leading-none font-medium tracking-[-0.015em] text-ink outline-none"
-          >
-            Simone
-          </h1>
-          {/* Plain text, not a live region: it changes on every poll. */}
-          {board.data !== undefined && (
-            <p className="text-sm text-ink-soft">
-              {boardSummary({
-                researching: columns.researching.length,
-                briefsReady: columns.briefReady.length,
-                scriptsReady: columns.scriptReady.length,
-                videosBeingMade,
-                videosReady: columns.videoReady.length,
-                published: columns.published.length,
-                inIssues: columns.issues.length,
-              })}
-            </p>
-          )}
-        </div>
+    <div className="mx-auto flex w-full max-w-[100rem] flex-col gap-5 px-4 pt-5 sm:px-7 md:h-dvh">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <h1
+          tabIndex={-1}
+          className="font-serif text-[1.75rem] leading-none font-medium tracking-[-0.015em] text-ink outline-none"
+        >
+          Simone
+        </h1>
         {headerActions}
       </header>
       {board.data === undefined ? (
@@ -129,12 +159,13 @@ export function Board({
               grow to fit all their cards and the page scrolls again. On a window too narrow for
               six columns at their smallest, the row scrolls sideways (p-1 and -m-1 keep the
               columns' edges from being clipped). */}
-          <div className="flex flex-col gap-4 md:-m-1 md:min-h-0 md:flex-1 md:flex-row md:items-start md:gap-4 md:overflow-x-auto md:p-1">
+          <div className="flex flex-col gap-4 md:-m-1 md:min-h-0 md:flex-1 md:flex-row md:items-start md:gap-[1.125rem] md:overflow-x-auto md:p-1 md:pb-5">
             <BoardColumn
               id="researching"
               title="Researching"
               count={columns.researching.length}
               isEmpty={columns.researching.length === 0}
+              {...foldingOf("researching")}
               empty={
                 <>
                   <p>No topics yet</p>
@@ -142,85 +173,65 @@ export function Board({
                 </>
               }
             >
-              {columns.researching.map((item) => (
-                <BoardCard
-                  key={item.id}
-                  item={item}
-                  now={now}
-                  onOpen={onOpenCard}
-                />
-              ))}
+              {renderCards(columns.researching)}
             </BoardColumn>
             <BoardColumn
               id="brief-ready"
               title="Brief ready"
               count={columns.briefReady.length}
               isEmpty={columns.briefReady.length === 0}
+              {...foldingOf("briefReady")}
               empty={<p>Briefs that pass their checks appear here</p>}
             >
-              {columns.briefReady.map((item) => (
-                <BoardCard
-                  key={item.id}
-                  item={item}
-                  now={now}
-                  onOpen={onOpenCard}
-                />
-              ))}
+              {renderCards(columns.briefReady)}
             </BoardColumn>
             <BoardColumn
               id="script-ready"
               title="Script ready"
               count={columns.scriptReady.length}
               isEmpty={columns.scriptReady.length === 0}
+              {...foldingOf("scriptReady")}
               empty={<p>Briefs whose script is written appear here</p>}
             >
-              {columns.scriptReady.map((item) => (
-                <BoardCard
-                  key={item.id}
-                  item={item}
-                  now={now}
-                  onOpen={onOpenCard}
-                />
-              ))}
+              {renderCards(columns.scriptReady)}
             </BoardColumn>
             <BoardColumn
               id="video-ready"
               title="Video ready"
               count={columns.videoReady.length}
               isEmpty={columns.videoReady.length === 0}
+              {...foldingOf("videoReady")}
+              tag={
+                columns.videoReady.some((item) => isReadyToPost(item.card)) && (
+                  <ReadyToPostTag />
+                )
+              }
               empty={<p>Finished videos appear here</p>}
             >
-              {columns.videoReady.map((item) => (
-                <BoardCard
-                  key={item.id}
-                  item={item}
-                  now={now}
-                  onOpen={onOpenCard}
-                />
-              ))}
+              {renderCards(columns.videoReady)}
             </BoardColumn>
             <BoardColumn
               id="published"
               title="Published"
               count={columns.published.length}
               isEmpty={columns.published.length === 0}
+              {...foldingOf("published")}
               empty={<p>Posted videos appear here</p>}
             >
-              {columns.published.map((item) => (
-                <BoardCard
-                  key={item.id}
-                  item={item}
-                  now={now}
-                  onOpen={onOpenCard}
-                />
-              ))}
+              {renderCards(columns.published)}
             </BoardColumn>
             <BoardColumn
               id="issues"
               title="Issues"
               count={columns.issues.length}
               isEmpty={columns.issues.length === 0}
-              toolbar={<IssuesFilterBar value={filter} onChange={setFilter} />}
+              {...foldingOf("issues")}
+              isWide={issuesIsWide}
+              toolbar={
+                columns.issues.length > 0 && (
+                  <IssuesFilterBar value={filter} onChange={setFilter} />
+                )
+              }
               empty={
                 <p>
                   Failed research and cards you move here wait to be looked at
@@ -232,15 +243,10 @@ export function Board({
                   filter={filter}
                   onShowAll={() => setFilter("all")}
                 />
+              ) : issuesIsWide ? (
+                <SideBySide cards={renderCards(shownInIssues)} />
               ) : (
-                shownInIssues.map((item) => (
-                  <BoardCard
-                    key={item.id}
-                    item={item}
-                    now={now}
-                    onOpen={onOpenCard}
-                  />
-                ))
+                renderCards(shownInIssues)
               )}
             </BoardColumn>
           </div>
@@ -251,6 +257,28 @@ export function Board({
           )}
         </>
       )}
+    </div>
+  )
+}
+
+/** In the videos' amber: something here waits for the owner. */
+function ReadyToPostTag() {
+  return (
+    <span className="ml-auto rounded-md bg-amber-tint px-2 py-0.5 text-xs font-medium whitespace-nowrap text-amber-ink">
+      Ready to post
+    </span>
+  )
+}
+
+/** The cards dealt left, right, left, right, so the newest are at the top of both sides. */
+function SideBySide({ cards }: { cards: ReactNode[] }) {
+  return (
+    <div className="flex items-start gap-3.5">
+      {[0, 1].map((side) => (
+        <div key={side} className="flex min-w-0 flex-1 flex-col gap-3.5">
+          {cards.filter((_, index) => index % 2 === side)}
+        </div>
+      ))}
     </div>
   )
 }

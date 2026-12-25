@@ -4,8 +4,8 @@ import type {
   BriefOut,
   BriefSummaryOut,
   EditPostRequest,
-  OpenPostOut,
   PostOut,
+  SendPostOut,
 } from "@/api/generated"
 import { briefHandler, listHandler } from "@/mocks/handlers"
 import {
@@ -63,7 +63,8 @@ export type PostServer = {
   /** Any video's post as the API holds it (each video has its own). */
   postOf: (briefId: string) => PostOut | null
   setPostOf: (briefId: string, post: PostOut | null) => void
-  openedWith: string[]
+  /** The video of every Publish request. */
+  openedBriefIds: string[]
   edits: EditPostRequest[]
   /** The video each entry of `edits` was sent for. */
   editedBriefIds: string[]
@@ -76,15 +77,55 @@ export type PostServer = {
     changes: EditPostRequest
   ) => Response | undefined | Promise<Response | undefined>
   answerWriteAgain: () => Response | undefined | Promise<Response | undefined>
+  /** The body of every Post request, exactly as it was sent. */
+  sent: unknown[]
+  /** What Post answers, or `undefined` to start posting as the API would. */
+  answerSend: () => Response | undefined | Promise<Response | undefined>
 }
 
 export function refusal(status: number, error: string): Response {
   return HttpResponse.json({ error }, { status })
 }
 
-/** `answerOpen` for a login that is needed. */
-export function loginNeeded(loginUrl: string): OpenPostOut {
-  return { outcome: "login_needed", login_url: loginUrl }
+/** `answerSend` for a login that is needed: nothing was posted anywhere. */
+export function loginNeeded(loginUrl: string | null): Response {
+  const answer: SendPostOut = { outcome: "login_needed", login_url: loginUrl }
+  return HttpResponse.json(answer, { status: 202 })
+}
+
+/** The platforms a Post request asks for, as the API reads them. */
+function platformsIn(body: unknown): Set<string> {
+  const accounts: unknown =
+    typeof body === "object" && body !== null && "accounts" in body
+      ? body.accounts
+      : null
+  const platforms = new Set<string>()
+  if (!Array.isArray(accounts)) return platforms
+  for (const account of accounts) {
+    const ticked: unknown = account
+    if (
+      typeof ticked === "object" &&
+      ticked !== null &&
+      "platform" in ticked &&
+      typeof ticked.platform === "string"
+    )
+      platforms.add(ticked.platform)
+  }
+  return platforms
+}
+
+/** The post once the platforms are being posted to, as the API holds it. */
+function postBeingSent(post: PostOut, platforms: Set<string>): PostOut {
+  return {
+    ...post,
+    can_edit: false,
+    can_write_again: false,
+    accounts: post.accounts.map((account) =>
+      platforms.has(account.platform)
+        ? { ...account, delivery_status: "posting", failure_reason: null }
+        : account
+    ),
+  }
 }
 
 /** The fields of an edit request body, as the API reads them. */
@@ -105,7 +146,7 @@ function editRequestFrom(body: unknown): EditPostRequest {
   return changes
 }
 
-/** Installs the four post routes over in-memory posts (one per video) and returns what they saw. */
+/** Installs the five post routes over in-memory posts (one per video) and returns what they saw. */
 export function servePost(initial: PostOut | null): PostServer {
   const posts = new Map<string, PostOut>()
   if (initial !== null) posts.set(VIDEO_ID, initial)
@@ -122,17 +163,19 @@ export function servePost(initial: PostOut | null): PostServer {
     },
     postOf: (briefId) => posts.get(briefId) ?? null,
     setPostOf,
-    openedWith: [],
+    openedBriefIds: [],
     edits: [],
     editedBriefIds: [],
     writeAgains: [],
     postReads: 0,
     answerOpen: (briefId) => {
       if (!posts.has(briefId)) posts.set(briefId, samplePost())
-      return HttpResponse.json({ outcome: "ready", login_url: null })
+      return HttpResponse.json({ outcome: "ready" })
     },
     answerEdit: () => undefined,
     answerWriteAgain: () => undefined,
+    sent: [],
+    answerSend: () => undefined,
   }
   server.use(
     http.get("*/briefs/:id/post", ({ params }) => {
@@ -142,14 +185,10 @@ export function servePost(initial: PostOut | null): PostServer {
         ? refusal(404, "This video has no post yet.")
         : HttpResponse.json(post)
     }),
-    http.post("*/briefs/:id/post/open", async ({ params, request }) => {
-      const body: unknown = await request.json()
-      const address =
-        typeof body === "object" && body !== null && "board_address" in body
-          ? String(body.board_address)
-          : ""
-      state.openedWith.push(address)
-      return state.answerOpen(String(params.id))
+    http.post("*/briefs/:id/post/open", ({ params }) => {
+      const briefId = String(params.id)
+      state.openedBriefIds.push(briefId)
+      return state.answerOpen(briefId)
     }),
     http.post("*/briefs/:id/post/edit", async ({ params, request }) => {
       const briefId = String(params.id)
@@ -187,6 +226,18 @@ export function servePost(initial: PostOut | null): PostServer {
       if (post !== undefined)
         posts.set(briefId, { ...post, draft_status: "writing" })
       return HttpResponse.json({ draft_status: "writing" }, { status: 202 })
+    }),
+    http.post("*/briefs/:id/post/send", async ({ params, request }) => {
+      const briefId = String(params.id)
+      const body: unknown = await request.json()
+      state.sent.push(body)
+      const answer = await state.answerSend()
+      if (answer !== undefined) return answer
+      const post = posts.get(briefId)
+      if (post !== undefined)
+        posts.set(briefId, postBeingSent(post, platformsIn(body)))
+      const accepted: SendPostOut = { outcome: "posting", login_url: null }
+      return HttpResponse.json(accepted, { status: 202 })
     })
   )
   return state

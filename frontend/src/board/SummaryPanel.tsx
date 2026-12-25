@@ -24,12 +24,19 @@ import {
   offersMoveToIssues,
 } from "./cardDisplay"
 import { MoveToIssuesButton } from "./MoveToIssuesButton"
+import type { Page } from "@/navigation"
 import type { PublishNotice } from "@/publishing/PublishFlowContext"
 import { PublishNoticeLine } from "@/publishing/PublishNoticeLine"
 import { ReviewPanel, type LeaveGuard } from "@/publishing/ReviewPanel"
 
 import { StateBadge } from "./StateBadge"
-import { dayAndTime, finishedLine, startedAgo, useNow } from "./time"
+import {
+  dayAndTime,
+  finishedLine,
+  startedAgo,
+  timePerStage,
+  useNow,
+} from "./time"
 
 type SummaryPanelProps = {
   /** The selected card. The panel keeps only its id and reads the card from the cached list. */
@@ -42,6 +49,8 @@ type SummaryPanelProps = {
   onBackToTopic: () => void
   /** A sentence about Publish for the video, shown at the top when it is placed there. */
   notice?: PublishNotice | null
+  /** Opens another page (the review links to Connected accounts). */
+  onNavigate?: (page: Page) => void
 }
 
 /**
@@ -57,6 +66,7 @@ export function SummaryPanel({
   showing,
   onBackToTopic,
   notice = null,
+  onNavigate,
 }: SummaryPanelProps) {
   const board = useBoardSnapshot()
   const item = board.data?.items.find((candidate) => candidate.id === id)
@@ -106,6 +116,7 @@ export function SummaryPanel({
             topic={item.topic}
             onBack={onBackToTopic}
             registerLeaveGuard={registerLeaveGuard}
+            onNavigate={onNavigate}
           />
         ) : (
           <>
@@ -171,12 +182,18 @@ function useMainAnswer(
   }
 }
 
-/** Back from the review to the topic: focus goes to Publish, the button that opened it. */
+/**
+ * Back from the review to the topic: focus goes to Publish, the button that opened it, or to the
+ * topic's heading once the video is posted everywhere and Publish is gone.
+ */
 function useFocusPublishWhenReviewCloses(reviewing: boolean) {
   const wasReviewing = useRef(reviewing)
   useEffect(() => {
     if (wasReviewing.current && !reviewing)
-      document.querySelector<HTMLElement>("[data-publish-button]")?.focus()
+      (
+        document.querySelector<HTMLElement>("[data-publish-button]") ??
+        document.querySelector<HTMLElement>("[data-topic-heading]")
+      )?.focus()
     wasReviewing.current = reviewing
   }, [reviewing])
 }
@@ -223,11 +240,16 @@ function Summary({
     card.first_angle_failure
   )
   const mainAnswer = useMainAnswer(item)
+  const stageTimes = timePerStage(card.times)
 
   return (
     <>
       <SheetHeader className="gap-3 pr-12">
-        <SheetTitle className="font-serif text-lg leading-snug font-medium break-words text-ink">
+        <SheetTitle
+          tabIndex={-1}
+          data-topic-heading
+          className="font-serif text-lg leading-snug font-medium break-words text-ink outline-none"
+        >
           {item.topic}
         </SheetTitle>
         <SheetDescription className="sr-only">
@@ -271,6 +293,7 @@ function Summary({
             )
           )}
         </Row>
+        {stageTimes !== null && <Row term="Time per stage">{stageTimes}</Row>}
         <Row term="Facts">
           {card.fact_count === null ? "–" : String(card.fact_count)}
         </Row>

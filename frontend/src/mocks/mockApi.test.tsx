@@ -66,7 +66,6 @@ describe("mock mode's fake API", () => {
     const trolley = within(issues).getByRole("article", {
       name: /The 1923 Tokyo trolley strike/,
     })
-    expect(within(trolley).getByText("Simone's angle (2nd try):")).toBeTruthy()
     expect(
       within(trolley).getByText(
         `${REASONS.NOT_ENOUGH_FACTS_TO_ANSWER}Why did Tokyo's trolley workers strike in 1923?`

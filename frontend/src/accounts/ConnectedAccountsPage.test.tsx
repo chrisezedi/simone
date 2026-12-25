@@ -5,11 +5,13 @@ import { delay, http, HttpResponse } from "msw"
 import { StrictMode } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import type { InstagramAccountOut } from "@/api/generated"
 import { makeQueryClient } from "@/api/queryClient"
 import { accountsDownHandler, accountsHandler } from "@/mocks/handlers"
 import {
   ACCOUNT_API_ERRORS,
   connectedAccountsBody,
+  instagramAccount,
   connectedYouTube,
   keysMissingYouTube,
   loginRanOutYouTube,
@@ -84,19 +86,61 @@ describe("loading", () => {
 })
 
 describe("one row per platform", () => {
-  it("lists YouTube as working and the others as coming later, with no buttons", async () => {
+  it("lists TikTok and Facebook as coming later, with no buttons", async () => {
     server.use(
       accountsHandler(connectedAccountsBody(notConnectedYouTube())).handler
     )
     renderPage()
     await youTubeRow()
-    for (const name of ["Instagram", "TikTok", "Facebook"]) {
+    for (const name of ["TikTok", "Facebook"]) {
       const heading = screen.getByRole("heading", { name })
       const row = within(heading.closest("li") ?? document.body)
       expect(row.getByText("Coming later")).toBeTruthy()
       expect(row.queryByRole("button")).toBeNull()
     }
   })
+})
+
+describe("the Instagram row", () => {
+  it.each([
+    ["connected", "Connected as @example_account"],
+    [
+      "token_missing",
+      "Not connected. Add INSTAGRAM_ACCESS_TOKEN to .env, then restart Simone.",
+    ],
+    [
+      "token_refused",
+      "Instagram refused the access token. Put a new INSTAGRAM_ACCESS_TOKEN in .env, then restart Simone.",
+    ],
+    [
+      "no_account",
+      "The access token doesn't give Simone any Instagram account. Put a token made for your account in INSTAGRAM_ACCESS_TOKEN in .env, then restart Simone.",
+    ],
+    [
+      "test_database_needs_pretend",
+      "This server uses the test database (simone_test), so it won't talk to the real Instagram. Set SIMONE_PRETEND_INSTAGRAM_URL to the pretend Instagram.",
+    ],
+    [
+      "unreachable",
+      "Couldn't reach Instagram, so Simone can't tell whether it is connected. Check your internet, then open this page again.",
+    ],
+  ] satisfies [InstagramAccountOut["state"], string][])(
+    "%s: says what it means and what to do, with no button",
+    async (state, sentence) => {
+      server.use(
+        accountsHandler(
+          connectedAccountsBody(notConnectedYouTube(), instagramAccount(state))
+        ).handler
+      )
+      renderPage()
+      await youTubeRow()
+      const heading = screen.getByRole("heading", { name: "Instagram" })
+      const row = within(heading.closest("li") ?? document.body)
+      expect(row.getByText(sentence)).toBeTruthy()
+      expect(row.queryByText("Coming later")).toBeNull()
+      expect(row.queryByRole("button")).toBeNull()
+    }
+  )
 })
 
 describe("the YouTube row", () => {

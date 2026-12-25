@@ -1,5 +1,7 @@
-"""The Connected accounts routes: see which channel Simone posts to, log in with Google, switch
-to another channel, and disconnect.
+"""The Connected accounts routes: see which YouTube channel and Instagram account Simone posts to,
+log in with Google, switch to another channel, and disconnect.
+
+Instagram has no login here: its access token is a setting in ``.env``.
 
 Nothing here puts a token, code, key or text from Google in a reply. The way back to the board
 holds only the page name and one fixed result word.
@@ -7,6 +9,7 @@ holds only the page name and one fixed result word.
 
 import html
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -32,6 +35,8 @@ from agents.publisher.google_login import (
     exchange_code_for_login,
 )
 from agents.publisher.google_request import new_google_http_client
+from agents.publisher.instagram_account import InstagramAccount
+from agents.publisher.instagram_connection import InstagramConnection, WhyInstagramUnavailable
 from agents.publisher.login_attempts import (
     LoginAttempt,
     LoginAttempts,
@@ -119,8 +124,35 @@ class YouTubeAccountOut(BaseModel):
     other_channel: OtherChannelOut | None
 
 
+InstagramAccountState = Literal[
+    "token_missing",
+    "test_database_needs_pretend",
+    "connected",
+    "token_refused",
+    "no_account",
+    "unreachable",
+]
+
+
+class InstagramAccountOut(BaseModel):
+    """What the page shows for Instagram. ``state`` means:
+
+    - ``token_missing``: INSTAGRAM_ACCESS_TOKEN is not set in ``.env``.
+    - ``test_database_needs_pretend``: this server uses the test database without the pretend
+      Instagram, so it may not ask the real one.
+    - ``connected``: the token posts to ``username``.
+    - ``token_refused``: Instagram doesn't accept the token.
+    - ``no_account``: Instagram accepts the token, but it posts to no account.
+    - ``unreachable``: Instagram gave no usable answer.
+    """
+
+    state: InstagramAccountState
+    username: str | None  # without the @; None unless connected
+
+
 class ConnectedAccountsOut(BaseModel):
     youtube: YouTubeAccountOut
+    instagram: InstagramAccountOut
 
 
 class LoginRequest(BaseModel):
@@ -137,12 +169,15 @@ def _utc_now() -> datetime:
 
 @dataclass
 class ConnectedAccountsDependencies:
-    """What the routes use that tests replace: the HTTP client that talks to Google, the clock,
-    and the login attempts in progress."""
+    """What the routes and posting jobs use that tests replace: the HTTP clients that talk to
+    Google and to Instagram, the clock, the login attempts in progress, and the wait between
+    questions to Instagram."""
 
-    http_client: httpx2.Client = field(default_factory=new_google_http_client)
+    google_http_client: httpx2.Client = field(default_factory=new_google_http_client)
     now: Callable[[], datetime] = _utc_now
     login_attempts: LoginAttempts = field(default_factory=LoginAttempts)
+    instagram_http_client: httpx2.Client = field(default_factory=httpx2.Client)
+    sleep: Callable[[float], None] = time.sleep
 
 
 def missing_youtube_settings(settings: Settings) -> list[str]:
@@ -182,9 +217,10 @@ def _login_has_run_out(account: ConnectedAccount, now: datetime) -> bool:
     return account.login_expires_at is not None and account.login_expires_at <= now
 
 
-def _state_for(
+def youtube_account_state(
     settings: Settings, account: ConnectedAccount | None, now: datetime
 ) -> YouTubeAccountState:
+    """Whether the saved YouTube login can be used, without asking Google."""
     if missing_youtube_settings(settings):
         return "keys_missing"
     if account is None:
@@ -212,7 +248,7 @@ def _youtube_account_out(
     now: datetime,
 ) -> YouTubeAccountOut:
     return YouTubeAccountOut(
-        state=_state_for(settings, account, now),
+        state=youtube_account_state(settings, account, now),
         missing_settings=missing_youtube_settings(settings),
         channel_title=None if account is None else account.channel_title,
         channel_handle=None if account is None else account.channel_handle,
@@ -222,12 +258,29 @@ def _youtube_account_out(
     )
 
 
+_INSTAGRAM_STATE_WITHOUT_ACCOUNT: dict[WhyInstagramUnavailable, InstagramAccountState] = {
+    WhyInstagramUnavailable.TOKEN_MISSING: "token_missing",
+    WhyInstagramUnavailable.TEST_DATABASE_NEEDS_PRETEND: "test_database_needs_pretend",
+    WhyInstagramUnavailable.TOKEN_REFUSED: "token_refused",
+    WhyInstagramUnavailable.NO_ACCOUNT: "no_account",
+    WhyInstagramUnavailable.UNREACHABLE: "unreachable",
+}
+
+
+def _instagram_account_out(
+    account: InstagramAccount | WhyInstagramUnavailable,
+) -> InstagramAccountOut:
+    if isinstance(account, InstagramAccount):
+        return InstagramAccountOut(state="connected", username=account.username)
+    return InstagramAccountOut(state=_INSTAGRAM_STATE_WITHOUT_ACCOUNT[account], username=None)
+
+
 def board_address_is_allowed(settings: Settings, board_address: str) -> bool:
     return board_address in settings.cors_origins
 
 
 def _back_to_the_board(attempt: LoginAttempt, result: LoginResult) -> RedirectResponse:
-    """Where the browser goes after the login: the video whose Publish started it, or else the
+    """Where the browser goes after the login: the video whose Post button started it, or else the
     Connected accounts page (also for ``other_channel``, whose choice is made there). Built only
     from the allowed board address, the stored brief id and a fixed result word."""
     if attempt.brief_id is not None and result is not LoginResult.OTHER_CHANNEL:
@@ -371,7 +424,7 @@ def start_google_login(
 ) -> LoginAddressOut:
     """Check everything that can be refused, then start an attempt and build Google's address.
     Nothing is started, and nothing is sent to Google, when a check fails. ``brief_id`` is the
-    video whose Publish started the login, so the way back reopens it."""
+    video whose Post button started the login, so the way back reopens it."""
     if not board_address_is_allowed(settings, board_address):
         raise HTTPException(status_code=400, detail=BOARD_ADDRESS_NOT_ALLOWED)
     keys, addresses = require_youtube_keys_and_google_addresses(settings)
@@ -394,23 +447,26 @@ def add_connected_accounts_routes(
     settings: Settings,
     session_factory: SessionFactory,
     dependencies: ConnectedAccountsDependencies,
+    instagram: InstagramConnection,
 ) -> None:
-    """Add the Connected accounts routes. Plain ``def`` routes, so waiting on Google never
-    blocks the server's event loop."""
+    """Add the Connected accounts routes. Plain ``def`` routes, so waiting on Google or Instagram
+    never blocks the server's event loop."""
     attempts = dependencies.login_attempts
     now = dependencies.now
-    http_client = dependencies.http_client
-    finisher = _LoginFinisher(settings, session_factory, http_client, now, attempts)
+    finisher = _LoginFinisher(
+        settings, session_factory, dependencies.google_http_client, now, attempts
+    )
     foreign_websites_refused = board_only_guard(settings)
 
     @app.get("/connected-accounts", response_model=ConnectedAccountsOut)
     def get_connected_accounts() -> ConnectedAccountsOut:
-        """What the Connected accounts page shows for YouTube."""
+        """What the Connected accounts page shows for YouTube and Instagram."""
         with session_factory() as session:
             account = get_connected_account(session, YOUTUBE_PLATFORM)
         waiting_login = attempts.peek_waiting_login()
         return ConnectedAccountsOut(
-            youtube=_youtube_account_out(settings, account, waiting_login, now())
+            youtube=_youtube_account_out(settings, account, waiting_login, now()),
+            instagram=_instagram_account_out(instagram.read()),
         )
 
     @app.post(

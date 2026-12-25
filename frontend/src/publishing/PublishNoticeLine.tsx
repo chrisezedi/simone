@@ -7,7 +7,11 @@ import type { PublishNotice } from "./PublishFlowContext"
  * When it appears it is scrolled into view if it is off screen, so a refusal under the Publish
  * button is never hidden below the edge of the panel.
  */
-export function PublishNoticeLine({ notice }: { notice: PublishNotice }) {
+export function PublishNoticeLine({
+  notice,
+}: {
+  notice: Pick<PublishNotice, "text" | "isProblem">
+}) {
   const line = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     line.current?.scrollIntoView?.({ block: "nearest" })

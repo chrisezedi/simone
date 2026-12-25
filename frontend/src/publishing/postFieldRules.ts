@@ -1,6 +1,10 @@
-/** YouTube's limits, as Simone's server applies them (title 100, description 5,000). */
+import type { PostPlatform } from "./platforms"
+
+/** The limits Simone's server saves text under, which are YouTube's (title 100, description 5,000). */
 export const TITLE_LIMIT = 100
 export const DESCRIPTION_LIMIT = 5000
+/** Instagram takes less. It counts only when Instagram is ticked, and never stops a save. */
+export const INSTAGRAM_DESCRIPTION_LIMIT = 2200
 
 /** The blank line Simone puts between the description and the credits line. */
 const BLANK_LINE_BEFORE_CREDITS_LENGTH = 2
@@ -28,9 +32,13 @@ function holdsAngleBracket(text: string): boolean {
   return text.includes("<") || text.includes(">")
 }
 
+export function isEmptyTitle(title: string): boolean {
+  return title.trim() === ""
+}
+
 /** Why the title can't be sent to Simone (the server would refuse it), or `null` when it can. */
 export function titleProblem(title: string): string | null {
-  if (title.trim() === "") return "The title can't be empty."
+  if (isEmptyTitle(title)) return "The title can't be empty."
   if (characterCount(title) > TITLE_LIMIT)
     return `The title can be at most ${TITLE_LIMIT} characters.`
   if (holdsAngleBracket(title)) return "The title can't contain < or >."
@@ -51,4 +59,43 @@ export function descriptionProblem(
   if (holdsAngleBracket(description))
     return "The description can't contain < or >."
   return null
+}
+
+/** The longest description the ticked accounts take, credits line included. */
+export function descriptionLimitFor(
+  tickedPlatforms: readonly PostPlatform[]
+): number {
+  return tickedPlatforms.includes("instagram")
+    ? INSTAGRAM_DESCRIPTION_LIMIT
+    : DESCRIPTION_LIMIT
+}
+
+function descriptionProblemForInstagram(
+  description: string,
+  creditsLine: string | null
+): string | null {
+  if (descriptionCount(description, creditsLine) <= INSTAGRAM_DESCRIPTION_LIMIT)
+    return null
+  const limit = INSTAGRAM_DESCRIPTION_LIMIT.toLocaleString("en-US")
+  return creditsLine === null || creditsLine === ""
+    ? `For Instagram, the description can be at most ${limit} characters. Shorten it, or untick Instagram.`
+    : `For Instagram, the description and the credits line under it can be at most ${limit} characters together. Shorten it, or untick Instagram.`
+}
+
+/** Why this text can't be posted to the ticked accounts, or `null` when it can. */
+export function reasonNotToPost(
+  text: { title: string; description: string },
+  creditsLine: string | null,
+  tickedPlatforms: readonly PostPlatform[]
+): string | null {
+  if (tickedPlatforms.length === 0) return "Tick at least one account to post."
+  const titleIsLeftOut =
+    isEmptyTitle(text.title) && !tickedPlatforms.includes("youtube")
+  return (
+    (titleIsLeftOut ? null : titleProblem(text.title)) ??
+    (tickedPlatforms.includes("instagram")
+      ? descriptionProblemForInstagram(text.description, creditsLine)
+      : null) ??
+    descriptionProblem(text.description, creditsLine)
+  )
 }

@@ -171,17 +171,17 @@ export function isActiveState(state: string): boolean {
 
 /**
  * Work is going on for the card: its state is active, or its finished video's post is being
- * written or is on its way to YouTube (that card's state stays "Video ready"). The board polls these cards.
+ * written or is on its way to an account (that card's state stays "Video ready"). The board polls these cards.
  */
 export function hasWorkInProgress(card: {
   state: string
   is_writing_post?: boolean
-  is_posting?: boolean
+  deliveries?: ReadonlyArray<{ status: string }>
 }): boolean {
   return (
     isActiveState(card.state) ||
     card.is_writing_post === true ||
-    card.is_posting === true
+    (card.deliveries ?? []).some((delivery) => delivery.status === "posting")
   )
 }
 
@@ -290,56 +290,14 @@ export function passesIssuesFilter(
   return filter === "all" || state === filter
 }
 
-function counted(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`
-}
-
-/** How many cards each part of the board holds, for the header's summary. */
-export type BoardCounts = {
-  researching: number
-  briefsReady: number
-  scriptsReady: number
-  /** The Script ready cards whose video waits or is being made. */
-  videosBeingMade: number
-  videosReady: number
-  published: number
-  inIssues: number
-}
-
-/**
- * The header's plain-words summary, e.g. "2 researching, 1 brief ready, 1 script ready, 1 video
- * being made, 3 published, 1 in Issues". The counts after scripts only show when there are some.
- */
-export function boardSummary(counts: BoardCounts): string {
-  const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
-  if (total === 0) return "Nothing on the board yet"
-  const parts = [
-    `${counts.researching} researching`,
-    counted(counts.briefsReady, "brief ready", "briefs ready"),
-    counted(counts.scriptsReady, "script ready", "scripts ready"),
-  ]
-  if (counts.videosBeingMade > 0)
-    parts.push(
-      counted(counts.videosBeingMade, "video being made", "videos being made")
-    )
-  if (counts.videosReady > 0)
-    parts.push(counted(counts.videosReady, "video ready", "videos ready"))
-  if (counts.published > 0) parts.push(`${counts.published} published`)
-  if (counts.inIssues > 0) parts.push(`${counts.inIssues} in Issues`)
-  return parts.join(", ")
-}
-
-/**
- * The small line on a card with the owner's note: "Note", or "Note · Addressed" once ticked;
- * `null` when the card has no note.
- */
-export function noteHint(card: {
+/** The heading over the owner's note on a card; `null` when the card has no note. */
+export function noteHeading(card: {
   note?: string | null
   note_addressed?: boolean
 }): string | null {
   if (card.note === undefined || card.note === null || card.note === "")
     return null
-  return card.note_addressed === true ? "Note · Addressed" : "Note"
+  return card.note_addressed === true ? "Your note, addressed" : "Your note"
 }
 
 /** Every card can be moved to Issues, except one already there. */
@@ -371,6 +329,48 @@ export function angleShown(
 ): { label: string; question: string } | null {
   if (question === null || source === null) return null
   return { label: angleLabel(source, attempt), question }
+}
+
+function sameWords(one: string, other: string): boolean {
+  return one.trim().toLowerCase() === other.trim().toLowerCase()
+}
+
+/**
+ * The question a card shows under its topic: `null` when it only repeats the topic, or when the
+ * card's reason already names it. The label shows only on Simone's second try (the panel always
+ * says who asked).
+ */
+export function questionOnCard(
+  topic: string,
+  card: Pick<
+    CardOut,
+    "angle_question" | "angle_source" | "angle_attempt" | "reason"
+  >
+): { label: string | null; question: string } | null {
+  // The API's JSON isn't validated, so a card from another version may lack these fields.
+  const angle = angleShown(
+    card.angle_question ?? null,
+    card.angle_source ?? null,
+    card.angle_attempt ?? null
+  )
+  if (angle === null || sameWords(angle.question, topic)) return null
+  if (card.reason?.includes(angle.question) === true) return null
+  const isSecondTry = card.angle_source === "simone" && card.angle_attempt === 2
+  return { label: isSecondTry ? angle.label : null, question: angle.question }
+}
+
+/** The video is finished and waits for the owner to post it. */
+export function isReadyToPost(card: {
+  column: string
+  state: string
+  is_writing_post?: boolean
+  deliveries?: ReadonlyArray<{ status: string }>
+}): boolean {
+  return (
+    card.column === "video_ready" &&
+    card.state === "video_ready" &&
+    !hasWorkInProgress(card)
+  )
 }
 
 /**

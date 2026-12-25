@@ -379,9 +379,14 @@ class Settings:
     youtube_client_secret: str | None = field(default=None, repr=False)
     # Tests only (SIMONE_PRETEND_YOUTUBE_URL): the address of the pretend Google and YouTube.
     pretend_youtube_url: str | None = None
+    # Instagram (INSTAGRAM_ACCESS_TOKEN): optional; without it the Connected accounts page names
+    # what is missing. The token never shows when printed.
+    instagram_access_token: str | None = field(default=None, repr=False)
+    # Tests only (SIMONE_PRETEND_INSTAGRAM_URL): the address of the pretend Instagram.
+    pretend_instagram_url: str | None = None
 
 
-# The only shape a pretend Google address may have: this machine, a port, nothing after it.
+# The only shape a pretend server's address may have: this machine, a port, nothing after it.
 _PRETEND_ADDRESS_PATTERN = re.compile(r"http://(?:127\.0\.0\.1|localhost):([0-9]{1,5})/?")
 
 
@@ -500,6 +505,8 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
         youtube_client_id=_optional(environ, "YOUTUBE_CLIENT_ID"),
         youtube_client_secret=_optional(environ, "YOUTUBE_CLIENT_SECRET"),
         pretend_youtube_url=_pretend_address(environ, "SIMONE_PRETEND_YOUTUBE_URL"),
+        instagram_access_token=_optional(environ, "INSTAGRAM_ACCESS_TOKEN"),
+        pretend_instagram_url=_pretend_address(environ, "SIMONE_PRETEND_INSTAGRAM_URL"),
     )
 
 
@@ -526,6 +533,8 @@ EnvName = Literal[
     "YOUTUBE_CLIENT_ID",
     "YOUTUBE_CLIENT_SECRET",
     "SIMONE_PRETEND_YOUTUBE_URL",
+    "INSTAGRAM_ACCESS_TOKEN",
+    "SIMONE_PRETEND_INSTAGRAM_URL",
 ]
 
 
@@ -559,6 +568,8 @@ class _RawEnvironment(BaseSettings):
     youtube_client_id: str | None = None
     youtube_client_secret: str | None = None
     simone_pretend_youtube_url: str | None = None
+    instagram_access_token: str | None = None
+    simone_pretend_instagram_url: str | None = None
 
     def as_environ(self) -> dict[str, str]:
         values = self.model_dump().items()

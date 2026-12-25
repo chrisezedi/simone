@@ -11,6 +11,7 @@ from alembic import command
 from alembic.config import Config
 from sqlmodel import Session
 
+from agents.publisher import temporary_video_link
 from core.config import read_env_value
 from core.db.connection import make_engine
 
@@ -102,3 +103,9 @@ def blank_engine(engine: sa.Engine, alembic_config: Config) -> Iterator[sa.Engin
     yield engine
     reset_schema(engine)
     command.upgrade(alembic_config, "head")
+
+
+@pytest.fixture(autouse=True)
+def never_open_a_public_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may put a video on the internet, whatever is installed on this computer."""
+    monkeypatch.setattr(temporary_video_link, "CLOUDFLARED", "cloudflared-is-off-in-tests")

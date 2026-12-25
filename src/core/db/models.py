@@ -29,9 +29,10 @@ video_step = ENUM(
 )
 video_style = ENUM("photo", "3d", "editorial", name="video_style")
 social_platform = ENUM("youtube", name="social_platform")
-post_status = ENUM("draft", "waiting", "posting", "posted", "failed", "unsure", name="post_status")
 post_draft_status = ENUM("writing", "ready", "failed", name="post_draft_status")
 post_privacy = ENUM("public", "unlisted", "private", name="post_privacy")
+delivery_platform = ENUM("youtube", "instagram", name="delivery_platform")
+delivery_status = ENUM("posting", "posted", "failed", name="delivery_status")
 
 
 def _timestamp() -> sa.Column[datetime]:
@@ -407,9 +408,9 @@ class ConnectedAccountRow(SQLModel, table=True):
 
 
 class PostRow(SQLModel, table=True):
-    """The post Simone prepares for one finished video on one platform: the written draft the
-    owner reviews and edits. ``status`` is the post's life (only ``draft`` is used so far);
-    ``draft_status`` is the life of the latest draft being written."""
+    """The post Simone prepares for one finished video: the text the owner reviews and edits,
+    the same for every platform. ``draft_status`` is the life of the latest draft being written.
+    How posting went on each platform is in ``PostDeliveryRow``."""
 
     __tablename__ = "posts"
     __table_args__ = (
@@ -420,7 +421,7 @@ class PostRow(SQLModel, table=True):
         sa.CheckConstraint("char_length(title) <= 100", name="ck_posts_title_length"),
         sa.CheckConstraint("char_length(description) <= 5000", name="ck_posts_description_length"),
         sa.CheckConstraint("draft_cost_usd >= 0", name="ck_posts_draft_cost_not_negative"),
-        sa.UniqueConstraint("video_id", "platform", name="uq_posts_video_id_platform"),
+        sa.UniqueConstraint("video_id", name="uq_posts_video_id"),
     )
 
     id: int | None = Field(
@@ -431,11 +432,6 @@ class PostRow(SQLModel, table=True):
         sa_column=sa.Column(
             sa.BigInteger, sa.ForeignKey("videos.id", ondelete="CASCADE"), nullable=False
         )
-    )
-    platform: str = Field(sa_column=sa.Column(social_platform, nullable=False))
-    status: str = Field(
-        default="draft",
-        sa_column=sa.Column(post_status, server_default="draft", nullable=False),
     )
     draft_status: str = Field(sa_column=sa.Column(post_draft_status, nullable=False))
     draft_failure_reason: str | None = Field(default=None, sa_type=sa.Text)  # iff failed
@@ -464,12 +460,64 @@ class PostRow(SQLModel, table=True):
     )
     prompt_version: int | None = None  # of the latest draft
     model: str | None = Field(default=None, sa_type=sa.Text)
-    youtube_video_id: str | None = Field(default=None, sa_type=sa.Text)  # once posted
+    langfuse_trace_id: str | None = Field(default=None, sa_type=sa.Text)
+    created_at: datetime = Field(sa_column=_timestamp())
+    updated_at: datetime = Field(sa_column=_timestamp())
+
+
+class PostDeliveryRow(SQLModel, table=True):
+    """One post on one platform: being sent, there, or why it isn't. No row means it was never
+    sent there. ``started_at`` tells one try from a later one."""
+
+    __tablename__ = "post_deliveries"
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(status = 'failed') = (failure_reason IS NOT NULL)",
+            name="ck_post_deliveries_reason_iff_failed",
+        ),
+        sa.CheckConstraint(
+            "(status = 'posted') = (address IS NOT NULL) "
+            "AND (status = 'posted') = (posted_at IS NOT NULL)",
+            name="ck_post_deliveries_address_and_time_iff_posted",
+        ),
+        sa.CheckConstraint(
+            "(instagram_container_id IS NULL) = (instagram_container_account_id IS NULL)",
+            name="ck_post_deliveries_container_has_account",
+        ),
+        sa.CheckConstraint(
+            "status <> 'posted' OR NOT may_already_be_posted",
+            name="ck_post_deliveries_not_unsure_when_posted",
+        ),
+        sa.UniqueConstraint("post_id", "platform", name="uq_post_deliveries_post_id_platform"),
+    )
+
+    id: int | None = Field(
+        default=None,
+        sa_column=sa.Column(sa.BigInteger, sa.Identity(always=True), primary_key=True),
+    )
+    post_id: int = Field(
+        sa_column=sa.Column(
+            sa.BigInteger, sa.ForeignKey("posts.id", ondelete="CASCADE"), nullable=False
+        )
+    )
+    platform: str = Field(sa_column=sa.Column(delivery_platform, nullable=False))
+    status: str = Field(sa_column=sa.Column(delivery_status, nullable=False))
+    # The video's id there. A posted reel can have none: its publish answer was lost.
+    platform_post_id: str | None = Field(default=None, sa_type=sa.Text)
+    address: str | None = Field(default=None, sa_type=sa.Text)  # iff posted
+    # Instagram's container that Simone tried to publish, and the account it belongs to. While
+    # they are here, Simone must ask Instagram about that container before posting again.
+    instagram_container_id: str | None = Field(default=None, sa_type=sa.Text)
+    instagram_container_account_id: str | None = Field(default=None, sa_type=sa.Text)
+    failure_reason: str | None = Field(default=None, sa_type=sa.Text)  # iff failed, plain words
+    # A try may have worked and Simone can't find out (YouTube). It stays until a try ends posted.
+    may_already_be_posted: bool = Field(
+        default=False,
+        sa_column=sa.Column(sa.Boolean, server_default=sa.false(), nullable=False),
+    )
+    started_at: datetime = Field(sa_column=_timestamp())  # the latest try's
     posted_at: datetime | None = Field(
         default=None, sa_column=sa.Column(sa.DateTime(timezone=True), nullable=True)
     )
-    # Why the last try to post failed, in plain words; the post is then a draft again.
-    posting_failure_reason: str | None = Field(default=None, sa_type=sa.Text)
-    langfuse_trace_id: str | None = Field(default=None, sa_type=sa.Text)
     created_at: datetime = Field(sa_column=_timestamp())
     updated_at: datetime = Field(sa_column=_timestamp())

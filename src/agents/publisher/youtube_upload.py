@@ -60,7 +60,13 @@ class UploadedVideo:
 
 @dataclass(frozen=True)
 class UploadFailed:
+    """``may_already_be_posted``: YouTube may have received the whole file all the same."""
+
     plain_reason: str
+    may_already_be_posted: bool = False
+
+
+UNCLEAR_ANSWER = UploadFailed(UNCLEAR_ANSWER_REASON, may_already_be_posted=True)
 
 
 @dataclass(frozen=True)
@@ -150,7 +156,7 @@ def _send_details(
         logger.warning("YouTube upload: no answer to the video's details")
         return UploadFailed(NOTHING_WAS_SENT_REASON)
     if response.status_code != 200:
-        return _refusal(response, "details", when_unclear=NOTHING_WAS_SENT_REASON)
+        return _refusal(response, "details", when_unclear=UploadFailed(NOTHING_WAS_SENT_REASON))
     address = response.headers.get("location", "")
     if not _is_safe_upload_address(address, addresses):
         logger.warning("YouTube upload: the answer held no usable upload address")
@@ -189,23 +195,25 @@ def _send_file(
             )
     except httpx2.TransportError:
         logger.warning("YouTube upload: the connection was lost while sending the file")
-        return UploadFailed(CONNECTION_LOST_REASON)
+        return UploadFailed(CONNECTION_LOST_REASON, may_already_be_posted=True)
     except OSError:
         logger.warning("YouTube upload: the video file couldn't be read")
         return UploadFailed(FILE_UNREADABLE_REASON)
     if response.status_code not in (200, 201):
-        return _refusal(response, "file", when_unclear=UNCLEAR_ANSWER_REASON)
+        return _refusal(response, "file", when_unclear=UNCLEAR_ANSWER)
     try:
         youtube_video_id = _VideoReply.model_validate_json(response.content).id or ""
     except ValidationError:
         youtube_video_id = ""
     if YOUTUBE_VIDEO_ID.fullmatch(youtube_video_id) is None:
         logger.warning("YouTube upload: the answer held no video id")
-        return UploadFailed(UNCLEAR_ANSWER_REASON)
+        return UNCLEAR_ANSWER
     return UploadedVideo(youtube_video_id)
 
 
-def _refusal(response: httpx2.Response, step_name: str, *, when_unclear: str) -> UploadFailed:
+def _refusal(
+    response: httpx2.Response, step_name: str, *, when_unclear: UploadFailed
+) -> UploadFailed:
     """Why YouTube said no. Only a 4xx is a clear no; anything else is ``when_unclear``."""
     try:
         error = _ErrorReply.model_validate_json(response.content).error
@@ -219,7 +227,7 @@ def _refusal(response: httpx2.Response, step_name: str, *, when_unclear: str) ->
         ",".join(sorted(reasons)) or "none",
     )
     if not 400 <= response.status_code < 500:
-        return UploadFailed(when_unclear)
+        return when_unclear
     if reasons & DAILY_LIMIT_ERRORS:
         return UploadFailed(DAILY_LIMIT_REASON)
     if reasons & TEXT_REFUSED_ERRORS:

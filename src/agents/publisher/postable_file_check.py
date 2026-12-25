@@ -1,9 +1,12 @@
-"""Can this video file be posted as a YouTube Short? A plain sentence saying why not, or None.
+"""Can this video file be posted? A plain sentence saying why not, or None.
 
-It asks ffprobe (``agents/video/media_checks.probe_media``) for the picture's size and the
-length. The board asks every 3 seconds while a draft is being written, and each time the panel
-is opened or changed, so each answer is remembered per file path, size and modified time, and
-ffprobe is only run again when the file changes.
+Every platform needs a file that is there and can be opened (``reason_video_file_cannot_be_read``).
+YouTube also needs it to be a Short (``reason_video_cannot_be_a_short``).
+
+The second one asks ffprobe (``agents/video/media_checks.probe_media``) for the picture's size and
+the length. The board asks every 3 seconds while a draft is being written, and each time the
+panel is opened or changed, so each answer is remembered per file path, size and modified time,
+and ffprobe is only run again when the file changes.
 
 Rules: a Short may be square or vertical (never wider than tall) and at most 3 minutes, exactly
 3 minutes included. When ffprobe can't run, or can't say, the file is not called the wrong
@@ -31,11 +34,20 @@ _remembered_answers: dict[FileFingerprint, str | None] = {}
 _remembered_answers_lock = threading.Lock()
 
 
-def reason_video_file_cannot_be_posted(video_path: Path) -> str | None:
-    """One of the sentences, or None when the file can be posted or can't be judged."""
+def reason_video_file_cannot_be_read(video_path: Path) -> str | None:
+    """Why no platform could be sent this file, or None when it is there and opens."""
     file_state = video_file_state_on_this_computer(str(video_path))
-    if file_state == "cannot_open":
-        return CANNOT_OPEN_SENTENCE
+    if file_state == "ready":
+        return None
+    return CANNOT_OPEN_SENTENCE if file_state == "cannot_open" else FILE_MOVED_SENTENCE
+
+
+def reason_video_cannot_be_a_short(video_path: Path) -> str | None:
+    """Why YouTube can't be sent this file: it can't be read, or it breaks a rule for Shorts.
+    None when it is fine or can't be judged."""
+    unreadable_reason = reason_video_file_cannot_be_read(video_path)
+    if unreadable_reason is not None:
+        return unreadable_reason
     fingerprint = _fingerprint_or_none(video_path)
     if fingerprint is None:
         return FILE_MOVED_SENTENCE

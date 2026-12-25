@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event"
 
 import { BoardPage } from "@/board/BoardPage"
 import type { PostOut } from "@/api/generated"
+import type { Page } from "@/navigation"
 import { renderWithQuery } from "@/test/renderBoard"
 
 import {
@@ -16,11 +17,24 @@ import {
  * Serves a finished video with `post` already made, opens its panel and presses Publish, so the
  * review panel is open.
  */
-export async function openReviewOf(post: PostOut) {
-  serveFinishedVideoBoard()
+export async function openReviewOf(
+  post: PostOut,
+  {
+    sendTabTo = () => undefined,
+    onNavigate,
+    withOtherVideo = false,
+  }: {
+    sendTabTo?: (address: string) => void
+    onNavigate?: (page: Page) => void
+    withOtherVideo?: boolean
+  } = {}
+) {
+  serveFinishedVideoBoard({}, { withOtherVideo })
   const api = servePost(post)
   const user = userEvent.setup()
-  const rendered = renderWithQuery(<BoardPage sendTabTo={() => undefined} />)
+  const rendered = renderWithQuery(
+    <BoardPage sendTabTo={sendTabTo} onNavigate={onNavigate} />
+  )
   await user.click(
     await screen.findByRole("button", { name: new RegExp(VIDEO_TOPIC) })
   )

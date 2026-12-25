@@ -6,7 +6,10 @@ import type {
   CardOut,
   CardStep,
   RemovedFactOut,
+  CardDeliveryOut,
   ConnectedAccountsOut,
+  InstagramAccountOut,
+  PostAccountOut,
   PostOut,
   ScriptOut,
   VideoOut,
@@ -284,6 +287,23 @@ export function videoReadyCard(
 export const SAMPLE_YOUTUBE_ADDRESS =
   "https://www.youtube.com/watch?v=sample12345"
 
+/** The Instagram address of a posted sample video. */
+export const SAMPLE_INSTAGRAM_ADDRESS =
+  "https://www.instagram.com/reel/sample12345/"
+
+/** The video on one platform, as the card holds it: posted to YouTube unless told otherwise. */
+export function cardDelivery(
+  overrides: Partial<CardDeliveryOut> = {}
+): CardDeliveryOut {
+  return {
+    platform: "youtube",
+    status: "posted",
+    address: SAMPLE_YOUTUBE_ADDRESS,
+    failure_reason: null,
+    ...overrides,
+  }
+}
+
 /**
  * A card whose video was posted to YouTube: it shows under Published, with its link. Its state
  * stays `video_ready` (or `video_missing` once the file was moved or deleted).
@@ -295,7 +315,7 @@ export function publishedCard(
   return {
     ...videoReadyCard(factCount, state),
     column: "published",
-    youtube_address: SAMPLE_YOUTUBE_ADDRESS,
+    deliveries: [cardDelivery()],
   }
 }
 
@@ -724,11 +744,22 @@ export function otherChannelWaitingYouTube(
   return connectedYouTube({ other_channel: other })
 }
 
-/** The whole `GET /connected-accounts` answer around one YouTube row. */
+/** The Instagram account the tests and mock mode post to, without its `@`. */
+export const INSTAGRAM_USERNAME = "example_account"
+
+/** The Instagram row: connected as @example_account, or a state in which there is no account. */
+export function instagramAccount(
+  state: InstagramAccountOut["state"] = "connected"
+): InstagramAccountOut {
+  return { state, username: state === "connected" ? INSTAGRAM_USERNAME : null }
+}
+
+/** The whole `GET /connected-accounts` answer around one YouTube row and one Instagram row. */
 export function connectedAccountsBody(
-  youtube: YouTubeAccountOut
+  youtube: YouTubeAccountOut,
+  instagram: InstagramAccountOut = instagramAccount()
 ): ConnectedAccountsOut {
-  return { youtube }
+  return { youtube, instagram }
 }
 
 /** The API's own words for the refusals the page shows, copied from `connected_accounts_routes.py`. */
@@ -739,10 +770,63 @@ export const ACCOUNT_API_ERRORS = {
   BOARD_ADDRESS_NOT_ALLOWED: "That board address isn't one this server allows.",
 }
 
-/** The post of a finished video as `GET /briefs/{id}/post` serves it: a written draft by default. */
-export function samplePost(overrides: Partial<PostOut> = {}): PostOut {
+/** The post's YouTube account: connected, and the video isn't there yet. */
+export function youTubePostAccount(
+  overrides: Partial<PostAccountOut> = {}
+): PostAccountOut {
   return {
-    status: "draft",
+    platform: "youtube",
+    account_name: SUBSPACE_HANDLE,
+    connection_status: "connected",
+    connection_problem: null,
+    delivery_status: "not_posted",
+    address: null,
+    failure_reason: null,
+    may_already_be_posted: false,
+    cannot_post_reason: null,
+    ...overrides,
+  }
+}
+
+/** The post's Instagram account: connected, and the video isn't there yet. */
+export function instagramPostAccount(
+  overrides: Partial<PostAccountOut> = {}
+): PostAccountOut {
+  return youTubePostAccount({
+    platform: "instagram",
+    account_name: `@${INSTAGRAM_USERNAME}`,
+    ...overrides,
+  })
+}
+
+/** What the API lets the owner change, worked out from the draft and the deliveries as it does. */
+function whatCanBeChanged(
+  draftStatus: PostOut["draft_status"],
+  accounts: PostAccountOut[]
+): Pick<PostOut, "can_edit" | "can_write_again"> {
+  const can_edit =
+    draftStatus !== "writing" &&
+    !accounts.some((account) => account.delivery_status === "posting") &&
+    !accounts.every((account) => account.delivery_status === "posted")
+  return {
+    can_edit,
+    can_write_again:
+      can_edit &&
+      !accounts.some((account) => account.delivery_status === "posted"),
+  }
+}
+
+/**
+ * The post of a finished video as `GET /briefs/{id}/post` serves it: a written draft by default,
+ * with both accounts connected and the video on neither.
+ */
+export function samplePost(overrides: Partial<PostOut> = {}): PostOut {
+  const accounts = overrides.accounts ?? [
+    youTubePostAccount(),
+    instagramPostAccount(),
+  ]
+  return {
+    ...whatCanBeChanged(overrides.draft_status ?? "ready", accounts),
     draft_status: "ready",
     draft_failure_reason: null,
     title: "Why pistons need four strokes",
@@ -753,11 +837,8 @@ export function samplePost(overrides: Partial<PostOut> = {}): PostOut {
     has_ai_content: false,
     edited_by_owner: false,
     numbers_to_check: [],
-    channel_name: "@example_channel",
-    cannot_post_reason: null,
-    posting_failure_reason: null,
-    youtube_address: null,
     ...overrides,
+    accounts,
   }
 }
 

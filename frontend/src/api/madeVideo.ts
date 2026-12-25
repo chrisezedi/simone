@@ -12,6 +12,12 @@ export function videoFileUrl(briefId: string): string {
   return `${base}/briefs/${encodeURIComponent(briefId)}/video/file`
 }
 
+/** The picture that stands for the video on its card (`GET /briefs/{id}/video/cover`). */
+export function videoCoverUrl(briefId: string): string {
+  const base = client.getConfig().baseUrl ?? ""
+  return `${base}/briefs/${encodeURIComponent(briefId)}/video/cover`
+}
+
 /** The address that saves the made video as a file (`?download=true`). */
 export function videoDownloadUrl(briefId: string): string {
   return `${videoFileUrl(briefId)}?download=true`

@@ -9,10 +9,11 @@ from sqlmodel import Session
 from agents.publisher.credits_line import summarise_credits
 from agents.publisher.postable_file_check import (
     WRONG_SHAPE_SENTENCE,
-    reason_video_file_cannot_be_posted,
+    reason_video_cannot_be_a_short,
 )
 from core.db.briefs_repo import get_brief, list_briefs
 from core.db.connection import session_factory
+from core.db.posts_repo import get_post_for_brief
 from core.db.videos_repo import get_video_for_brief
 from tests.finished_video_seed_data import SEED_TOPICS
 from tests.seed_finished_videos import (
@@ -109,7 +110,7 @@ def test_the_credits_cover_the_cases_the_panel_must_handle(
 
 
 def test_only_the_landscape_file_cannot_be_posted_as_a_short(seeded: list[SeededVideo]) -> None:
-    reasons = [reason_video_file_cannot_be_posted(video.video_path) for video in seeded]
+    reasons = [reason_video_cannot_be_a_short(video.video_path) for video in seeded]
     assert reasons == [None, None, None, WRONG_SHAPE_SENTENCE]
 
 
@@ -123,3 +124,16 @@ def test_running_it_twice_does_not_fail_and_still_leaves_four_topics(
     session.rollback()
     count = session.execute(sa.text("SELECT count(*) FROM briefs")).scalar_one()
     assert count == 4
+
+
+def test_only_the_second_video_is_already_posted_and_only_to_youtube(
+    session: Session, seeded: list[SeededVideo]
+) -> None:
+    posts = [get_post_for_brief(session, video.brief_id) for video in seeded]
+    assert [post is not None for post in posts] == [False, True, False, False]
+    posted = posts[1]
+    assert posted is not None
+    assert [(found.platform, found.status) for found in posted.deliveries] == [
+        ("youtube", "posted")
+    ]
+    assert (posted.can_edit, posted.credits_line is not None) == (True, True)
