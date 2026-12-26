@@ -144,7 +144,7 @@ describe("videos on the board", () => {
     expect(
       within(scriptReady).getByText("Step 4 of 7: Finding pictures")
     ).toBeTruthy()
-    expect(within(scriptReady).getByTestId("step-track")).toBeTruthy()
+    expect(within(scriptReady).getByTestId("step-progress-bar")).toBeTruthy()
     expect(
       within(scriptReady).getByRole("article", {
         name: `${TOPIC}: making the video, step 4 of 7, Finding pictures`,

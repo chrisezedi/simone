@@ -5,20 +5,23 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * The research desk: the paper, navy ink and amber edge of Simone's own videos, and one deep
- * colour per state.
- * Newsreader is for topic titles and the Simone wordmark; everything else is Instrument Sans. Both come from
- * Google Fonts (index.html), with system fallbacks for when the board runs offline.
+ * One colour family: a muted green-blue, and greys with a trace of it. Things are told apart by
+ * light and dark, not by hue. The one other colour is a soft brick red, for what failed. The
+ * video pictures are the most colourful thing on the page.
+ * The name "Simone" is in the bold italic of her videos' headlines; the rest is Schibsted
+ * Grotesk, a newspaper's typeface. Both come from Google Fonts (index.html), with system
+ * fallbacks for when the board runs offline.
  */
 @theme inline {
   --font-heading: var(--font-sans);
   --font-sans:
-    "Instrument Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     sans-serif;
-  --font-serif: "Newsreader", ui-serif, Georgia, "Times New Roman", serif;
+
+  --font-wordmark: "Playfair Display", ui-serif, Georgia, serif;
 
   /* Type scale, on Tailwind's own steps so class merging (cn) understands them:
-       meta text-xs 13px, body text-sm 14px, topic title text-lg 17px, wordmark text-2xl. */
+       meta text-xs 13px, body text-sm 14px, panel title text-lg 17px. */
   --text-xs: 0.8125rem;
   --text-xs--line-height: 1.4;
   --text-sm: 0.875rem;
@@ -26,40 +29,25 @@
   --text-lg: 1.0625rem;
   --text-lg--line-height: 1.35;
 
-  /* The desk. */
-  --color-paper: var(--paper);
-  --color-desk: var(--desk);
+  /* The page and its text. */
+  --color-quiet-grey: var(--quiet-grey);
+  --color-quiet-grey-strong: var(--quiet-grey-strong);
   --color-surface: var(--surface);
+  --color-brand-ink: var(--brand-ink);
+  --color-progress: var(--progress);
   --color-ink: var(--ink);
   --color-ink-soft: var(--ink-soft);
   --color-ink-muted: var(--ink-muted);
   --color-hairline: var(--hairline);
   --color-hairline-strong: var(--hairline-strong);
 
-  /* The videos' amber (waits for the owner), and the cards' shadows. */
-  --color-amber: var(--amber);
-  --color-amber-ink: var(--amber-ink);
-  --color-amber-tint: var(--amber-tint);
+  /* A column of the board, raised off the page. */
+  --shadow-column: var(--column-shadow);
 
-  --shadow-card: 0 0 0 1px rgb(20 33 61 / 0.07), 0 1px 2px rgb(20 33 61 / 0.06);
-  --shadow-card-hover:
-    0 0 0 1px rgb(20 33 61 / 0.2), 0 4px 12px rgb(20 33 61 / 0.1);
-
-  /* States: the colour for fills and accents, -ink for text on the -tint. */
-  --color-running: var(--running);
-  --color-running-ink: var(--running-ink);
-  --color-running-tint: var(--running-tint);
-  --color-running-track: var(--running-track);
-  --color-running-done: var(--running-done);
+  /* What failed: -ink for its words, -tint behind them. */
   --color-failed: var(--failed);
   --color-failed-ink: var(--failed-ink);
   --color-failed-tint: var(--failed-tint);
-  --color-ready: var(--ready);
-  --color-ready-ink: var(--ready-ink);
-  --color-ready-tint: var(--ready-tint);
-  --color-idle: var(--idle);
-  --color-idle-ink: var(--idle-ink);
-  --color-idle-tint: var(--idle-tint);
 
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
@@ -102,41 +90,40 @@
 }
 
 :root {
-  /* The desk. Contrast: ink 16.0:1 on white; ink-soft 6.2:1 on white,
-     5.7:1 on paper and 5.1:1 on a folded stage. */
-  --paper: #f2f6f7;
-  /* A folded or empty stage: a shade under the paper, so it reads as an area, not a box. */
-  --desk: #e2eaec;
+  /* Contrast on white: ink 16:1, ink-soft 6.1:1. */
+  --ink: #1a2422;
+  --ink-soft: #586562;
+  --ink-muted: #3c4846;
   --surface: #ffffff;
-  --ink: #14213d;
-  --ink-soft: #55617a;
-  --ink-muted: #3a4762;
-  --hairline: #dbe3e6;
-  --hairline-strong: #c3ced3;
+  /* The page, and a quiet area inside something white: a note on a card, the foot of a dialog. */
+  --quiet-grey: #f0f3f2;
+  /* The same, a shade stronger: a loading box, a pressed filter, an addressed note. */
+  --quiet-grey-strong: #e1e7e5;
+  --hairline: #e3e8e6;
+  --hairline-strong: #c8d1ce;
 
-  /* The videos' amber: a finished video waits for the owner. */
-  --amber: #eba627;
-  --amber-ink: #6b4705;
-  --amber-tint: #fbe9c4;
+  /* The page's main button; -ink is for words (next steps, "Ready to post") and ticked boxes. */
+  --brand: #35736d;
+  --brand-pressed: #2b5f5a;
+  --brand-ink: #2b625d;
+  /* Spinners and progress bars: the brand colour, lighter in dark mode to show on a dark column. */
+  --progress: var(--brand);
 
-  /* States. The base colours are for fills and accents; the -ink shades keep text at AA on
-       their tint (running and idle are too light for small text at their base colour). */
-  --running: #b8700f;
-  --running-ink: #8c5410;
-  --running-tint: #fbf2e4;
-  --running-track: #e7e1d6;
-  --running-done: #d8ab66;
-  --failed: #b83a2a;
-  --failed-ink: #a33425;
-  --failed-tint: #faecea;
-  --ready: #2e7456;
-  --ready-ink: #2a6a4f;
-  --ready-tint: #e8f2ed;
-  --idle: #7d8796;
-  --idle-ink: #535e6c;
-  --idle-tint: #eef0f3;
+  --failed: #a8503f;
+  --failed-ink: #984433;
+  --failed-tint: #f7ecea;
 
-  --background: var(--paper);
+  --column-shadow:
+    0 0 0 1px rgb(26 36 34 / 0.05), 0 1px 2px rgb(26 36 34 / 0.06),
+    0 6px 12px -3px rgb(26 36 34 / 0.1);
+
+  /* A plain raised button (see `raised` below). */
+  --plain-button: #ffffff;
+  --plain-button-pressed: #edf1f0;
+  --plain-button-border: #cad3d0;
+  --plain-button-shadow: rgb(26 36 34 / 0.16);
+
+  --background: var(--quiet-grey);
   --foreground: var(--ink);
   --card: var(--surface);
   --card-foreground: var(--ink);
@@ -144,30 +131,121 @@
   --popover-foreground: var(--ink);
   --primary: var(--ink);
   --primary-foreground: #ffffff;
-  --secondary: #eceff3;
+  --secondary: #ebefee;
   --secondary-foreground: var(--ink);
-  --muted: #eceff3;
+  --muted: #ebefee;
   --muted-foreground: var(--ink-soft);
-  --accent: #eceff3;
+  --accent: #ebefee;
   --accent-foreground: var(--ink);
   --destructive: var(--failed);
   --border: var(--hairline);
   --input: var(--hairline-strong);
-  --ring: #8a95a5;
+  --ring: var(--brand);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --radius: 0.5rem;
-  --sidebar: var(--paper);
+  --sidebar: var(--quiet-grey);
   --sidebar-foreground: var(--ink);
   --sidebar-primary: var(--ink);
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #eceff3;
+  --sidebar-accent: #ebefee;
   --sidebar-accent-foreground: var(--ink);
   --sidebar-border: var(--hairline);
-  --sidebar-ring: #8a95a5;
+  --sidebar-ring: var(--brand);
+}
+
+/*
+ * Dark mode (colorTheme.ts puts `dark` on the page). What is nearer is lighter: the page, then a
+ * column, then its buttons. Everything not named here follows from the names above.
+ */
+.dark {
+  color-scheme: dark;
+
+  /* Contrast on a column: ink 14:1, ink-soft 7:1. */
+  --ink: #e5eae8;
+  --ink-soft: #9daba7;
+  --ink-muted: #bec8c5;
+  --surface: #1a2120;
+  --quiet-grey: #111514;
+  --quiet-grey-strong: #2e3836;
+  --hairline: #2b3532;
+  --hairline-strong: #43504d;
+
+  --brand-ink: #93cac3;
+  --progress: #7fbab3;
+
+  --failed: #d0705e;
+  --failed-ink: #e8a193;
+  --failed-tint: #3f2621;
+
+  --column-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.05), 0 6px 14px -3px rgb(0 0 0 / 0.45);
+
+  --plain-button: #2b3533;
+  --plain-button-pressed: #232c2a;
+  --plain-button-border: #46534f;
+  --plain-button-shadow: rgb(0 0 0 / 0.4);
+
+  --primary-foreground: #111514;
+  --secondary: #2b3532;
+  --muted: #2b3532;
+  --accent: #2b3532;
+  --ring: var(--progress);
+  --sidebar-primary-foreground: #111514;
+  --sidebar-accent: #2b3532;
+  --sidebar-ring: var(--progress);
+}
+
+/*
+ * A raised button: it stands off the page on a soft shadow, lifts under the pointer and sinks when
+ * pressed. This one is plain; `raised-main` and `raised-next-step` only change its colours.
+ */
+@utility raised {
+  --raised: var(--plain-button);
+  --raised-pressed: var(--plain-button-pressed);
+  --raised-border: var(--plain-button-border);
+  --raised-shadow: var(--plain-button-shadow);
+  color: var(--ink);
+  background-color: var(--raised);
+  box-shadow:
+    0 1px 1px rgb(26 36 34 / 0.08),
+    0 3px 6px -1px var(--raised-shadow);
+  &:hover {
+    box-shadow:
+      0 2px 2px rgb(26 36 34 / 0.08),
+      0 7px 14px -3px var(--raised-shadow);
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateY(-1px);
+    }
+  }
+  &:active {
+    background-color: var(--raised-pressed);
+    box-shadow: inset 0 1px 2px rgb(26 36 34 / 0.18);
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateY(1px);
+    }
+  }
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+/* The main button of a page. */
+@utility raised-main {
+  --raised: var(--brand);
+  --raised-pressed: var(--brand-pressed);
+  --raised-border: var(--brand-pressed);
+  --raised-shadow: rgb(26 36 34 / 0.3);
+  color: #ffffff;
+}
+
+/* A card's next step: the plain button with coloured words, so many of them stay calm together. */
+@utility raised-next-step {
+  color: var(--brand-ink);
 }
 
 @layer base {

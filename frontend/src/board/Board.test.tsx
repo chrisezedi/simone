@@ -62,7 +62,7 @@ const everyState = briefList([
 ])
 
 describe("Board", () => {
-  it("puts every state in its column with its colour, icon and badge", async () => {
+  it("puts every state in its column with its tone, icon and badge", async () => {
     serve(everyState)
     renderWithQuery(<Board />)
 
@@ -71,7 +71,7 @@ describe("Board", () => {
     await within(researching).findByText("Octopus brains")
 
     const running = card(researching, "Octopus brains")
-    expect(running.dataset.tone).toBe("orange")
+    expect(running.dataset.tone).toBe("working")
     expect(within(running).getByTestId("icon-spinner")).toBeTruthy()
     expect(
       within(running).getByText("Step 3 of 10: Extracting claims")
@@ -81,20 +81,20 @@ describe("Board", () => {
     // Research that didn't pass waits in Issues.
     const issues = await column("Issues")
     const failed = card(issues, "El nino")
-    expect(failed.dataset.tone).toBe("red")
+    expect(failed.dataset.tone).toBe("failed")
     expect(within(failed).getByTestId("icon-cross")).toBeTruthy()
     expect(within(failed).getByText("Failed checks")).toBeTruthy()
     expect(within(failed).getByText(REASONS.RETIRED)).toBeTruthy()
     expect(within(failed).getByText("9 facts")).toBeTruthy()
 
     const couldnt = card(issues, "Lost cities")
-    expect(couldnt.dataset.tone).toBe("grey")
+    expect(couldnt.dataset.tone).toBe("neutral")
     expect(within(couldnt).getByTestId("icon-warning")).toBeTruthy()
     expect(within(couldnt).getByText("Couldn't finish")).toBeTruthy()
     expect(within(couldnt).getByText(REASONS.NOT_ENOUGH_SOURCES)).toBeTruthy()
 
     const ready = card(briefReady, "Honey bees")
-    expect(ready.dataset.tone).toBe("green")
+    expect(ready.dataset.tone).toBe("good")
     // The column already says the brief is ready.
     expect(within(ready).queryByText("Verified")).toBeNull()
     expect(within(ready).getByText("14 facts")).toBeTruthy()
@@ -116,10 +116,10 @@ describe("Board", () => {
       name: /Tides/,
     })
     expect(within(tides).getByText("Waiting to start")).toBeTruthy()
-    expect(tides.dataset.tone).toBe("orange")
+    expect(tides.dataset.tone).toBe("working")
   })
 
-  it("shows a state it doesn't know as a grey Unknown status card in Researching", async () => {
+  it("shows a state it doesn't know as a neutral Unknown status card in Researching", async () => {
     server.use(
       rawListHandler({
         items: [
@@ -147,7 +147,7 @@ describe("Board", () => {
     const whale = await within(researching).findByRole("article", {
       name: /Whale song/,
     })
-    expect(whale.dataset.tone).toBe("grey")
+    expect(whale.dataset.tone).toBe("neutral")
     expect(within(whale).getByTestId("icon-question")).toBeTruthy()
     expect(within(whale).getByText("Unknown status")).toBeTruthy()
     expect(

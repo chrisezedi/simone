@@ -97,7 +97,7 @@ export function SummaryPanel({
           document.querySelector<HTMLElement>("[data-review-heading]") ?? true
         }
         className={cn(
-          "overflow-y-auto shadow-[-8px_0_32px_rgb(27_36_48/0.08)] data-[side=right]:w-full motion-reduce:transition-none data-[side=right]:sm:w-3/4",
+          "overflow-y-auto shadow-[-8px_0_32px_rgb(26_36_34/0.08)] data-[side=right]:w-full motion-reduce:transition-none data-[side=right]:sm:w-3/4",
           passed || reviewing
             ? "data-[side=right]:sm:max-w-2xl"
             : "data-[side=right]:sm:max-w-md"
@@ -248,7 +248,7 @@ function Summary({
         <SheetTitle
           tabIndex={-1}
           data-topic-heading
-          className="font-serif text-lg leading-snug font-medium break-words text-ink outline-none"
+          className="text-lg leading-snug font-semibold break-words text-ink outline-none"
         >
           {item.topic}
         </SheetTitle>

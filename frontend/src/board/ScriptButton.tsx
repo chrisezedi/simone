@@ -18,6 +18,7 @@ export function ScriptButton({ briefId, action }: ScriptButtonProps) {
   return (
     <CardActionButton
       label={action}
+      look="next step"
       send={() => postWriteScript(briefId)}
       failureMessage={writeScriptFailureMessage}
       isRefusal={(error) => error instanceof ScriptRefusedError}

@@ -15,11 +15,20 @@ type CardActionButtonProps = {
   failureMessage: (error: unknown) => string
   /** The API refused (rather than not answering), so the board may be out of date. */
   isRefusal: (error: unknown) => boolean
-  /** "quiet" for a secondary action that shouldn't draw the eye (Move to Issues). */
-  look?: "outlined" | "quiet"
+  /**
+   * "next step" for what moves the card on, in coloured words; "quiet" for a secondary action
+   * that shouldn't draw the eye (Move to Issues).
+   */
+  look?: "next step" | "outlined" | "quiet"
   /** Shows this picture alone, whatever the `look`; `label` is then its name and hover text. */
   icon?: ReactNode
 }
+
+const BUTTON_VARIANT_FOR_LOOK = {
+  "next step": "nextStep",
+  outlined: "outline",
+  quiet: "ghost",
+} as const
 
 /**
  * A card's button that asks Simone for something (paid work such as research, a script or a video,
@@ -97,10 +106,10 @@ export function CardActionButton({
     <div className="flex flex-col items-start gap-1.5">
       <Button
         type="button"
-        variant={look === "quiet" ? "ghost" : "outline"}
+        variant={BUTTON_VARIANT_FOR_LOOK[look]}
         size="sm"
         // A quiet button lines its words up with the card's text, in the softer ink.
-        className={look === "quiet" ? "-ml-2.5 text-ink-soft" : undefined}
+        className={look === "quiet" ? "-ml-3 text-ink-soft" : undefined}
         disabled={sending}
         onClick={() => void press()}
       >

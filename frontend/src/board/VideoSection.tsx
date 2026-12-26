@@ -65,7 +65,7 @@ export function VideoSection({
               src={videoFileUrl(briefId)}
               controls
               preload="metadata"
-              className="aspect-[9/16] max-h-[70vh] w-auto self-start rounded-lg bg-ink"
+              className="aspect-[9/16] max-h-[70vh] w-auto self-start rounded-lg bg-black"
             />
             <div className="flex flex-wrap items-start gap-2">
               {/* The API names the file after the topic (Content-Disposition). */}

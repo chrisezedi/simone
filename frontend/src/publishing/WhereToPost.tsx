@@ -92,7 +92,7 @@ function AccountRow({
             disabled={locked || !tickable}
             aria-describedby={notesId}
             onChange={(event) => onTick(event.target.checked)}
-            className="size-4 accent-ink"
+            className="size-4 accent-brand-ink"
           />
           <span>
             {platformName(account.platform)}{" "}

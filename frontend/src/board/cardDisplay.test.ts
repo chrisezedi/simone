@@ -59,41 +59,41 @@ describe("isCardColumn and columnFor", () => {
 })
 
 describe("displayFor", () => {
-  it("maps each state to its colour, icon and word", () => {
+  it("maps each state to its tone, icon and word", () => {
     expect(displayFor("running")).toMatchObject({
-      tone: "orange",
+      tone: "working",
       icon: "spinner",
     })
     expect(displayFor("failed_checks")).toMatchObject({
-      tone: "red",
+      tone: "failed",
       icon: "cross",
       word: "Failed checks",
     })
     expect(displayFor("couldnt_finish")).toMatchObject({
-      tone: "grey",
+      tone: "neutral",
       icon: "warning",
       word: "Couldn't finish",
     })
     expect(displayFor("ready")).toMatchObject({
-      tone: "green",
+      tone: "good",
       icon: "check",
       word: "Ready",
     })
   })
 
-  it("maps the script states to their colour, icon and words", () => {
+  it("maps the script states to their tone, icon and words", () => {
     expect(displayFor("writing_script")).toMatchObject({
-      tone: "orange",
+      tone: "working",
       icon: "spinner",
       word: "Writing script…",
     })
     expect(displayFor("script_failed")).toMatchObject({
-      tone: "grey",
+      tone: "neutral",
       icon: "warning",
       word: "Couldn't write the script",
     })
     expect(displayFor("script_ready")).toMatchObject({
-      tone: "green",
+      tone: "good",
       icon: "check",
       word: "Script ready",
     })
@@ -101,7 +101,7 @@ describe("displayFor", () => {
 
   it("falls back to Unknown status for a state it doesn't know", () => {
     expect(displayFor("scripting")).toMatchObject({
-      tone: "grey",
+      tone: "neutral",
       icon: "question",
       word: "Unknown status",
     })

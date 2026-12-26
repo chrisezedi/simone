@@ -5,6 +5,8 @@ import { addressForPage, type Page } from "./navigation"
 type PageLinkProps = {
   page: Page
   onNavigate: (page: Page) => void
+  /** This is the page already open. */
+  isCurrent?: boolean
   className?: string
   children: ReactNode
 }
@@ -16,6 +18,7 @@ type PageLinkProps = {
 export function PageLink({
   page,
   onNavigate,
+  isCurrent = false,
   className,
   children,
 }: PageLinkProps) {
@@ -35,6 +38,7 @@ export function PageLink({
         window.location.search
       )}
       onClick={open}
+      aria-current={isCurrent ? "page" : undefined}
       className={className}
     >
       {children}

@@ -18,6 +18,7 @@ export function VideoButton({ briefId, action }: VideoButtonProps) {
   return (
     <CardActionButton
       label={action}
+      look="next step"
       send={() => postMakeVideo(briefId)}
       failureMessage={makeVideoFailureMessage}
       isRefusal={(error) => error instanceof VideoRefusedError}

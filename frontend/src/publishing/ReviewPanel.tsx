@@ -78,7 +78,7 @@ export function ReviewPanel({
           ref={heading}
           tabIndex={-1}
           data-review-heading
-          className="font-serif text-lg leading-snug font-medium text-ink outline-none"
+          className="text-lg leading-snug font-semibold text-ink outline-none"
         >
           Review post
         </SheetTitle>
@@ -116,8 +116,8 @@ export function ReviewPanel({
           aria-label="Loading the post"
           className="flex flex-col gap-3 px-4 pb-6"
         >
-          <Skeleton className="h-8 w-full bg-surface motion-reduce:animate-none" />
-          <Skeleton className="h-32 w-full bg-surface motion-reduce:animate-none" />
+          <Skeleton className="h-8 w-full bg-quiet-grey-strong motion-reduce:animate-none" />
+          <Skeleton className="h-32 w-full bg-quiet-grey-strong motion-reduce:animate-none" />
         </div>
       )}
     </>

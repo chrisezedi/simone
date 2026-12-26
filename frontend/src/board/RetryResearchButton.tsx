@@ -18,6 +18,7 @@ export function RetryResearchButton({ briefId }: RetryResearchButtonProps) {
   return (
     <CardActionButton
       label="Retry"
+      look="next step"
       send={() => postRetryResearch(briefId)}
       failureMessage={retryResearchFailureMessage}
       isRefusal={(error) => error instanceof RetryResearchRefusedError}

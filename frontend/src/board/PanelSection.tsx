@@ -14,7 +14,7 @@ export function Section({
     <section className="flex flex-col gap-2.5">
       <h3
         id={labelId}
-        className="font-serif text-base leading-snug font-medium text-ink"
+        className="text-base leading-snug font-semibold text-ink"
       >
         {title}
       </h3>

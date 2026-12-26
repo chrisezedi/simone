@@ -34,7 +34,6 @@ export function AddTopicButton({
       variant={variant}
       onClick={onClick}
       disabled={!canAddTopic(board)}
-      className="h-9 gap-1.5 px-3.5"
     >
       <Plus aria-hidden="true" />
       Add topic
@@ -149,7 +148,7 @@ export function AddTopicDialog({ open, onOpenChange }: AddTopicDialogProps) {
             )}
             <p className="text-xs text-ink-soft">{running} running now</p>
           </div>
-          <DialogFooter className="bg-paper">
+          <DialogFooter className="bg-quiet-grey">
             <Button type="submit" disabled={!canSend}>
               {sending ? (
                 <>

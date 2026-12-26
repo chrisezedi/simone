@@ -151,7 +151,7 @@ export function PostDraftFields({
                   saver.change("privacy", choice.value)
                   void saver.flush()
                 }}
-                className="size-4 accent-ink"
+                className="size-4 accent-brand-ink"
               />
               {choice.label}
             </label>

@@ -1,14 +1,18 @@
 import type { CardOut, CardStep } from "@/api/generated"
 
 /**
- * The one place a card's state becomes a colour, an icon and words (spec, "State mapping, in one
- * place"). The backend decides every state (ADR 0013); nothing here works one out.
+ * The one place a card's state becomes a tone, an icon and words (spec, "State mapping, in one
+ * place"); StateBadge.tsx gives each tone its colour. The backend decides every state (ADR 0013); nothing here works one out.
  */
 
 export type CardState = CardOut["state"]
 export type CardColumn = CardOut["column"]
 
-export type Tone = "orange" | "red" | "grey" | "green"
+/**
+ * What a state's colour says. "failed" is only for research that failed its checks; work that
+ * couldn't finish (research, a script, a video) is "neutral".
+ */
+export type Tone = "working" | "failed" | "neutral" | "good"
 export type IconName = "spinner" | "cross" | "warning" | "check" | "question"
 
 export type StateDisplay = {
@@ -24,74 +28,74 @@ export type StateDisplay = {
 // has a row.
 const STATE_DISPLAY: Record<CardState, StateDisplay> = {
   running: {
-    tone: "orange",
+    tone: "working",
     icon: "spinner",
     word: "Running",
     spoken: "running",
   },
   failed_checks: {
-    tone: "red",
+    tone: "failed",
     icon: "cross",
     word: "Failed checks",
     spoken: "failed checks",
   },
   couldnt_finish: {
-    tone: "grey",
+    tone: "neutral",
     icon: "warning",
     word: "Couldn't finish",
     spoken: "couldn't finish",
   },
-  ready: { tone: "green", icon: "check", word: "Ready", spoken: "ready" },
+  ready: { tone: "good", icon: "check", word: "Ready", spoken: "ready" },
   writing_script: {
-    tone: "orange",
+    tone: "working",
     icon: "spinner",
     word: "Writing script…",
     spoken: "writing the script",
   },
   script_failed: {
-    tone: "grey",
+    tone: "neutral",
     icon: "warning",
     word: "Couldn't write the script",
     spoken: "couldn't write the script",
   },
   script_ready: {
-    tone: "green",
+    tone: "good",
     icon: "check",
     word: "Script ready",
     spoken: "script ready",
   },
   waiting_for_video: {
-    tone: "orange",
+    tone: "working",
     icon: "spinner",
     word: "Waiting for another video…",
     spoken: "waiting for another video",
   },
   making_video: {
-    tone: "orange",
+    tone: "working",
     icon: "spinner",
     word: "Making video",
     spoken: "making the video",
   },
   stopping_video: {
-    tone: "orange",
+    tone: "working",
     icon: "spinner",
     word: "Stopping…",
     spoken: "stopping the video",
   },
   video_failed: {
-    tone: "grey",
+    tone: "neutral",
     icon: "warning",
     word: "Video failed",
     spoken: "video failed",
   },
   video_ready: {
-    tone: "green",
+    tone: "good",
     icon: "check",
     word: "Video ready",
     spoken: "video ready",
   },
   video_missing: {
-    tone: "grey",
+    tone: "neutral",
     icon: "warning",
     word: "Video file missing",
     spoken: "video file missing",
@@ -99,7 +103,7 @@ const STATE_DISPLAY: Record<CardState, StateDisplay> = {
 }
 
 export const UNKNOWN_DISPLAY: StateDisplay = {
-  tone: "grey",
+  tone: "neutral",
   icon: "question",
   word: "Unknown status",
   spoken: "unknown status",

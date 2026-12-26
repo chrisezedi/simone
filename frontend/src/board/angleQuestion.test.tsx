@@ -242,7 +242,7 @@ describe("Simone's second angle", () => {
     const card = await cardFor("Tokyo trolley strike")
     expect(within(card).getByText("Simone's angle (2nd try):")).toBeTruthy()
     expect(within(card).getByText(SECOND)).toBeTruthy()
-    expect(within(card).getByText(/Searching sources/)).toBeTruthy()
+    expect(within(card).getByText("Searching sources")).toBeTruthy()
     expect(within(card).queryByText(FIRST)).toBeNull() // the first angle is the panel's
   })
 

@@ -123,7 +123,7 @@ export function OwnerNoteBox({
           className={cn(
             "text-ink",
             // An addressed note is greyed out: it has been dealt with.
-            shownAddressed && "bg-desk text-ink-soft"
+            shownAddressed && "bg-quiet-grey-strong text-ink-soft"
           )}
         />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -154,7 +154,7 @@ export function OwnerNoteBox({
               // The server clears the tick with the note, so there is nothing to tick until one is saved.
               disabled={!hasSavedNote || sending}
               onChange={(event) => saveAddressedTick(event.target.checked)}
-              className="size-4 accent-ready"
+              className="size-4 accent-brand-ink"
             />
             Addressed
           </label>

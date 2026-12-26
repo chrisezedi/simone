@@ -113,7 +113,7 @@ describe("the connection-lost bar", { timeout: 30_000 }, () => {
 
   it("disables Add topic while it shows", async () => {
     const api = serveSwitchable()
-    renderWithQuery(<Board headerActions={<AddTopicStandIn />} />)
+    renderWithQuery(<Board topBarActions={<AddTopicStandIn />} />)
     await advance(0)
     const button = () => screen.getByRole("button", { name: "Add topic" })
     expect(button()).toHaveProperty("disabled", false)

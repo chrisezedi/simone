@@ -222,10 +222,10 @@ function BriefSkeleton() {
       className="flex flex-col gap-3 px-4 pb-6"
     >
       <Skeleton className="h-4 w-24 bg-hairline motion-reduce:animate-none" />
-      <Skeleton className="h-16 w-full bg-surface motion-reduce:animate-none" />
+      <Skeleton className="h-16 w-full bg-quiet-grey-strong motion-reduce:animate-none" />
       <Skeleton className="h-4 w-20 bg-hairline motion-reduce:animate-none" />
-      <Skeleton className="h-24 w-full bg-surface motion-reduce:animate-none" />
-      <Skeleton className="h-24 w-full bg-surface motion-reduce:animate-none" />
+      <Skeleton className="h-24 w-full bg-quiet-grey-strong motion-reduce:animate-none" />
+      <Skeleton className="h-24 w-full bg-quiet-grey-strong motion-reduce:animate-none" />
     </div>
   )
 }
@@ -251,9 +251,7 @@ function BriefBody({
     <div className="flex flex-col gap-7 border-t border-hairline px-4 pt-5 pb-8">
       {angle !== null && (
         <Section title={angle.label}>
-          <p className="font-serif text-[1.0625rem] leading-snug text-ink">
-            {angle.question}
-          </p>
+          <p className="text-base leading-snug text-ink">{angle.question}</p>
           {firstAngle !== null && (
             <p className="text-sm text-ink-soft">{firstAngle}</p>
           )}
@@ -391,14 +389,14 @@ function ScriptSection({
                 <ToggleGroupItem
                   key={option.value}
                   value={option.value}
-                  className="h-7 rounded-md px-2.5 text-xs text-ink-soft hover:bg-paper hover:text-ink aria-pressed:bg-ink aria-pressed:text-white aria-pressed:hover:bg-ink aria-pressed:hover:text-white"
+                  className="h-7 rounded-md px-2.5 text-xs text-ink-soft hover:bg-quiet-grey hover:text-ink aria-pressed:bg-ink aria-pressed:text-surface aria-pressed:hover:bg-ink aria-pressed:hover:text-surface"
                 >
                   {option.label}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
             {view === "read" ? (
-              <div className="flex max-w-[65ch] flex-col gap-4 font-serif text-[1.0625rem] leading-relaxed text-ink">
+              <div className="flex max-w-[65ch] flex-col gap-4 text-base leading-relaxed text-ink">
                 {scriptParagraphs(
                   script.frames.map((frame) => frame.voiceover)
                 ).map((paragraph, index) => (
@@ -464,7 +462,7 @@ function Fact({
       <p className="text-sm text-ink">{claim.text}</p>
       {claim.checked === "unsure" && (
         <div className="flex flex-col items-start gap-1">
-          <span className="rounded-md bg-running-tint px-1.5 py-0.5 text-xs font-medium text-running-ink">
+          <span className="rounded-md bg-quiet-grey-strong px-1.5 py-0.5 text-xs font-medium text-ink">
             Unsure
           </span>
           {claim.unsure_reason !== null && (
@@ -477,7 +475,7 @@ function Fact({
       {claim.quotes.map((quote, index) => (
         <blockquote
           key={index}
-          className="border-l-2 border-hairline-strong pl-3 font-serif text-sm text-ink-soft italic"
+          className="border-l-2 border-hairline-strong pl-3 text-sm text-ink-soft"
         >
           “{quote.text}”
         </blockquote>

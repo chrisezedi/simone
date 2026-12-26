@@ -683,8 +683,8 @@ describe("the buttons beside a different channel", () => {
     const switchChannel = row.getByRole("button", {
       name: "Switch to this channel",
     })
-    expect(logInAgain.className).toContain("bg-primary")
-    expect(switchChannel.className).not.toContain("bg-primary")
+    expect(logInAgain.className).toContain("raised-main")
+    expect(switchChannel.className).not.toContain("raised-main")
   })
 })
 

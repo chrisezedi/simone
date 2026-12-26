@@ -24,9 +24,9 @@ import { CardCover } from "./CardCover"
 import { MoveToIssuesButton } from "./MoveToIssuesButton"
 import { RetryResearchButton } from "./RetryResearchButton"
 import { ScriptButton } from "./ScriptButton"
-import { StateBadge, TONE_CLASSES } from "./StateBadge"
+import { StateBadge } from "./StateBadge"
 import { StateIcon } from "./StateIcon"
-import { StepTrack } from "./StepTrack"
+import { StepProgress } from "./StepProgress"
 import { StopVideoButton } from "./StopVideoButton"
 import { secondsAsTime, startedAgo } from "./time"
 import { VideoButton } from "./VideoButton"
@@ -76,7 +76,10 @@ const QUIET_STATES: ReadonlySet<string> = new Set([
   "video_ready",
 ])
 
-/** One topic. Renders from `card` alone; the state's look comes from `displayFor`. */
+/**
+ * One topic: called a card everywhere, drawn as a row of its column with a line between rows.
+ * Renders from `card` alone; the state's look comes from `displayFor`.
+ */
 export const BoardCard = memo(function BoardCard({
   item,
   now,
@@ -102,13 +105,13 @@ export const BoardCard = memo(function BoardCard({
   const body = (
     <>
       <div className="flex items-start justify-between gap-3">
-        <h3 className="font-serif text-lg font-medium tracking-[-0.005em] text-balance break-words text-ink first-letter:uppercase">
+        <h3 className="text-[0.9375rem] leading-5 font-semibold tracking-[-0.005em] text-balance break-words text-ink first-letter:uppercase">
           {item.topic}
         </h3>
         {inProgress && (
           <StateIcon
             name={display.icon}
-            className={cn("mt-1 size-3.5", TONE_CLASSES[display.tone].icon)}
+            className="mt-0.5 size-3.5 text-progress"
           />
         )}
       </div>
@@ -122,13 +125,18 @@ export const BoardCard = memo(function BoardCard({
           <span>{question.question}</span>
         </p>
       )}
-      {showsSteps(card.state) && <StepTrack step={card.step} />}
-      {inProgress && (
-        <span className="text-xs font-medium text-ink">{badgeText(card)}</span>
+      {showsSteps(card.state) ? (
+        <StepProgress step={card.step} progressSentence={badgeText(card)} />
+      ) : (
+        inProgress && (
+          <span className="text-xs font-medium text-ink">
+            {badgeText(card)}
+          </span>
+        )
       )}
       {showsBadge && <StateBadge card={card} />}
       {showsProgressInIssues && (
-        <p className="inline-flex items-center gap-1 text-xs font-medium text-ready-ink">
+        <p className="inline-flex items-center gap-1 text-xs font-medium text-ink-soft">
           <StateIcon name="check" className="size-3.5" />
           {progressInIssues(card.state, isPosted)}
         </p>
@@ -139,13 +147,13 @@ export const BoardCard = memo(function BoardCard({
       {card.is_writing_post === true && (
         // A finished video whose post is being written; its state stays "Video ready".
         <p className="flex items-center gap-1.5 text-xs font-medium text-ink">
-          <StateIcon name="spinner" className="size-3.5 text-running" />
+          <StateIcon name="spinner" className="size-3.5 text-progress" />
           Writing post…
         </p>
       )}
       {heading !== null && (
         // The start of the owner's note; the panel shows it all, to read and edit.
-        <div className="rounded-md bg-paper px-2.5 py-2 text-xs">
+        <div className="rounded-md bg-quiet-grey px-2.5 py-2 text-xs">
           <p className="font-semibold text-ink">{heading}</p>
           <p className="line-clamp-2 break-words text-ink-muted">{card.note}</p>
         </div>
@@ -160,17 +168,20 @@ export const BoardCard = memo(function BoardCard({
       data-state={card.state}
       className={cn(
         // shrink-0: in a full column the list scrolls; the cards never squash.
-        "relative flex shrink-0 flex-col overflow-hidden rounded-[0.625rem] bg-surface text-card-foreground shadow-card",
+        "relative flex shrink-0 flex-col",
         onOpen !== undefined &&
-          "hover:shadow-card-hover has-[[data-open-card]:focus-visible]:ring-[3px] has-[[data-open-card]:focus-visible]:ring-ring motion-safe:transition-shadow motion-safe:duration-150"
+          "hover:bg-quiet-grey/70 has-[[data-open-card]:focus-visible]:inset-ring-2 has-[[data-open-card]:focus-visible]:inset-ring-ring motion-safe:transition-colors motion-safe:duration-150"
       )}
     >
-      {card.state === "video_ready" && (
-        <CardCover briefId={item.id} isReadyToPost={isReadyToPost(card)} />
-      )}
-      <div className="flex flex-col gap-2.5 px-3.5 py-3">
+      {card.state === "video_ready" && <CardCover briefId={item.id} />}
+      <div className="flex flex-col gap-2 px-3.5 py-3">
+        {isReadyToPost(card) && (
+          <p className="-mb-1 text-xs font-semibold text-brand-ink">
+            Ready to post
+          </p>
+        )}
         {onOpen === undefined ? (
-          <div className="flex flex-col gap-2.5">{body}</div>
+          <div className="flex flex-col gap-2">{body}</div>
         ) : (
           // Its ::after covers the whole card, so a click anywhere opens the panel; the card's own
           // buttons and links sit above it (z-10), beside this button and never inside it.
@@ -180,7 +191,7 @@ export const BoardCard = memo(function BoardCard({
             aria-label={label}
             aria-haspopup="dialog"
             onClick={() => onOpen(item.id)}
-            className="flex w-full flex-col gap-2.5 text-left outline-none after:absolute after:inset-0"
+            className="flex w-full flex-col gap-2 text-left outline-none after:absolute after:inset-0"
           >
             {body}
           </button>

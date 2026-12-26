@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
-import { buttonVariants } from "@/components/ui/button"
 import type { Page } from "@/navigation"
-import { PageLink } from "@/PageLink"
 import { sendThisTabTo } from "@/browserAddress"
 import { PublishFlowContext } from "@/publishing/PublishFlowContext"
 import { useCarryOnAfterLogin } from "@/publishing/useCarryOnAfterLogin"
@@ -18,7 +16,7 @@ type Showing = "topic" | "review"
 type Panel = { id: string | null; open: boolean; showing: Showing }
 
 type BoardPageProps = {
-  /** Opens another page. Without it the header has no link to Connected accounts. */
+  /** Opens another page. Without it the bar on top has no links. */
   onNavigate?: (page: Page) => void
   /** Sends this tab to Google's login. Replaced in tests, which can't leave the page. */
   sendTabTo?: (address: string) => void
@@ -112,23 +110,8 @@ export function BoardPage({
       }}
     >
       <Board
-        headerActions={
-          <div className="flex flex-wrap items-center gap-2">
-            {onNavigate !== undefined && (
-              <PageLink
-                page="connected-accounts"
-                onNavigate={onNavigate}
-                className={buttonVariants({
-                  variant: "outline",
-                  className: "h-9 border-hairline-strong bg-surface px-3.5",
-                })}
-              >
-                Connected accounts
-              </PageLink>
-            )}
-            <AddTopicButton onClick={openAddTopic} />
-          </div>
-        }
+        onNavigate={onNavigate}
+        topBarActions={<AddTopicButton onClick={openAddTopic} />}
         emptyResearchingAction={
           <AddTopicButton onClick={openAddTopic} variant="outline" />
         }

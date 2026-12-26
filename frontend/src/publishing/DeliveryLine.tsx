@@ -29,7 +29,7 @@ export function DeliveryLine({
       >
         <LoaderCircle
           aria-hidden="true"
-          className="size-3.5 text-running motion-safe:animate-spin"
+          className="size-3.5 text-progress motion-safe:animate-spin"
         />
         {`Posting to ${name}…`}
       </p>
@@ -79,7 +79,7 @@ function PostedVideo({
   )
   if (address === null)
     return (
-      <p className="text-sm font-medium text-ready-ink">
+      <p className="text-sm font-medium text-brand-ink">
         {nameAndTick}
         <span className="sr-only">(posted)</span>
       </p>
@@ -89,7 +89,7 @@ function PostedVideo({
       href={address}
       target="_blank"
       rel="noreferrer"
-      className="inline-flex items-center gap-1 text-sm font-medium text-ready-ink underline underline-offset-2"
+      className="inline-flex items-center gap-1 text-sm font-medium text-brand-ink underline underline-offset-2"
     >
       {nameAndTick}
       <span className="sr-only">(opens the video in a new tab)</span>

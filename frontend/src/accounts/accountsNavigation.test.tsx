@@ -37,12 +37,12 @@ async function goBackInTheBrowser() {
 }
 
 describe("the Connected accounts link", () => {
-  it("sits in the board's header beside Add topic", async () => {
+  it("sits in the bar on top, with Add topic", async () => {
     serveBoardAndAccounts()
     renderWithQuery(<App />)
     const addTopic = await screen.findByRole("button", { name: "Add topic" })
     const link = screen.getByRole("link", { name: "Connected accounts" })
-    expect(addTopic.parentElement).toBe(link.parentElement)
+    expect(addTopic.closest("header")).toBe(link.closest("header"))
     expect(link.getAttribute("href")).toBe("/?page=connected-accounts")
   })
 
@@ -59,7 +59,7 @@ describe("the Connected accounts link", () => {
     expect(window.location.search).toBe("?page=connected-accounts")
     expect(screen.queryByText("Honey bees")).toBeNull()
 
-    await user.click(screen.getByRole("link", { name: "Back to the board" }))
+    await user.click(screen.getByRole("link", { name: "Board" }))
     expect(await screen.findByText("Honey bees")).toBeTruthy()
     expect(window.location.search).toBe("")
     expect(
@@ -109,9 +109,7 @@ describe("the browser's Back button", () => {
     await user.click(
       await screen.findByRole("link", { name: "Connected accounts" })
     )
-    await user.click(
-      await screen.findByRole("link", { name: "Back to the board" })
-    )
+    await user.click(await screen.findByRole("link", { name: "Board" }))
     await screen.findByText("Honey bees")
     await goBackInTheBrowser()
     expect(
@@ -133,7 +131,7 @@ describe("keyboard focus", () => {
     })
     await waitFor(() => expect(document.activeElement).toBe(accountsHeading))
 
-    await user.click(screen.getByRole("link", { name: "Back to the board" }))
+    await user.click(screen.getByRole("link", { name: "Board" }))
     const boardHeading = await screen.findByRole("heading", { name: "Simone" })
     await waitFor(() => expect(document.activeElement).toBe(boardHeading))
   })

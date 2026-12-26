@@ -37,7 +37,7 @@ describe("screen readers", () => {
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)
     ).toEqual(["YouTube", "Instagram", "TikTok", "Facebook"])
-    expect(screen.getByRole("link", { name: "Back to the board" })).toBeTruthy()
+    expect(screen.getByRole("link", { name: "Board" })).toBeTruthy()
     expect(screen.getByRole("button", { name: "Connect" }).tagName).toBe(
       "BUTTON"
     )
