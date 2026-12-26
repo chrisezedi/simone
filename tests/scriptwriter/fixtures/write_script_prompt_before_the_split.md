@@ -75,6 +75,7 @@ Every example in this prompt is made up to show a shape. Never use its facts.
    - Plan all of this in `hard_words` before the narration, and then do what you planned.
    - Leave out technical detail that doesn't help answer the question.
    - Write full, natural sentences, not clipped fragments ("Turning off the lights doesn't always lower your bill", not "Lights off? Bill not necessarily lower").
+   - **Let one moment land.** Once or twice in the script, at the moment that matters most, follow a long sentence with a very short one of about six words or fewer. It is still a full sentence, and it says something worth pausing on: the surprise, or the point the story was building to. Never more than twice, or it stops working. Long: "The keeper rowed out every evening for thirty years, through storms that sank bigger boats." Short: "He never missed a night."
    - The voiceover must make full sense with the screen off: never "this much" or "from here to here".
    - Numbers should be easy to grasp: round them only if the fact's quote allows it.
 10. **Tone.** Friendly and curious, like a smart friend telling you something interesting, with a little humour where it fits. For news and politics (most `current` topics), stay neutral and straight: no jokes about the people involved, no opinions, no loaded words.
