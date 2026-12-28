@@ -3,6 +3,9 @@
 Where it sits: the board's Make video button queues the brief -> ``board_video_job`` runs **this
 job** -> the video is saved in the video library (``core.finished_video_store``).
 
+Before any step, every video prompt is fetched (and, with Langfuse, checked against the
+repository's files), and those texts are used for the whole job.
+
 The seven steps, in order (``card_steps``; the board shows "Step N of 7"):
 1. **voicing**: the narrator reads the script (reused when a checked voice is saved);
 2. **timing**: the voice's words are heard and timed, so captions and cards land on their
@@ -34,7 +37,7 @@ The seven steps, in order (``card_steps``; the board shows "Step N of 7"):
 **Running it again continues where the last run stopped.** Each saved result carries a mark of
 what it was made from (``resume_marks``), and a step reuses it only while that still fits: the
 voice and timing while the script is unchanged; the plan while the script, its timing and the
-plan prompt are; the check while the plan, script and brief are; the render while the plan,
+plan prompt's text are; the check while the plan, script and brief are; the render while the plan,
 pictures, arrows and voice are.
 Pictures and arrows are saved one card at a time, so finding pictures always runs and skips the
 cards already found.
@@ -133,10 +136,15 @@ from agents.video.video_working_folder import (
 )
 from agents.video.voicing import Narrator, saved_voice_seconds, voice_the_script
 from agents.video.word_timing import VoiceTranscriber, WordAlignment, saved_word_alignment
-from core.config import VIDEO_ATTEMPT_TIME_LIMIT_SECONDS, VIDEO_CARD_PROMPT_VERSIONS, VideoVoice
+from core.config import VIDEO_ATTEMPT_TIME_LIMIT_SECONDS, VIDEO_CARD_PROMPT_NAMES, VideoVoice
 from core.costs import metered
 from core.finished_video_store import FinishedVideoStore, SavedVideo
-from core.prompt_store import FetchedPrompt, PromptSource, PromptUnavailableError
+from core.prompt_store import (
+    FetchedPrompt,
+    PromptSource,
+    PromptUnavailableError,
+    reason_for_the_card,
+)
 from core.tracing import RunSpan, VideoTracer
 
 __all__ = [
@@ -288,6 +296,7 @@ class _CardVideoJob:
         self.ledger_path = self.folder.root / "cost-ledger.json"
         self.ledger = CostLedger(self.ledger_path, on_cost_added=self._cost_added)
         self.current_step: VideoStep = "voicing"
+        self.prompts_by_name: dict[str, FetchedPrompt] = {}  # filled before the first step
         self.cost_limit_usd = deps.cost_limit_usd  # raised by what earlier runs spent
         self.deadline = 0.0
         self.timed_out = False
@@ -334,6 +343,7 @@ class _CardVideoJob:
     # --- the steps ----------------------------------------------------------------------------
 
     def _run_steps(self, trace: RunSpan) -> VideoOutcome:
+        self.prompts_by_name = self._fetch_every_prompt()  # before anything is paid for
         voiceovers = [frame.voiceover for frame in self.script.frames]
         narration = narration_of(frames_to_film(self.script))
         voice_seconds = self._step(
@@ -509,14 +519,14 @@ class _CardVideoJob:
         self, voiceovers: list[str], timings: FrameTimings, alignment: WordAlignment
     ) -> str:
         """What a saved plan was made from: the script, its word timings (a card must run long
-        enough by them) and the plan prompt's version."""
+        enough by them) and the plan prompt's text."""
         return fingerprint_of(
             "cards",
             self.topic,
             json.dumps(voiceovers),
             timings.model_dump_json(),
             alignment.model_dump_json(),
-            str(VIDEO_CARD_PROMPT_VERSIONS[PLAN_CARDS_PROMPT_NAME]),
+            self._prompt(PLAN_CARDS_PROMPT_NAME).text,
         )
 
     def _saved_plan(self, planned_from: str) -> CardPlanAndNotes | None:
@@ -656,14 +666,22 @@ class _CardVideoJob:
             parts.extend([frame.voiceover, frame.on_screen_text])
         return "\n".join(parts)
 
+    def _fetch_every_prompt(self) -> dict[str, FetchedPrompt]:
+        """Every video prompt by name; one that can't be used fails the video."""
+        prompts_by_name: dict[str, FetchedPrompt] = {}
+        for name in VIDEO_CARD_PROMPT_NAMES:
+            try:
+                prompts_by_name[name] = self.tools.prompts.get(name)
+            except PromptUnavailableError as error:
+                logger.error("%s", error.error_detail())
+                unreadable = f"Couldn't fetch the {name} prompt from {error.looked_in}"
+                raise VideoStepError(
+                    self.current_step, reason_for_the_card(error, unreadable)
+                ) from error
+        return prompts_by_name
+
     def _prompt(self, name: str) -> FetchedPrompt:
-        try:
-            return self.tools.prompts.get_version(name, VIDEO_CARD_PROMPT_VERSIONS[name])
-        except PromptUnavailableError as error:
-            logger.error("%s", error.error_detail())
-            raise VideoStepError(
-                self.current_step, f"Couldn't fetch the {name} prompt from Langfuse"
-            ) from error
+        return self.prompts_by_name[name]
 
     # --- rendering and saving -----------------------------------------------------------------
 

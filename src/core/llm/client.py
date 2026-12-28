@@ -57,6 +57,10 @@ __all__ = [
 ]
 
 BASE_URL = "https://openrouter.ai/api/v1"
+# Stand-ins for running without Langfuse (see ``_connect_langfuse``). Port 9 on this computer:
+# nothing normally listens there.
+NO_LANGFUSE_KEY = "no-langfuse"
+NO_LANGFUSE_ADDRESS = "http://127.0.0.1:9"
 TIMEOUT_SECONDS = 120.0
 MAX_ATTEMPTS = 3
 BACKOFF_SECONDS = (1.0, 4.0)
@@ -299,6 +303,28 @@ def _user_message(text: str, images: Sequence[str]) -> ChatCompletionUserMessage
     return ChatCompletionUserMessageParam(role="user", content=parts)
 
 
+def _connect_langfuse(settings: Settings, *, tracing_enabled: bool) -> Langfuse:
+    """The Langfuse client for these settings; without keys, one that sends nothing."""
+    keys = settings.find_langfuse_keys()
+    if keys is None:
+        # The SDK has no "off" without a client: given no keys it registers none, and its OpenAI
+        # wrapper then warns about the missing key on every model call. So register a switched-off
+        # client under stand-in keys. The address leads nowhere, in case anything ever tried it.
+        return Langfuse(
+            public_key=NO_LANGFUSE_KEY,
+            secret_key=NO_LANGFUSE_KEY,
+            base_url=NO_LANGFUSE_ADDRESS,
+            tracing_enabled=False,
+        )
+    return Langfuse(
+        public_key=keys.public_key,
+        secret_key=keys.secret_key,
+        base_url=keys.base_url,
+        environment=settings.langfuse_tracing_environment,
+        tracing_enabled=tracing_enabled,
+    )
+
+
 class LLMClient:
     """Structured-output calls for the pipeline steps, with the spec's retry behaviour."""
 
@@ -316,13 +342,7 @@ class LLMClient:
         self._sleep = sleep
         # Langfuse must be initialised before the OpenAI client is created (setup order); the
         # wrapper finds it through the SDK's registry of clients.
-        self._langfuse = Langfuse(
-            public_key=settings.langfuse_public_key,
-            secret_key=settings.langfuse_secret_key,
-            base_url=settings.langfuse_base_url,
-            environment=settings.langfuse_tracing_environment,
-            tracing_enabled=tracing_enabled,
-        )
+        self._langfuse = _connect_langfuse(settings, tracing_enabled=tracing_enabled)
         # api_key is explicit so the SDK never falls back to OPENAI_API_KEY; max_retries=0
         # because this class owns every retry.
         self._openai: openai.OpenAI = OpenAI(

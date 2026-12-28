@@ -194,7 +194,7 @@ def run_metadata(
 
 @dataclass(frozen=True)
 class Consistency:
-    """How stable a judge is across repeated runs on the same items (``simone.md`` Phase 4).
+    """How stable a judge is across repeated runs on the same items.
 
     A fact **flips** when its verdicts are not all the same across the runs (pass in one, fail or
     unsure in another). Facts missing from any run (an error there) are left out and listed."""

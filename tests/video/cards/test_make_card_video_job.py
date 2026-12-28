@@ -32,13 +32,18 @@ from agents.video.video_steps import VideoStep
 from agents.video.video_working_folder import VideoWorkingFolder
 from agents.video.voice_transcript import SpokenWord, VoiceTranscript
 from agents.video.wikimedia_client import CommonsFile
-from core.config import VIDEO_VOICE, VideoVoice
+from core.config import VIDEO_CARD_PROMPT_NAMES, VIDEO_VOICE, VideoVoice
 from core.costs import add_cost
 from core.finished_video_store import LocalFolderVideoStore
 from core.llm.client import StructuredResult
 from core.llm.errors import LLMCallError, StepName
-from core.prompt_store import FetchedPrompt
+from core.prompt_store import (
+    PROMPT_DIFFERS_REASON,
+    FetchedPrompt,
+    PromptDiffersFromRepositoryError,
+)
 from core.tracing import NoopVideoTracer
+from tests.prompt_files import repo_prompt
 from tests.video.cards.test_ai_card_images import FakeImageMaker
 from tests.video.cards.test_arrow_placing import fake_crop, fake_mark
 from tests.video.cards.test_card_plan import HYDRO_LINES, good_hydro_plan, make_script, with_card
@@ -170,12 +175,18 @@ class FakeRenderer:
         output_path.write_bytes(f"VIDEO:{float(found.group(1)) + self.seconds_off}".encode())
 
 
+@dataclass
 class FakePrompts:
-    def get(self, name: str) -> FetchedPrompt:
-        raise AssertionError("the card video only uses locked versions")
+    differing_name: str | None = None  # this prompt wasn't uploaded
+    versions_and_texts: dict[str, tuple[int, str]] = field(default_factory=dict)  # overrides
+    asked: list[str] = field(default_factory=list)
 
-    def get_version(self, name: str, version: int) -> FetchedPrompt:
-        return FetchedPrompt(name=name, version=version, text=f"The {name} prompt.")
+    def get(self, name: str) -> FetchedPrompt:
+        self.asked.append(name)
+        if name == self.differing_name:
+            raise PromptDiffersFromRepositoryError(name)
+        version, text = self.versions_and_texts.get(name, (1, f"The {name} prompt."))
+        return FetchedPrompt(name=name, version=version, text=text)
 
 
 @dataclass
@@ -212,6 +223,7 @@ def three_picks() -> list[PhotoPick | LLMCallError]:
 class Setup:
     tmp_path: Path
     narrator: FakeNarrator = field(default_factory=FakeNarrator)
+    prompts: FakePrompts = field(default_factory=FakePrompts)
     transcriber: FakeTranscriber = field(default_factory=FakeTranscriber)
     llm: FakeCardLlm = field(
         default_factory=lambda: FakeCardLlm(plans=[good_hydro_plan()], picks=three_picks())
@@ -229,7 +241,7 @@ class Setup:
                 narrator=self.narrator,
                 transcriber=self.transcriber,
                 llm=self.llm,
-                prompts=FakePrompts(),
+                prompts=self.prompts,
                 renderer=self.renderer,
                 audio_mixer=self.mixer,
                 probe=fake_probe,
@@ -589,6 +601,57 @@ def test_a_failed_render_is_retried_without_planning_or_picking_again(setup: Set
     assert setup.llm.steps == []
     assert "skipped checking" in progress.events
     assert "started rendering" in progress.events
+
+
+# --- prompts ---------------------------------------------------------------------------------
+
+
+def test_every_video_prompt_is_fetched_once_and_has_a_file(setup: Setup) -> None:
+    assert setup.run().status == "ready"
+    assert setup.prompts.asked == list(VIDEO_CARD_PROMPT_NAMES)
+    assert len(VIDEO_CARD_PROMPT_NAMES) == 9
+    for name in VIDEO_CARD_PROMPT_NAMES:
+        assert repo_prompt(name)
+
+
+@pytest.mark.parametrize("differing_name", VIDEO_CARD_PROMPT_NAMES)
+def test_one_prompt_not_uploaded_stops_the_video_before_anything_is_paid_for(
+    setup: Setup, differing_name: str
+) -> None:
+    setup.prompts.differing_name = differing_name
+    progress = RecordedProgress()
+    outcome = setup.run(progress)
+    assert (outcome.status, outcome.failed_step) == ("failed", "voicing")
+    assert outcome.reason == PROMPT_DIFFERS_REASON
+    assert progress.events == []
+    assert setup.narrator.texts == []
+    assert setup.llm.steps == []
+    assert outcome.total_usd == 0
+
+
+def fail_at_rendering_then_allow_a_resume(setup: Setup) -> RecordedProgress:
+    """A first run that fails at rendering, so the next run resumes with the plan's mark."""
+    setup.renderer.seconds_off = 5.0
+    assert setup.run().failed_step == "rendering"
+    setup.renderer.seconds_off = 0.0
+    return RecordedProgress()
+
+
+def test_a_saved_plan_is_reused_when_the_prompt_has_a_new_number_but_the_same_text(
+    setup: Setup,
+) -> None:
+    progress = fail_at_rendering_then_allow_a_resume(setup)
+    setup.prompts.versions_and_texts = {"video/plan_cards": (7, "The video/plan_cards prompt.")}
+    assert setup.run(progress).status == "ready"
+    assert "skipped planning" in progress.events
+
+
+def test_an_edited_plan_prompt_plans_the_cards_again(setup: Setup) -> None:
+    progress = fail_at_rendering_then_allow_a_resume(setup)
+    setup.prompts.versions_and_texts = {"video/plan_cards": (1, "An edited prompt.")}
+    setup.llm.plans = [good_hydro_plan()]
+    setup.run(progress)
+    assert "started planning" in progress.events
 
 
 # --- plan repairs ---------------------------------------------------------------------------

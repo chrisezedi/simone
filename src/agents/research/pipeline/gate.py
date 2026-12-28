@@ -91,7 +91,7 @@ class GateJudges:
 
     search: FactSearch  # Exa with the judge's own settings (JUDGE_PINS.exa)
     llm: JudgeLLM  # the pipeline's one LLM client; its pins include ``judge_true``
-    prompt: FetchedPrompt  # ``simone/judge-true`` at the locked version
+    prompt: FetchedPrompt  # ``simone/judge-true``, the tested wording
     jev: PassageAndSentenceSupport
     m3_pin: StepPin  # the factual judge's model and provider, recorded on every M3 row
     jev_model: str = JEV_MODEL

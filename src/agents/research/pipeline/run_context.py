@@ -10,7 +10,6 @@ from agents.research.evals.judges.factual_accuracy import JUDGE_TRUE_PROMPT
 from agents.research.pipeline.gate import GateFactory, GateJudges
 from agents.research.pipeline.llm_protocol import StructuredLLM
 from agents.research.pipeline.search_stage import SearchProvider
-from core.config import JUDGE_TRUE_PROMPT_VERSION
 from core.db.briefs_repo import Origin, Pins, TopicType
 from core.db.connection import SessionFactory
 from core.prompt_store import (
@@ -37,7 +36,7 @@ class PipelineDeps:
     sessions: SessionFactory
     clock: Callable[[], datetime]
     pins: Pins
-    prompts: PromptSource  # Langfuse prompt management; no local fallback
+    prompts: PromptSource  # Langfuse, or the prompt files with local prompts on
     gate: GateFactory  # the judges an API brief's gate runs, given the fetched judge prompt
     tracer: Tracer = field(default_factory=NoopTracer)
     # The final save is retried once after a database blip, this long after the failure.
@@ -79,12 +78,9 @@ def fetch_run_prompts(deps: PipelineDeps, origin: Origin | None) -> RunPrompts:
         cross_check=deps.prompts.get(CROSS_CHECK_PROMPT),
         reflect=deps.prompts.get(REFLECT_PROMPT),
         revise=deps.prompts.get(REVISE_FOR_MAIN_ANSWER_PROMPT),
-        # The gate's judge prompt, by the version locked in code (ADR 0012), never by label.
-        judge=(
-            deps.prompts.get_version(JUDGE_TRUE_PROMPT, JUDGE_TRUE_PROMPT_VERSION)
-            if origin == "api"
-            else None
-        ),
+        # The gate's judge. Its wording is the repository file's, which a test holds to the
+        # tested wording (ADR 0012), so Langfuse's version number doesn't matter.
+        judge=deps.prompts.get(JUDGE_TRUE_PROMPT) if origin == "api" else None,
     )
 
 

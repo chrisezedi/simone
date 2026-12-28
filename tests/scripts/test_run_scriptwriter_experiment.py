@@ -1,7 +1,7 @@
-"""The run_scriptwriter_experiment command: push the prompt, write the scripts, build the page.
+"""The run_scriptwriter_experiment command: write the scripts, build the page.
 
 Every service is a fake, built from the fakes of the three commands this one joins together
-(``push_prompts``, ``run_scriptwriter`` and ``build_scriptwriter_review_page``), so nothing here
+(``run_scriptwriter`` and ``build_scriptwriter_review_page``), so nothing here
 touches the network or a paid model. The clock is a fake too: sleeping moves it on at once.
 """
 
@@ -25,7 +25,6 @@ from tests.scripts.test_build_scriptwriter_review_page import (
 from tests.scriptwriter.small_script_prompts import (
     SCRIPT_PROMPT_FILES,
     SCRIPT_PROMPTS_IN_PRODUCTION,
-    WHY_STORY_TEXT,
 )
 from tests.scriptwriter.test_review_page_data import (
     RUN_METADATA,
@@ -114,11 +113,8 @@ def receive_one_more_brief(review_page_langfuse: FakeReviewPageLangfuse) -> None
 class FakeServices:
     """Everything the command connects to, with the order in which things happened."""
 
-    # One fake for both pushing and fetching prompts, so a pushed prompt is what the run reads.
     prompt_langfuse: FakePromptLangfuse = field(
-        default_factory=lambda: FakePromptLangfuse(
-            live={**SCRIPT_PROMPTS_IN_PRODUCTION, "scriptwriter/why_story": (2, "an older story")}
-        )
+        default_factory=lambda: FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION)
     )
     experiment_langfuse: FakeExperimentLangfuse = field(
         default_factory=lambda: langfuse_with_dataset(two_briefs())
@@ -129,15 +125,16 @@ class FakeServices:
     )
     clock: FakeClock = field(default_factory=FakeClock)
     events: list[str] = field(default_factory=list)
+    use_local_prompts: bool = False
 
     def connect(self) -> ExperimentConnections:
         return ExperimentConnections(
-            prompt_sync_client=self.prompt_langfuse,
             scriptwriter_connections=ScriptwriterConnections(
                 llm_client=self.llm_client,
                 langfuse_client=self.experiment_langfuse,
                 prompt_fetcher=self.prompt_langfuse,
                 send_pending_traces_to_langfuse=self.record_traces_sent,
+                use_local_prompts=self.use_local_prompts,
             ),
             review_page_connections=ReviewPageConnections(
                 langfuse_client=self.review_page_langfuse,
@@ -172,7 +169,7 @@ def run_command(arguments: list[str], services: FakeServices) -> int:
         arguments,
         connect=services.connect,
         clock=services.clock.as_clock(),
-        commit_message=lambda: COMMIT_MESSAGE,
+        describe_git_commit=lambda: COMMIT_MESSAGE,
     )
 
 
@@ -203,7 +200,7 @@ def printed_lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
 def test_a_missing_or_blank_name_or_a_bad_limit_exits_1_without_connecting(
     arguments: list[str],
 ) -> None:
-    exit_code = main(arguments, connect=never_connected, commit_message=lambda: COMMIT_MESSAGE)
+    exit_code = main(arguments, connect=never_connected, describe_git_commit=lambda: COMMIT_MESSAGE)
 
     assert exit_code == 1
 
@@ -212,57 +209,44 @@ def test_help_exits_0() -> None:
     assert main(["--help"], connect=never_connected) == 0
 
 
-# --- step 1: pushing the scriptwriter prompt ----------------------------------------------------
+# --- the prompts: never uploaded ----------------------------------------------------------------
 
 
-def test_only_the_scriptwriter_prompt_is_pushed_never_simones(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    services = FakeServices()
-
-    exit_code = run_command(["--name", RUN_LABEL], services)
-
-    assert exit_code == 0
-    pushed_prompts = [
-        (created_prompt.name, created_prompt.prompt, created_prompt.commit_message)
-        for created_prompt in services.prompt_langfuse.created
-    ]
-    assert pushed_prompts == [("scriptwriter/why_story", WHY_STORY_TEXT, COMMIT_MESSAGE)]
-    printed = capsys.readouterr().out
-    assert "scriptwriter/why_story: pushed v3" in printed
-    assert "simone/" not in printed
-
-
-def test_an_unchanged_prompt_is_reported_and_the_run_goes_on(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    services = FakeServices(prompt_langfuse=FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION))
-
-    exit_code = run_command(["--name", RUN_LABEL], services)
-
-    assert exit_code == 0
-    assert services.prompt_langfuse.created == []
-    assert "scriptwriter/script_rules: unchanged v4" in capsys.readouterr().out
-    assert len(services.experiment_langfuse.experiment_calls) == 1
-
-
-def test_a_failed_push_stops_everything_before_any_model_call(
+def test_a_prompt_that_differs_stops_at_step_1_and_nothing_is_uploaded(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = FakeServices(
-        prompt_langfuse=FakePromptLangfuse(create_error=ConnectionError("refused"))
+        prompt_langfuse=FakePromptLangfuse(
+            live={**SCRIPT_PROMPTS_IN_PRODUCTION, "scriptwriter/why_story": (2, "older")}
+        )
     )
 
     exit_code = run_command(["--name", RUN_LABEL], services)
 
     assert exit_code == 2
     printed = capsys.readouterr().out
-    assert "Stopped at step 1 of 3 (pushing the scriptwriter prompt): ConnectionError" in printed
-    assert "refused" not in printed  # an error's own message could hold a response body
-    assert services.experiment_langfuse.experiment_calls == []
+    assert "Stopped at step 1 of 2 (writing scripts): couldn't start: " in printed
+    assert "scriptwriter/why_story" in printed
+    assert services.prompt_langfuse.created == []
     assert services.llm_client.system_messages == []
     assert not PAGE_PATH.exists()
     assert services.events == ["traces sent"]
+
+
+def test_with_local_prompts_the_edited_files_run_and_nothing_is_uploaded(
+    prompts_folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (prompts_folder / "scriptwriter" / "why_story.md").write_text("Edited.", encoding="utf-8")
+    services = FakeServices(use_local_prompts=True)
+
+    assert run_command(["--name", RUN_LABEL], services) == 0
+
+    printed = capsys.readouterr().out
+    assert f"Running on the local prompt files (commit {COMMIT_MESSAGE})." in printed
+    metadata = services.experiment_langfuse.experiment_calls[0].metadata
+    assert metadata is not None and metadata["prompt_source"] == "local files"
+    assert services.prompt_langfuse.fetches == []
+    assert services.prompt_langfuse.created == []
 
 
 def test_missing_settings_exit_2_before_anything_is_pushed(
@@ -272,7 +256,7 @@ def test_missing_settings_exit_2_before_anything_is_pushed(
         raise ConfigError("missing required environment variable OPENROUTER_API_KEY")
 
     exit_code = main(
-        ["--name", RUN_LABEL], connect=settings_missing, commit_message=lambda: COMMIT_MESSAGE
+        ["--name", RUN_LABEL], connect=settings_missing, describe_git_commit=lambda: COMMIT_MESSAGE
     )
 
     assert exit_code == 2
@@ -282,7 +266,7 @@ def test_missing_settings_exit_2_before_anything_is_pushed(
     )
 
 
-# --- step 2: writing the scripts ----------------------------------------------------------------
+# --- step 1: writing the scripts ----------------------------------------------------------------
 
 
 def test_each_brief_is_written_and_the_run_is_summed_up_on_one_line(
@@ -314,7 +298,7 @@ def test_a_limit_is_passed_to_the_run_and_the_wait_is_only_for_that_many_briefs(
     assert "Found 1 of 1 briefs" in capsys.readouterr().out
 
 
-def test_a_missing_dataset_stops_the_run_at_step_2_before_any_model_call(
+def test_a_missing_dataset_stops_the_run_at_step_1_before_any_model_call(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = FakeServices(experiment_langfuse=FakeExperimentLangfuse())
@@ -323,7 +307,7 @@ def test_a_missing_dataset_stops_the_run_at_step_2_before_any_model_call(
 
     assert exit_code == 2
     assert (
-        "Stopped at step 2 of 3 (writing scripts): couldn't start: dataset scriptwriter/v2/dev "
+        "Stopped at step 1 of 2 (writing scripts): couldn't start: dataset scriptwriter/v2/dev "
         "not found in Langfuse"
     ) in capsys.readouterr().out
     assert services.llm_client.system_messages == []
@@ -372,7 +356,7 @@ def test_dataset_stress_test_writes_the_scripts_and_builds_the_page_on_that_data
     assert f"Wrote {PAGE_PATH} · Found 2 of 2 briefs" in capsys.readouterr().out
 
 
-# --- step 3: building the review page -----------------------------------------------------------
+# --- step 2: building the review page -----------------------------------------------------------
 
 
 def test_the_page_is_built_for_the_full_run_name_not_a_newer_run_with_the_same_label(
@@ -397,7 +381,7 @@ def test_the_page_is_built_for_the_full_run_name_not_a_newer_run_with_the_same_l
     assert "Warning" not in printed
 
 
-def test_a_page_that_cannot_be_written_stops_at_step_3_with_exit_2(
+def test_a_page_that_cannot_be_written_stops_at_step_2_with_exit_2(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     Path("reviews").write_text("a file where the reviews folder should be", encoding="utf-8")
@@ -406,7 +390,7 @@ def test_a_page_that_cannot_be_written_stops_at_step_3_with_exit_2(
 
     assert exit_code == 2
     assert (
-        "Stopped at step 3 of 3 (building the review page): Langfuse or unexpected error"
+        "Stopped at step 2 of 2 (building the review page): Langfuse or unexpected error"
         in capsys.readouterr().out
     )
 
@@ -477,14 +461,14 @@ def test_after_90_seconds_the_page_is_built_with_the_briefs_found_and_a_warning(
     assert f"build_scriptwriter_review_page '{FULL_RUN_NAME}'" in printed
 
 
-def test_a_run_langfuse_never_lists_stops_at_step_3(capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_run_langfuse_never_lists_stops_at_step_2(capsys: pytest.CaptureFixture[str]) -> None:
     services = FakeServices(review_page_langfuse=make_review_page_langfuse([], []))
 
     exit_code = run_command(["--name", RUN_LABEL], services)
 
     assert exit_code == 2
     assert (
-        "Stopped at step 3 of 3 (building the review page): no scriptwriter run named "
+        "Stopped at step 2 of 2 (building the review page): no scriptwriter run named "
         f"'{FULL_RUN_NAME}'"
     ) in capsys.readouterr().out
     assert not PAGE_PATH.exists()
@@ -493,7 +477,7 @@ def test_a_run_langfuse_never_lists_stops_at_step_3(capsys: pytest.CaptureFixtur
 # --- the log ------------------------------------------------------------------------------------
 
 
-def test_the_log_shows_the_three_step_headers_in_order_with_times_and_the_total_time(
+def test_the_log_shows_the_two_step_headers_in_order_with_times_and_the_total_time(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = FakeServices()
@@ -501,16 +485,15 @@ def test_the_log_shows_the_three_step_headers_in_order_with_times_and_the_total_
     assert run_command(["--name", RUN_LABEL], services) == 0
 
     lines = printed_lines(capsys)
-    step_headers = [line for line in lines if "/3]" in line]
+    step_headers = [line for line in lines if "/2]" in line]
     assert step_headers == [
-        "14:30:00  [1/3] Pushing the scriptwriter prompt …",
-        "14:30:00  [2/3] Running the scriptwriter experiment …",
-        "14:30:00  [3/3] Building the review page …",
+        "14:30:00  [1/2] Running the scriptwriter experiment …",
+        "14:30:00  [2/2] Building the review page …",
     ]
     assert lines[-1] == "14:30:00  Done in 0s"
 
 
-def test_step_2_sums_up_the_code_checks_under_the_run_line(
+def test_step_1_sums_up_the_code_checks_under_the_run_line(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     exit_code = run_command(["--name", RUN_LABEL], FakeServices())
@@ -525,5 +508,5 @@ def test_step_2_sums_up_the_code_checks_under_the_run_line(
         "on_screen_text_is_short",
     ):
         assert check_name in printed
-    # The check lines come after the run's own summary line, inside step 2.
-    assert printed.index("2 ok, 0 failed") < printed.index("Checks (") < printed.index("[3/3]")
+    # The check lines come after the run's own summary line, inside step 1.
+    assert printed.index("2 ok, 0 failed") < printed.index("Checks (") < printed.index("[2/2]")

@@ -5,7 +5,8 @@ Where it sits in the flow: brief → model input → script → storyboard markd
 
 The three checks, in the order the run command makes them:
 1. the scriptwriter's prompt files match the ``production`` prompts in Langfuse;
-2. those prompts are fetched, once, and the same versions are used for every brief;
+2. those prompts are fetched, once, and the same versions are used for every brief
+   (with local prompts on, checks 1 and 2 are replaced by reading the files, once);
 3. the chosen dataset exists and isn't empty.
 They cost nothing and are the likeliest to fail, so they all run before any paid model call.
 The prompt is checked before the dataset is read, so a stale prompt never starts a paid run.
@@ -24,19 +25,19 @@ from agents.scriptwriter.run_on_dataset import (
     ScriptwriterLangfuseClient,
 )
 from agents.scriptwriter.script_prompt import ScriptPromptParts, fetch_script_prompt_parts
+from core.local_prompt_source import LocalPromptSource
 from core.prompt_store import (
     LangfusePromptSource,
     PromptFetcher,
     PromptUnavailableError,
 )
 from core.prompt_sync import (
-    PUSH_PROMPTS_COMMAND,
     SCRIPTWRITER_AGENT_NAME,
+    UPLOAD_OR_USE_LOCAL_PROMPTS,
     PromptSyncError,
     list_agent_prompts_differing_from_production,
 )
 
-PUSH_PROMPTS_FIRST = f"Run `{PUSH_PROMPTS_COMMAND}` first."
 # How to create each dataset a run can use, for when it's missing (ADR 0023, ADR 0026).
 CREATE_RUN_DATASET_COMMAND = (
     "uv run --env-file .env python -m scripts.create_scriptwriter_dataset_v2 --apply"
@@ -76,7 +77,7 @@ def check_scriptwriter_prompt_matches_production(
     if differing_prompt_names:
         raise ScriptwriterStartupError(
             "prompt files differ from Langfuse production: "
-            f"{', '.join(differing_prompt_names)}. {PUSH_PROMPTS_FIRST}"
+            f"{', '.join(differing_prompt_names)}. {UPLOAD_OR_USE_LOCAL_PROMPTS}"
         )
 
 
@@ -86,6 +87,14 @@ def fetch_script_prompt_parts_for_run(prompt_fetcher: PromptFetcher) -> ScriptPr
         return fetch_script_prompt_parts(LangfusePromptSource(prompt_fetcher))
     except PromptUnavailableError as prompt_error:
         raise ScriptwriterStartupError(prompt_error.error_detail()) from None
+
+
+def fetch_script_prompt_parts_from_files(prompts_folder: Path) -> ScriptPromptParts:
+    """The scriptwriter prompt files as they are on this branch, for a run with local prompts."""
+    try:
+        return fetch_script_prompt_parts(LocalPromptSource(prompts_folder))
+    except (PromptSyncError, PromptUnavailableError) as prompt_error:
+        raise ScriptwriterStartupError(str(prompt_error)) from None
 
 
 @dataclass(frozen=True)

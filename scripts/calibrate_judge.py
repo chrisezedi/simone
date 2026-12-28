@@ -10,7 +10,7 @@ the owner's grades.
     ... --briefs 1 15     only the facts of these briefs (a quick trial)
     ... --model anthropic/claude-opus-5.5     try another model for the factual-accuracy judge
     ... --prompt-version 2     calibrate a candidate simone/judge-true version (default: the
-        version locked in code, JUDGE_TRUE_PROMPT_VERSION, which is what the gate runs)
+        version locked in code, JUDGE_TRUE_PROMPT_VERSION: the same wording the gate runs)
     ... --repeat 3     judge repetitions: run it 3 times (<name>-run1, -run2, -run3), then report
         how often each fact's verdict changed between runs (the flip rate)
 
@@ -30,6 +30,7 @@ import asyncio
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from langfuse import Evaluation, Langfuse
 from langfuse.api import DatasetItem, NotFoundError
@@ -67,7 +68,6 @@ from core.llm.client import LLMClient
 from core.prompt_store import (
     FetchedPrompt,
     LangfusePromptSource,
-    PromptSource,
     PromptUnavailableError,
 )
 from scripts.load_topics import langfuse_from_env
@@ -134,7 +134,13 @@ def _task(run: Callable[[object], JudgeOutput]) -> TaskFunction:
     return task
 
 
-def fetch_judge_prompt(source: PromptSource, version: int) -> FetchedPrompt:
+class ExactVersionPromptSource(Protocol):
+    """Fetches a prompt by its version number (``LangfusePromptSource`` does)."""
+
+    def get_version(self, name: str, version: int) -> FetchedPrompt: ...
+
+
+def fetch_judge_prompt(source: ExactVersionPromptSource, version: int) -> FetchedPrompt:
     """Exactly this ``simone/judge-true`` version (ADR 0012), never the ``production`` label."""
     try:
         return source.get_version(JUDGE_TRUE_PROMPT, version)
@@ -387,7 +393,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=JUDGE_TRUE_PROMPT_VERSION,
         help=(
             "the simone/judge-true version to calibrate (default: the locked version, "
-            f"{JUDGE_TRUE_PROMPT_VERSION}, which the gate runs)"
+            f"{JUDGE_TRUE_PROMPT_VERSION}, with the same wording the gate runs)"
         ),
     )
     parser.add_argument(

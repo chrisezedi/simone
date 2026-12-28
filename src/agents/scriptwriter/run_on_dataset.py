@@ -25,7 +25,7 @@ Why the task looks the way it does:
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -184,6 +184,7 @@ def run_scriptwriter_on_dataset(
     llm_client: ScriptwriterLLMClient,
     prompt_parts: ScriptPromptParts,
     on_brief_finished: Callable[[BriefOutcome], None],
+    extra_run_metadata: Mapping[str, str] | None = None,
 ) -> ScriptwriterRunSummary:
     """Write a script for each given dataset item, as one Langfuse experiment named ``run_name``.
 
@@ -193,7 +194,8 @@ def run_scriptwriter_on_dataset(
     ``dataset_brief_count`` is how many briefs the whole dataset has; the run's details say
     "1 of 15" for a trial run on fewer, so it isn't mistaken for a full run.
     ``on_brief_finished`` is called once for each brief as soon as it finishes; if it raises,
-    the error is logged and the run goes on.
+    the error is logged and the run goes on. ``extra_run_metadata`` is added to the run's
+    Langfuse metadata.
     """
     brief_outcomes: list[BriefOutcome] = []
 
@@ -215,6 +217,7 @@ def run_scriptwriter_on_dataset(
         briefs_run_count=len(dataset_items_to_run),
         dataset_brief_count=dataset_brief_count,
     )
+    run_metadata.update(extra_run_metadata or {})
     finished_experiment = start_langfuse_experiment(
         langfuse_client,
         run_name,

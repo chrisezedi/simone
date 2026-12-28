@@ -7,15 +7,19 @@
 
     --judge           the judge to test (required)
     --set N           the test set to run on (default: the highest set number of this judge)
-    --prompt-version  the judge prompt version (default: its production version, after the push)
+    --prompt-version  the judge prompt version (default: its production version)
     --model           an OpenRouter model ID to try instead of the judge's pin
     --name            a label for the run (default: the date and time); Langfuse adds a timestamp
     --final           run the final check (five runs) instead of one improving run
 
-Before anything is paid for, in this order: the settings; the judges' prompt files are pushed
-(only ``prompts/scriptwriter-judges/``, never Simone's or the scriptwriter's; an unchanged
-prompt is left as it is); the prompt version is fetched; the test set is fetched and every item
-read; the Langfuse project is read for the trace links.
+Before anything is paid for, in this order: the settings; the judges' prompt files must match
+Langfuse ``production`` (only ``prompts/scriptwriter-judges/`` is read; this check is skipped
+with ``--prompt-version``); the prompt is fetched; the test set is fetched and every item read; the
+Langfuse project is read for the trace links. Nothing is ever uploaded.
+
+With ``SIMONE_USE_LOCAL_PROMPTS=true`` the judge's prompt file on this branch is tested instead,
+and the run's metadata says so. ``--final`` and ``--prompt-version`` are then refused: only a
+wording that is in Langfuse can lock a judge.
 
 Then the judge runs once on every script of the set, as one Langfuse experiment on the set's
 dataset (``agents.scriptwriter.judge_test_run``): each item gets ``verdict`` and ``agreement``
@@ -41,7 +45,7 @@ check ran and the judge is not trusted, or is trusted only on few fails.
 
 import argparse
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
@@ -79,18 +83,29 @@ from core.config import (
     SCRIPT_JUDGE_PINS,
     ConfigError,
     load_settings_from_env,
+    require_langfuse_keys,
 )
 from core.costs import metered
 from core.db.briefs_repo import Pins, StepPin
 from core.llm.client import LLMClient
+from core.local_prompt_source import LocalPromptSource
 from core.prompt_store import (
     FetchedPrompt,
     LangfusePromptSource,
+    PromptFetcher,
     PromptUnavailableError,
 )
-from core.prompt_sync import PromptSyncClient, PushResult, push, read_agent_prompt_files
+from core.prompt_sync import (
+    UPLOAD_OR_USE_LOCAL_PROMPTS,
+    PromptSyncError,
+    list_agent_prompts_differing_from_production,
+)
 from scripts.build_scriptwriter_review_page import LangfuseProjectsApi
-from scripts.push_prompts import PROMPTS_FOLDER, describe_push_failure, git_commit_message
+from scripts.local_prompt_run_record import (
+    build_local_prompt_run_metadata,
+    local_prompts_notice,
+)
+from scripts.push_prompts import PROMPTS_FOLDER, describe_current_git_commit
 from scripts.run_scriptwriter import default_run_name
 
 # The judges' prompt files are in prompts/scriptwriter-judges/, named scriptwriter-judges/<x>.
@@ -124,8 +139,8 @@ class JudgeTestLangfuseApi(Protocol):
     def projects(self) -> LangfuseProjectsApi: ...
 
 
-class JudgeTestLangfuseClient(ScriptwriterLangfuseClient, PromptSyncClient, Protocol):
-    """The one Langfuse client: pushing and fetching prompts, the set, and the experiment."""
+class JudgeTestLangfuseClient(ScriptwriterLangfuseClient, PromptFetcher, Protocol):
+    """The one Langfuse client: fetching prompts, the set, and the experiment."""
 
     @property
     def api(self) -> JudgeTestLangfuseApi: ...
@@ -144,18 +159,21 @@ class JudgeTestConnections:
     langfuse_base_url: str
     # The Langfuse client sends traces in the background; this sends any still waiting.
     send_pending_traces_to_langfuse: Callable[[], None]
+    use_local_prompts: bool = False  # test the prompt file instead of Langfuse's prompt
 
 
 def connect_to_services(judge_pins: Pins) -> JudgeTestConnections:
     """Read the settings and build the clients with these pins. Makes no network call."""
     settings = load_settings_from_env()
+    keys = require_langfuse_keys(settings)
     # Tracing on, so each judge call shows under its item with its own step, model and cost.
     llm_client = LLMClient(settings, judge_pins, tracing_enabled=True)
     return JudgeTestConnections(
         llm_client=llm_client,
         langfuse_client=llm_client.langfuse,
-        langfuse_base_url=settings.langfuse_base_url,
+        langfuse_base_url=keys.base_url,
         send_pending_traces_to_langfuse=llm_client.flush,
+        use_local_prompts=settings.use_local_prompts,
     )
 
 
@@ -195,6 +213,8 @@ class ReadyJudgeTest:
     dataset_items: list[DatasetItem]
     set_items: list[NumberedSetItem]
     langfuse_trace_url_for: LangfuseTraceUrlBuilder
+    # What a run on the local prompt file adds to its metadata; empty with Langfuse.
+    local_prompt_run_metadata: Mapping[str, str]
 
 
 # --- the command ----------------------------------------------------------------------------------
@@ -204,7 +224,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     connect: Callable[[Pins], JudgeTestConnections] = connect_to_services,
-    commit_message: Callable[[], str] = git_commit_message,
+    describe_git_commit: Callable[[], str] = describe_current_git_commit,
     now: Callable[[], datetime] = datetime.now,
 ) -> int:
     """Run the command and return its exit code (see the module docstring)."""
@@ -222,7 +242,7 @@ def main(
         print(f"Couldn't start: unexpected error ({type(error).__name__})")
         return 2
     try:
-        return prepare_then_run(connections, options, judge_pins, commit_message)
+        return prepare_then_run(connections, options, judge_pins, describe_git_commit)
     finally:
         # Whatever happened, send the traces still waiting, so no judge call's trace is lost.
         connections.send_pending_traces_to_langfuse()
@@ -232,10 +252,10 @@ def prepare_then_run(
     connections: JudgeTestConnections,
     options: JudgeTestOptions,
     judge_pins: Pins,
-    commit_message: Callable[[], str],
+    describe_git_commit: Callable[[], str],
 ) -> int:
     try:
-        ready_test = prepare_judge_test(connections, options, commit_message)
+        ready_test = prepare_judge_test(connections, options, describe_git_commit)
     except JudgeTestStartupError as startup_error:
         print(f"Couldn't start: {startup_error}")
         return 2
@@ -340,13 +360,24 @@ def build_judge_pins(judge_name: ScriptJudgeName, model: str | None) -> Pins:
 def prepare_judge_test(
     connections: JudgeTestConnections,
     options: JudgeTestOptions,
-    commit_message: Callable[[], str],
+    describe_git_commit: Callable[[], str],
 ) -> ReadyJudgeTest:
-    """Push, fetch the prompt and the set, and read the project. Raises
+    """Get the prompt and the set, and read the project. Raises
     ``JudgeTestStartupError``; nothing here is paid for."""
     langfuse_client = connections.langfuse_client
-    push_judge_prompts(langfuse_client, commit_message)
-    prompt = fetch_judge_prompt(langfuse_client, options.judge_name, options.prompt_version)
+    local_prompt_run_metadata: dict[str, str] = {}
+    if connections.use_local_prompts:
+        refuse_options_that_need_langfuse_prompts(options)
+        prompt = read_local_judge_prompt(options.judge_name)
+        git_commit = describe_git_commit()
+        local_prompt_run_metadata = build_local_prompt_run_metadata(
+            {prompt.name: prompt.text}, git_commit
+        )
+        print(local_prompts_notice(git_commit))
+    else:
+        if options.prompt_version is None:
+            check_judge_prompts_match_production(langfuse_client)
+        prompt = fetch_judge_prompt(langfuse_client, options.judge_name, options.prompt_version)
     set_number = options.set_number
     if set_number is None:
         set_number = find_judges_highest_set_number(langfuse_client, options.judge_name)
@@ -365,35 +396,50 @@ def prepare_judge_test(
         langfuse_trace_url_for=make_langfuse_trace_url_builder(
             connections.langfuse_base_url, read_project_id(langfuse_client)
         ),
+        local_prompt_run_metadata=local_prompt_run_metadata,
     )
 
 
-def push_judge_prompts(
-    prompt_sync_client: PromptSyncClient, commit_message: Callable[[], str]
-) -> None:
-    """Push each judge prompt file whose text differs from Langfuse ``production``.
+def refuse_options_that_need_langfuse_prompts(options: JudgeTestOptions) -> None:
+    """A local file has no version and has never been uploaded, so it can't stand in for a
+    version or lock a judge."""
+    if options.is_final_check:
+        raise JudgeTestStartupError(
+            "--final can't be used with local prompts, because its result locks a judge. "
+            "Upload the prompt from main, then run it with SIMONE_USE_LOCAL_PROMPTS=false."
+        )
+    if options.prompt_version is not None:
+        raise JudgeTestStartupError(
+            "--prompt-version can't be used with local prompts: the file is the only version."
+        )
 
-    Only ``prompts/scriptwriter-judges/`` is read: an unfinished edit to another agent's prompt
-    must never be pushed by a judge test.
-    """
 
-    def print_push_result(push_result: PushResult) -> None:
-        print(f"{push_result.name}: {push_result.outcome} v{push_result.version}", flush=True)
-
+def read_local_judge_prompt(judge_name: ScriptJudgeName) -> FetchedPrompt:
+    """The judge's prompt file as it is on this branch."""
     try:
-        judge_prompt_texts_by_name = read_agent_prompt_files(
-            PROMPTS_FOLDER, SCRIPT_JUDGES_AGENT_NAME
+        return LocalPromptSource(PROMPTS_FOLDER).get(f"{SCRIPT_JUDGES_AGENT_NAME}/{judge_name}")
+    except (PromptSyncError, PromptUnavailableError) as prompt_error:
+        raise JudgeTestStartupError(str(prompt_error)) from None
+
+
+def check_judge_prompts_match_production(prompt_fetcher: PromptFetcher) -> None:
+    """Stop unless every judge prompt file matches Langfuse ``production``. Only the judges'
+    prompts are read: another agent's unfinished edit must not block a judge test."""
+    try:
+        differing_prompt_names = list_agent_prompts_differing_from_production(
+            PROMPTS_FOLDER, SCRIPT_JUDGES_AGENT_NAME, prompt_fetcher
         )
-        push(
-            judge_prompt_texts_by_name,
-            prompt_sync_client,
-            commit_message=commit_message(),
-            on_result=print_push_result,
-        )
+    except PromptSyncError as sync_error:
+        raise JudgeTestStartupError(str(sync_error)) from None
     except Exception as error:
         raise JudgeTestStartupError(
-            f"pushing the judge prompts failed ({describe_push_failure(error)})"
+            f"could not compare the judge prompts with Langfuse ({type(error).__name__})"
         ) from None
+    if differing_prompt_names:
+        raise JudgeTestStartupError(
+            "prompt files differ from Langfuse production: "
+            f"{', '.join(differing_prompt_names)}. {UPLOAD_OR_USE_LOCAL_PROMPTS}"
+        )
 
 
 def fetch_judge_prompt(
@@ -401,7 +447,7 @@ def fetch_judge_prompt(
     judge_name: ScriptJudgeName,
     prompt_version: int | None,
 ) -> FetchedPrompt:
-    """Exactly ``--prompt-version``, or the ``production`` version the push left."""
+    """Exactly ``--prompt-version``, or the ``production`` version."""
     prompt_name = f"{SCRIPT_JUDGES_AGENT_NAME}/{judge_name}"
     prompt_source = LangfusePromptSource(langfuse_client)
     try:
@@ -489,7 +535,11 @@ def make_langfuse_trace_url_builder(
 
 
 def build_run_metadata(
-    judge_name: ScriptJudgeName, judge_pins: Pins, prompt: FetchedPrompt, set_name: str
+    judge_name: ScriptJudgeName,
+    judge_pins: Pins,
+    prompt: FetchedPrompt,
+    set_name: str,
+    local_prompt_run_metadata: Mapping[str, str],
 ) -> dict[str, str]:
     """What this run tested, so two runs can be compared knowing what changed. Langfuse wants
     string values in run metadata."""
@@ -501,6 +551,7 @@ def build_run_metadata(
         "model": judge_pin.model,
         "provider": judge_pin.provider,
         "set": set_name,
+        **local_prompt_run_metadata,
     }
 
 
@@ -567,7 +618,11 @@ def run_judge_test_and_print_report(
     """Run the judge on every script of the set as one experiment, then print the report."""
     judge_name = options.judge_name
     run_metadata = build_run_metadata(
-        judge_name, judge_pins, ready_test.prompt, ready_test.set_name
+        judge_name,
+        judge_pins,
+        ready_test.prompt,
+        ready_test.set_name,
+        ready_test.local_prompt_run_metadata,
     )
     print(
         f"{ready_test.set_name}: judging {len(ready_test.set_items)} scripts as "
@@ -622,7 +677,11 @@ def run_final_check_and_print_report(
     judge_name = options.judge_name
     run_count = SCRIPT_JUDGE_FINAL_CHECK_RUNS
     improving_run_metadata = build_run_metadata(
-        judge_name, judge_pins, ready_test.prompt, ready_test.set_name
+        judge_name,
+        judge_pins,
+        ready_test.prompt,
+        ready_test.set_name,
+        ready_test.local_prompt_run_metadata,
     )
     print(
         f"{ready_test.set_name}: final check, judging {len(ready_test.set_items)} scripts "

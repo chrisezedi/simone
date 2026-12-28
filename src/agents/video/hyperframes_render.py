@@ -3,7 +3,8 @@
     npx --yes hyperframes@<version> render <project> --quality looks --json -o <file>
 
 - It is fetched by npx at the pinned version (cached after the first run), never installed.
-- ``HYPERFRAMES_NO_TELEMETRY=1`` turns its telemetry off; stdin is empty.
+- ``HYPERFRAMES_NO_TELEMETRY=1`` turns its telemetry off, and it is never given Simone's keys
+  (``video_program_environment``); stdin is empty.
 - It runs in its own process group (``start_new_session=True``), so stopping it kills npx,
   node and every Chrome worker together. The group is killed on every way out: the time limit,
   a stop request, Ctrl+C, or any error, so no Chrome is left running. (Its own process group
@@ -24,6 +25,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ValidationError
 
+from agents.video.video_program_environment import environment_for_video_programs
 from agents.video.video_steps import VideoStepError, VideoStoppedError
 
 logger = logging.getLogger(__name__)
@@ -122,7 +124,7 @@ class HyperFramesRenderer:
             "-o",
             str(output_path),
         ]
-        environment = {**os.environ, "HYPERFRAMES_NO_TELEMETRY": "1"}
+        environment = environment_for_video_programs(os.environ)
         printed_path = project_dir / OUTPUT_FILE_NAME
         with printed_path.open("wb") as printed, (project_dir / LOG_FILE_NAME).open("wb") as log:
             try:

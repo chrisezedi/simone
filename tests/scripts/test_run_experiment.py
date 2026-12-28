@@ -33,6 +33,7 @@ class Fixture:
     flushes: Flushes = field(default_factory=Flushes)
     prompts: FakePromptLangfuse = field(default_factory=lambda: FakePromptLangfuse(live=IN_SYNC))
     built: int = 0
+    use_local_prompts: bool = False
 
     def setup(self) -> Setup:
         self.built += 1
@@ -42,6 +43,7 @@ class Fixture:
             prompts=self.prompts,
             max_concurrency=2,
             flush=self.flushes.flush,
+            use_local_prompts=self.use_local_prompts,
         )
 
 
@@ -168,7 +170,9 @@ def test_a_prompt_that_differs_from_langfuse_stops_the_run(
     out = capsys.readouterr().out
     assert "simone/extract" in out
     assert "simone/reflect" not in out
-    assert "run `uv run python -m scripts.push_prompts` first" in out
+    assert "Upload them from main with `uv run python -m scripts.push_prompts`" in out
+    assert "SIMONE_USE_LOCAL_PROMPTS=true" in out
+    assert fixture.prompts.created == []
     assert fixture.langfuse.asked == []  # the dataset is never fetched
     assert fixture.briefs.created == []
 
@@ -219,3 +223,26 @@ def test_an_empty_scriptwriter_folder_does_not_stop_a_simone_run(prompts_folder:
     fixture = two_topics()
 
     assert main(["dev"], setup=fixture.setup, now=lambda: NOW) == 0
+
+
+def test_with_local_prompts_the_edited_files_run_and_the_run_says_so(
+    prompts_folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (prompts_folder / "reflect.md").write_text("an edit on a branch", encoding="utf-8")
+    fixture = two_topics()
+    fixture.use_local_prompts = True
+
+    exit_code = main(
+        ["dev"], setup=fixture.setup, now=lambda: NOW, describe_git_commit=lambda: "abc1234"
+    )
+
+    assert exit_code == 0
+    assert "Running on the local prompt files (commit abc1234)." in capsys.readouterr().out
+    metadata = fixture.langfuse.datasets["simone/v1/dev"].calls[0]["metadata"]
+    assert isinstance(metadata, dict)
+    assert metadata["dataset"] == "simone/v1/dev"
+    assert metadata["prompt_source"] == "local files"
+    assert metadata["git_commit"] == "abc1234"
+    assert metadata["prompt_fingerprint"]
+    assert fixture.prompts.fetches == []
+    assert fixture.prompts.created == []

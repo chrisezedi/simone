@@ -17,7 +17,9 @@ from core.config import (
     load_settings,
     load_settings_from_env,
     read_env_value,
+    require_langfuse_keys,
 )
+from tests.local_prompt_mode import ENVIRON_WITHOUT_LANGFUSE, LANGFUSE_VARIABLE_NAMES
 
 REQUIRED = {
     "OPENROUTER_API_KEY": "or-secret-123",
@@ -228,6 +230,8 @@ ALL_VARIABLES = (
     "LANGFUSE_TRACING_ENVIRONMENT",
     "SIMONE_MAX_CONCURRENT_RUNS",
     "SIMONE_PORT",
+    "SIMONE_USE_LOCAL_PROMPTS",
+    "SIMONE_HOST",
 )
 
 
@@ -470,3 +474,90 @@ def test_the_instagram_token_never_shows_when_settings_are_printed() -> None:
 def test_a_pretend_instagram_address_on_another_machine_is_refused() -> None:
     with pytest.raises(ConfigError, match="SIMONE_PRETEND_INSTAGRAM_URL"):
         load_settings({**REQUIRED, "SIMONE_PRETEND_INSTAGRAM_URL": "http://example.com:8003"})
+
+
+# Local prompts: with SIMONE_USE_LOCAL_PROMPTS=true Simone runs without a Langfuse account.
+
+
+def test_prompts_come_from_langfuse_unless_local_prompts_are_asked_for() -> None:
+    assert load_settings(REQUIRED).use_local_prompts is False
+    assert load_settings({**REQUIRED, "SIMONE_USE_LOCAL_PROMPTS": " "}).use_local_prompts is False
+    off = load_settings({**REQUIRED, "SIMONE_USE_LOCAL_PROMPTS": "false"})
+    assert off.use_local_prompts is False
+
+
+@pytest.mark.parametrize("value", ["yes", "1", "True", "on"])
+def test_a_local_prompts_value_other_than_true_or_false_is_refused(value: str) -> None:
+    with pytest.raises(ConfigError, match="SIMONE_USE_LOCAL_PROMPTS"):
+        load_settings({**REQUIRED, "SIMONE_USE_LOCAL_PROMPTS": value})
+
+
+def test_local_prompts_need_no_langfuse_keys() -> None:
+    settings = load_settings(ENVIRON_WITHOUT_LANGFUSE)
+    assert settings.use_local_prompts is True
+    assert settings.find_langfuse_keys() is None
+
+
+def test_blank_langfuse_keys_count_as_not_set_with_local_prompts() -> None:
+    blank_keys = dict.fromkeys(LANGFUSE_VARIABLE_NAMES, "")
+    settings = load_settings({**ENVIRON_WITHOUT_LANGFUSE, **blank_keys})
+    assert settings.find_langfuse_keys() is None
+
+
+def test_local_prompts_keep_all_three_langfuse_keys_when_they_are_set() -> None:
+    settings = load_settings({**REQUIRED, "SIMONE_USE_LOCAL_PROMPTS": "true"})
+    keys = require_langfuse_keys(settings)
+    assert (keys.public_key, keys.secret_key, keys.base_url) == (
+        "pk-lf-1",
+        "sk-lf-2",
+        "https://cloud.langfuse.com",
+    )
+    assert settings.find_langfuse_keys() == keys
+
+
+@pytest.mark.parametrize("missing_name", LANGFUSE_VARIABLE_NAMES)
+def test_some_but_not_all_langfuse_keys_names_the_missing_one(missing_name: str) -> None:
+    environ = {**REQUIRED, "SIMONE_USE_LOCAL_PROMPTS": "true"}
+    del environ[missing_name]
+    with pytest.raises(ConfigError, match=missing_name):
+        load_settings(environ)
+
+
+def test_a_command_that_needs_langfuse_names_the_key_it_is_missing() -> None:
+    settings = load_settings(ENVIRON_WITHOUT_LANGFUSE)
+    with pytest.raises(ConfigError, match="LANGFUSE_PUBLIC_KEY"):
+        require_langfuse_keys(settings)
+
+
+def test_the_local_prompts_setting_comes_from_the_env_file(
+    clean_environ: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("\n".join(f"{k}={v}" for k, v in ENVIRON_WITHOUT_LANGFUSE.items()))
+    assert load_settings_from_env(env_file=env_file).use_local_prompts is True
+
+
+# The address the server listens on (SIMONE_HOST).
+
+
+def test_the_server_listens_on_this_computer_only_unless_told_otherwise() -> None:
+    assert load_settings(REQUIRED).host == "127.0.0.1"
+    assert load_settings({**REQUIRED, "SIMONE_HOST": " "}).host == "127.0.0.1"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+def test_the_two_allowed_listening_addresses(host: str) -> None:
+    assert load_settings({**REQUIRED, "SIMONE_HOST": host}).host == host
+
+
+@pytest.mark.parametrize("host", ["localhost", "192.168.1.20", "::", "0.0.0.0:8000"])
+def test_any_other_listening_address_is_refused(host: str) -> None:
+    with pytest.raises(ConfigError, match="SIMONE_HOST"):
+        load_settings({**REQUIRED, "SIMONE_HOST": host})
+
+
+def test_the_listening_address_comes_from_the_env_file(
+    clean_environ: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = write_env_file(tmp_path / ".env", {**REQUIRED, "SIMONE_HOST": "0.0.0.0"})
+    assert load_settings_from_env(env_file=env_file).host == "0.0.0.0"

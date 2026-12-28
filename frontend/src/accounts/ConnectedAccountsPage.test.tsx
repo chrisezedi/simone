@@ -162,7 +162,7 @@ describe("the YouTube row", () => {
     renderPage()
     const row = await youTubeRow()
     expect(
-      row.getByText("Connected as subspace (@example_channel)")
+      row.getByText("Connected as sample (@example_channel)")
     ).toBeTruthy()
     expect(row.getByRole("button", { name: "Disconnect" })).toBeTruthy()
     expect(row.queryByRole("button", { name: "Connect" })).toBeNull()
@@ -177,7 +177,7 @@ describe("the YouTube row", () => {
       ).handler
     )
     renderPage()
-    expect((await youTubeRow()).getByText("Connected as subspace")).toBeTruthy()
+    expect((await youTubeRow()).getByText("Connected as sample")).toBeTruthy()
   })
 
   it("login ending soon: says by which day, in the viewer's own time, with Reconnect", async () => {
@@ -190,7 +190,7 @@ describe("the YouTube row", () => {
     renderPage()
     const row = await youTubeRow()
     expect(
-      row.getByText("Connected as subspace (@example_channel)")
+      row.getByText("Connected as sample (@example_channel)")
     ).toBeTruthy()
     expect(row.getByText("Reconnect by Thu 17 Dec")).toBeTruthy()
     expect(row.getByRole("button", { name: "Reconnect" })).toBeTruthy()
@@ -204,7 +204,7 @@ describe("the YouTube row", () => {
     renderPage()
     const row = await youTubeRow()
     expect(
-      row.getByText("Login ran out for subspace (@example_channel)")
+      row.getByText("Login ran out for sample (@example_channel)")
     ).toBeTruthy()
     expect(row.getByRole("button", { name: "Reconnect" })).toBeTruthy()
     expect(row.getByRole("button", { name: "Disconnect" })).toBeTruthy()
@@ -273,7 +273,7 @@ describe("a different channel waiting", () => {
     renderPage()
     expect(
       (await youTubeRow()).getByText(
-        "You logged in to Second channel, but Simone posts to subspace"
+        "You logged in to Second channel, but Simone posts to sample"
       )
     ).toBeTruthy()
   })
@@ -289,7 +289,7 @@ describe("a different channel waiting", () => {
     )
     renderPage()
     const row = await youTubeRow()
-    expect(row.getByText(/Login ran out for subspace/)).toBeTruthy()
+    expect(row.getByText(/Login ran out for sample/)).toBeTruthy()
     expect(row.getByText(/You logged in to @second_channel/)).toBeTruthy()
     // Reconnect would do the same as "Log in again", so only one of them shows.
     expect(row.getByRole("button", { name: "Log in again" })).toBeTruthy()
@@ -542,7 +542,7 @@ describe("disconnecting", () => {
     expect((await row.findByRole("alert")).textContent).toBe(
       "Couldn't reach Simone, try again"
     )
-    expect(row.getByText(/Connected as subspace/)).toBeTruthy()
+    expect(row.getByText(/Connected as sample/)).toBeTruthy()
     expect(
       row.getByRole("button", { name: "Disconnect" }).hasAttribute("disabled")
     ).toBe(false)
@@ -558,14 +558,14 @@ describe("refreshing", () => {
     server.use(handler)
     renderPage()
     const row = await youTubeRow()
-    expect(row.getByText(/Connected as subspace/)).toBeTruthy()
+    expect(row.getByText(/Connected as sample/)).toBeTruthy()
 
     ranOut = true
     act(() => {
       focusManager.setFocused(false)
       focusManager.setFocused(true)
     })
-    expect(await row.findByText(/Login ran out for subspace/)).toBeTruthy()
+    expect(await row.findByText(/Login ran out for sample/)).toBeTruthy()
     expect(requests.length).toBe(2)
   })
 
@@ -586,7 +586,7 @@ describe("refreshing", () => {
 
     render(page)
     // The cached answer shows at once, and Simone is asked again behind it.
-    expect(screen.getByText(/Connected as subspace/)).toBeTruthy()
+    expect(screen.getByText(/Connected as sample/)).toBeTruthy()
     await waitFor(() => expect(requests.length).toBe(2))
   })
 })
@@ -729,7 +729,7 @@ describe("keyboard focus after a button goes away", () => {
     await userEvent
       .setup()
       .click(row.getByRole("button", { name: "Switch to this channel" }))
-    await row.findByText(/Connected as subspace/)
+    await row.findByText(/Connected as sample/)
     const heading = screen.getByRole("heading", { name: "YouTube" })
     await waitFor(() => expect(document.activeElement).toBe(heading))
   })
@@ -839,7 +839,7 @@ describe("a login running out while the page is open", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(60_000)
       })
-      expect(await row.findByText(/Login ran out for subspace/)).toBeTruthy()
+      expect(await row.findByText(/Login ran out for sample/)).toBeTruthy()
       expect(requests.length).toBe(3)
       expect(screen.getByRole("status").textContent).toBe("")
     } finally {

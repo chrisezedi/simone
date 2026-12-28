@@ -142,6 +142,7 @@ def run_experiment(
     langfuse: ExperimentClient,
     max_concurrency: int,
     on_item: Callable[[ItemOutcome], None] | None = None,
+    extra_run_metadata: Mapping[str, str] | None = None,
 ) -> ExperimentRun:
     """Run every item of the dataset ``dataset_name``; a failing topic is a result, not a crash.
 
@@ -149,7 +150,8 @@ def run_experiment(
     ``STRESS_TEST_DATASET_NAME`` for the scriptwriter stress-test topics.
 
     ``name`` labels the run; Langfuse appends a timestamp, so a reused label never merges into
-    an earlier run. ``on_item`` is called once per finished item.
+    an earlier run. ``on_item`` is called once per finished item. ``extra_run_metadata`` is
+    added to the run's Langfuse metadata.
     """
     dataset = _fetch(langfuse, dataset_name)
     lock = threading.Lock()
@@ -199,7 +201,7 @@ def run_experiment(
         description=f"Simone outputs on {dataset_name}",
         task=task,
         max_concurrency=max_concurrency,
-        metadata={"dataset": dataset_name},
+        metadata={"dataset": dataset_name, **(extra_run_metadata or {})},
     )
     with lock:
         items = list(outcomes)

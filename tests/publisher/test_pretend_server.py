@@ -58,7 +58,7 @@ def login_query(**changes: str) -> dict[str, str]:
 def decide(
     client: TestClient,
     decision: str = "allow",
-    account: str = "subspace",
+    account: str = "sample",
     lifetime: str = "604800",
     long_lived: str = "yes",
     granted_scopes: tuple[str, ...] = (READONLY_SCOPE, UPLOAD_SCOPE),
@@ -116,7 +116,7 @@ class PretendServerReply:
 
 def log_in(
     client: TestClient,
-    account: str = "subspace",
+    account: str = "sample",
     lifetime: str = "604800",
     long_lived: str = "yes",
     granted_scopes: tuple[str, ...] = (READONLY_SCOPE, UPLOAD_SCOPE),
@@ -143,7 +143,7 @@ class TestLoginPage:
         assert response.status_code == 200
         page = response.text
         assert "pretend" in page.lower()
-        for label in ["subspace", "Second channel", "no handle", "no YouTube channel"]:
+        for label in ["sample", "Second channel", "no handle", "no YouTube channel"]:
             assert label in page
         assert READONLY_SCOPE in page and UPLOAD_SCOPE in page
         assert page.count("checked") >= 3  # both permissions plus the first choices
@@ -284,12 +284,12 @@ class TestRefreshToken:
 
 class TestChannelLookup:
     def test_channel_with_a_handle(self, client: TestClient) -> None:
-        token = str(log_in(client, account="subspace")["access_token"])
+        token = str(log_in(client, account="sample")["access_token"])
         reply = lookup_channel(client, token)
         assert reply.status_code == 200
         item = _first_item(reply.body)
         assert item["id"]
-        assert item["snippet"] == {"title": "subspace", "customUrl": "@example_channel"}
+        assert item["snippet"] == {"title": "sample", "customUrl": "@example_channel"}
 
     def test_second_channel(self, client: TestClient) -> None:
         token = str(log_in(client, account="second")["access_token"])

@@ -38,7 +38,7 @@ from core.db.connection import SessionFactory
 from core.db.scripts_repo import fail_script, finish_script, record_script_prompt_and_model
 from core.llm.errors import ErrorKind, LLMCallError
 from core.model_error_reasons import REASON_BY_MODEL_ERROR_ANY_JOB, WENT_WRONG_REASON
-from core.prompt_store import FetchedPrompt, PromptUnavailableError
+from core.prompt_store import FetchedPrompt, PromptUnavailableError, reason_for_the_card
 from core.tracing import ScriptTrace, ScriptTracer
 
 logger = logging.getLogger(__name__)
@@ -93,7 +93,7 @@ def _write_board_script(brief_id: str, deps: BoardScriptJobDeps) -> None:
         prompt_parts = fetch_script_prompt_parts(deps.prompts)
     except PromptUnavailableError as prompt_error:
         logger.error("script job for brief %s: %s", brief_id, prompt_error.error_detail())
-        _fail(deps, brief_id, PROMPT_UNREADABLE_REASON)
+        _fail(deps, brief_id, reason_for_the_card(prompt_error, PROMPT_UNREADABLE_REASON))
         return
     prompt = build_script_prompt(stored_brief.brief_json, prompt_parts)
     with deps.sessions() as session:

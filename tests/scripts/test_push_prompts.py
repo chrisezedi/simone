@@ -7,10 +7,39 @@ import pytest
 
 from core.config import ConfigError
 from core.prompt_sync import PromptSyncClient
-from scripts.push_prompts import PROMPTS_FOLDER, git_commit_message, main
+from scripts.push_prompts import PROMPTS_FOLDER, describe_current_git_commit, main
 from tests.test_prompt_sync import FakeLangfuse, make_agent_folder, write
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class FakeGit:
+    def __init__(self, outputs: dict[str, str], error: Exception | None = None) -> None:
+        self.outputs = outputs
+        self.error = error
+        self.commands: list[str] = []
+
+    def __call__(self, args: list[str]) -> str:
+        self.commands.append(" ".join(args))
+        if self.error is not None:
+            raise self.error
+        output = self.outputs.get(" ".join(args))
+        if output is None:  # a command this repository state can't answer
+            raise subprocess.CalledProcessError(128, ["git", *args])
+        return output
+
+
+BRANCH = "rev-parse --abbrev-ref HEAD"
+STATUS = "status --porcelain --untracked-files=normal"
+# A clean main that matches a freshly fetched origin/main.
+MERGED = {
+    BRANCH: "main\n",
+    STATUS: "",
+    "remote": "origin\n",
+    "fetch origin main": "",
+    "rev-parse HEAD": "abc1234def\n",
+    "rev-parse FETCH_HEAD": "abc1234def\n",
+}
 
 
 def folder_with(tmp_path: Path) -> Path:
@@ -21,7 +50,13 @@ def run(tmp_path: Path, client: FakeLangfuse, message: str = "abc1234") -> tuple
     def factory() -> PromptSyncClient:
         return client
 
-    code = main([], folder=folder_with(tmp_path), client_factory=factory, message=lambda: message)
+    code = main(
+        [],
+        folder=folder_with(tmp_path),
+        client_factory=factory,
+        message=lambda: message,
+        git=FakeGit(MERGED),
+    )
     return code, client
 
 
@@ -54,7 +89,9 @@ def test_pushes_the_prompts_of_every_agent(
     def factory() -> PromptSyncClient:
         return client
 
-    exit_code = main([], folder=prompts_folder, client_factory=factory, message=lambda: "m")
+    exit_code = main(
+        [], folder=prompts_folder, client_factory=factory, message=lambda: "m", git=FakeGit(MERGED)
+    )
 
     assert exit_code == 0
     assert capsys.readouterr().out.splitlines() == [
@@ -77,14 +114,20 @@ def test_any_failure_exits_2_with_a_plain_message(
 ) -> None:
     code, _ = run(tmp_path, client)
     assert code == 2
-    assert "Push failed" in capsys.readouterr().out
+    assert "Upload failed" in capsys.readouterr().out
 
 
 def test_missing_settings_exit_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     def factory() -> PromptSyncClient:
         raise ConfigError("missing required environment variable LANGFUSE_SECRET_KEY")
 
-    code = main([], folder=folder_with(tmp_path), client_factory=factory, message=lambda: "m")
+    code = main(
+        [],
+        folder=folder_with(tmp_path),
+        client_factory=factory,
+        message=lambda: "m",
+        git=FakeGit(MERGED),
+    )
     assert code == 2
     assert "LANGFUSE_SECRET_KEY" in capsys.readouterr().out
 
@@ -93,46 +136,103 @@ def test_an_empty_folder_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[s
     def factory() -> PromptSyncClient:
         return FakeLangfuse()
 
-    assert main([], folder=tmp_path, client_factory=factory, message=lambda: "m") == 2
+    code = main(
+        [], folder=tmp_path, client_factory=factory, message=lambda: "m", git=FakeGit(MERGED)
+    )
+    assert code == 2
     assert "no prompt files" in capsys.readouterr().out
 
 
 # commit message
 
 
-class FakeGit:
-    def __init__(self, outputs: dict[str, str], error: Exception | None = None) -> None:
-        self.outputs = outputs
-        self.error = error
-
-    def __call__(self, args: list[str]) -> str:
-        if self.error is not None:
-            raise self.error
-        return self.outputs[" ".join(args)]
-
-
 def test_commit_message_is_the_short_head() -> None:
     git = FakeGit({"rev-parse --short HEAD": "abc1234\n", "status --porcelain": ""})
-    assert git_commit_message(git) == "abc1234"
+    assert describe_current_git_commit(git) == "abc1234"
 
 
 def test_commit_message_notes_uncommitted_changes() -> None:
     git = FakeGit(
         {"rev-parse --short HEAD": "abc1234\n", "status --porcelain": " M prompts/x.md\n"}
     )
-    assert git_commit_message(git) == "abc1234 (uncommitted changes)"
+    assert describe_current_git_commit(git) == "abc1234 (uncommitted changes)"
 
 
 @pytest.mark.parametrize(
     "error",
     [FileNotFoundError("git"), subprocess.CalledProcessError(128, ["git"])],
 )
-def test_commit_message_without_git_is_manual_push(error: Exception) -> None:
-    assert git_commit_message(FakeGit({}, error=error)) == "manual push"
+def test_commit_message_without_git_says_the_commit_is_unknown(error: Exception) -> None:
+    assert describe_current_git_commit(FakeGit({}, error=error)) == "unknown commit"
 
 
 def never_connect() -> PromptSyncClient:
     raise AssertionError("arguments must be checked before connecting")
+
+
+# only what is merged is uploaded
+
+
+def push_with_git(tmp_path: Path, git: FakeGit) -> int:
+    return main(
+        [], folder=folder_with(tmp_path), client_factory=never_connect, message=lambda: "m", git=git
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [
+        ({BRANCH: "feat/x\n"}, "you are on feat/x, not main."),
+        ({STATUS: " M prompts/reflect.md\n"}, "there are uncommitted changes."),
+        ({STATUS: "?? prompts/new.md\n"}, "there are uncommitted changes."),
+        ({"rev-parse FETCH_HEAD": "fff0000\n"}, "your main isn't the same as origin/main."),
+    ],
+    ids=["other-branch", "edited", "new-file", "not-origins-main"],
+)
+def test_only_merged_prompts_are_uploaded(
+    tmp_path: Path, changed: dict[str, str], why: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert push_with_git(tmp_path, FakeGit({**MERGED, **changed})) == 2
+    assert capsys.readouterr().out.splitlines() == [
+        f"Nothing was uploaded: {why}",
+        "Prompts are uploaded from main, after your change is merged.",
+        "To try an edited prompt on a branch, set SIMONE_USE_LOCAL_PROMPTS=true.",
+    ]
+
+
+@pytest.mark.parametrize("unanswered", [BRANCH, STATUS, "remote", "fetch origin main"])
+def test_when_git_cant_be_checked_nothing_is_uploaded(
+    tmp_path: Path, unanswered: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    outputs = {command: output for command, output in MERGED.items() if command != unanswered}
+    assert push_with_git(tmp_path, FakeGit(outputs)) == 2
+    assert "Nothing was uploaded: git couldn't check" in capsys.readouterr().out
+
+
+def test_origin_main_is_fetched_before_it_is_compared(tmp_path: Path) -> None:
+    git = FakeGit(MERGED)
+    code = main(
+        [],
+        folder=folder_with(tmp_path),
+        client_factory=lambda: FakeLangfuse(),
+        message=lambda: "m",
+        git=git,
+    )
+    assert code == 0
+    assert git.commands.index("fetch origin main") < git.commands.index("rev-parse FETCH_HEAD")
+
+
+def test_without_a_remote_called_origin_a_clean_main_uploads(tmp_path: Path) -> None:
+    git = FakeGit({BRANCH: "main\n", STATUS: "", "remote": "backup\n"})
+    code = main(
+        [],
+        folder=folder_with(tmp_path),
+        client_factory=lambda: FakeLangfuse(),
+        message=lambda: "m",
+        git=git,
+    )
+    assert code == 0
+    assert "fetch origin main" not in git.commands
 
 
 def test_help_exits_0_without_pushing(tmp_path: Path) -> None:

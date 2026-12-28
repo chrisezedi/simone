@@ -678,8 +678,8 @@ export function octopusBrief(topic: string): {
 }
 
 /** The channel the tests and mock mode log in with. */
-export const SUBSPACE_TITLE = "subspace"
-export const SUBSPACE_HANDLE = "@example_channel"
+export const SAMPLE_TITLE = "sample"
+export const SAMPLE_HANDLE = "@example_channel"
 
 /** The YouTube row with nothing connected. The other states below change only what differs. */
 export function notConnectedYouTube(): YouTubeAccountOut {
@@ -694,15 +694,15 @@ export function notConnectedYouTube(): YouTubeAccountOut {
   }
 }
 
-/** Connected as subspace (@example_channel), with a login that has days left. */
+/** Connected as sample (@example_channel), with a login that has days left. */
 export function connectedYouTube(
   overrides: Partial<YouTubeAccountOut> = {}
 ): YouTubeAccountOut {
   return {
     ...notConnectedYouTube(),
     state: "connected",
-    channel_title: SUBSPACE_TITLE,
-    channel_handle: SUBSPACE_HANDLE,
+    channel_title: SAMPLE_TITLE,
+    channel_handle: SAMPLE_HANDLE,
     login_expires_at: "2026-12-22T12:00:00Z",
     ...overrides,
   }
@@ -734,7 +734,7 @@ export function keysMissingYouTube(
   }
 }
 
-/** Connected as subspace, with a login to another channel waiting for Switch. */
+/** Connected as sample, with a login to another channel waiting for Switch. */
 export function otherChannelWaitingYouTube(
   other: { title: string; handle: string | null } = {
     title: "Second channel",
@@ -776,7 +776,7 @@ export function youTubePostAccount(
 ): PostAccountOut {
   return {
     platform: "youtube",
-    account_name: SUBSPACE_HANDLE,
+    account_name: SAMPLE_HANDLE,
     connection_status: "connected",
     connection_problem: null,
     delivery_status: "not_posted",

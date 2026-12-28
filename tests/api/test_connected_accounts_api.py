@@ -32,7 +32,7 @@ from core.api.secret_free_logs import install_secret_free_logs
 from core.config import Settings, load_settings
 from core.db.connected_accounts_repo import get_connected_account, save_connected_account
 from core.db.connection import session_factory
-from tests.api.test_briefs_api import noop_runner, noop_script_writer
+from tests.api.test_briefs_api import THIS_COMPUTER, noop_runner, noop_script_writer
 from tests.pretend_instagram.in_process_transport import PretendInstagramTransport
 from tests.pretend_instagram.pretend_server import (
     PRETEND_USERNAME,
@@ -240,7 +240,7 @@ class HarnessBuilder:
                 sleep=waits.append,
             ),
         )
-        simone = self._stack.enter_context(TestClient(app))
+        simone = self._stack.enter_context(TestClient(app, base_url=THIS_COMPUTER))
         return Harness(
             simone,
             pretend,
@@ -262,7 +262,7 @@ class HarnessBuilder:
 class GoogleChoices:
     """What the owner picks on the pretend Google's page."""
 
-    account: str = "subspace"
+    account: str = "sample"
     lifetime: str = SEVEN_DAY_LOGIN
     long_lived: str = "yes"
     permissions: tuple[str, ...] = (UPLOAD, READONLY)
@@ -416,7 +416,7 @@ def test_missing_keys_win_even_when_a_login_is_saved(harness_builder: HarnessBui
 def save_login(
     h: Harness,
     *,
-    channel_id: str = "UC-pretend-subspace",
+    channel_id: str = "UC-pretend-sample",
     refresh_token: str | None = "refresh-saved",
     expires_at: datetime | None,
 ) -> None:
@@ -424,7 +424,7 @@ def save_login(
         h.session,
         platform="youtube",
         channel_id=channel_id,
-        channel_title="subspace",
+        channel_title="sample",
         channel_handle="@example_channel",
         refresh_token=refresh_token,
         login_expires_at=expires_at,
@@ -438,7 +438,7 @@ def test_a_saved_login_with_plenty_of_time_left_is_connected(harness: Harness) -
     assert account == {
         **EMPTY_ACCOUNT,
         "state": "connected",
-        "channel_title": "subspace",
+        "channel_title": "sample",
         "channel_handle": "@example_channel",
         "login_expires_at": account["login_expires_at"],
         "reconnect_soon": False,
@@ -471,7 +471,7 @@ def test_a_login_whose_time_has_passed_has_run_out(harness: Harness) -> None:
     account = account_now(harness)
     assert account["state"] == "login_ran_out"
     assert account["reconnect_soon"] is False
-    assert account["channel_title"] == "subspace"
+    assert account["channel_title"] == "sample"
 
 
 def test_a_row_with_no_stored_login_has_run_out(harness: Harness) -> None:
@@ -496,7 +496,7 @@ def test_a_full_login_connects_and_the_reply_to_the_board_holds_only_the_result(
     assert_ended_on_board(reply, "connected")
     account = account_now(harness)
     assert account["state"] == "connected"
-    assert account["channel_title"] == "subspace"
+    assert account["channel_title"] == "sample"
     assert account["channel_handle"] == "@example_channel"
     expires_at = datetime.fromisoformat(str(account["login_expires_at"]))
     assert abs(expires_at - (harness.now() + timedelta(days=7))) < timedelta(seconds=5)
@@ -631,28 +631,28 @@ def test_the_plain_page_is_html(harness: Harness) -> None:
 # --- another channel, Switch ------------------------------------------------------------------
 
 
-def connect_subspace_then_log_in_as_second(h: Harness) -> CallbackReply:
+def connect_sample_then_log_in_as_second(h: Harness) -> CallbackReply:
     log_in(h)
     return log_in(h, GoogleChoices(account="second"))
 
 
 def test_another_channel_waits_and_the_saved_one_is_kept(harness: Harness) -> None:
-    reply = connect_subspace_then_log_in_as_second(harness)
+    reply = connect_sample_then_log_in_as_second(harness)
     assert_ended_on_board(reply, "other_channel")
     account = account_now(harness)
-    assert account["channel_title"] == "subspace"
+    assert account["channel_title"] == "sample"
     assert account["other_channel"] == {"title": "Second channel", "handle": "@second_channel"}
-    assert saved_channel_id(harness) == "UC-pretend-subspace"
+    assert saved_channel_id(harness) == "UC-pretend-sample"
 
 
 def test_looking_at_the_page_does_not_use_up_the_waiting_channel(harness: Harness) -> None:
-    connect_subspace_then_log_in_as_second(harness)
+    connect_sample_then_log_in_as_second(harness)
     assert account_now(harness)["other_channel"] is not None
     assert account_now(harness)["other_channel"] is not None
 
 
 def test_switch_saves_the_waiting_channel_and_can_only_be_used_once(harness: Harness) -> None:
-    connect_subspace_then_log_in_as_second(harness)
+    connect_sample_then_log_in_as_second(harness)
     assert harness.simone.post("/connected-accounts/youtube/switch").status_code == 204
     account = account_now(harness)
     assert account["channel_title"] == "Second channel"
@@ -682,13 +682,13 @@ def test_switch_with_nothing_waiting_is_refused(harness: Harness) -> None:
 
 
 def test_switch_fails_after_the_waiting_channel_s_ten_minutes(harness: Harness) -> None:
-    connect_subspace_then_log_in_as_second(harness)
+    connect_sample_then_log_in_as_second(harness)
     harness.attempt_clock.seconds += 599
     assert account_now(harness)["other_channel"] is not None
     harness.attempt_clock.seconds += 1
     assert account_now(harness)["other_channel"] is None
     assert harness.simone.post("/connected-accounts/youtube/switch").status_code == 409
-    assert saved_channel_id(harness) == "UC-pretend-subspace"
+    assert saved_channel_id(harness) == "UC-pretend-sample"
 
 
 def test_a_newer_other_channel_replaces_the_waiting_one(harness: Harness) -> None:
@@ -722,7 +722,7 @@ def test_a_different_channel_waits_even_when_the_saved_login_has_run_out(
     harness.now.move_forward(timedelta(days=2))
     assert account_now(harness)["state"] == "login_ran_out"
     assert_ended_on_board(log_in(harness, GoogleChoices(account="second")), "other_channel")
-    assert saved_channel_id(harness) == "UC-pretend-subspace"
+    assert saved_channel_id(harness) == "UC-pretend-sample"
     assert account_now(harness)["state"] == "login_ran_out"
 
 
@@ -755,7 +755,7 @@ def test_after_disconnect_any_channel_connects(harness: Harness) -> None:
 
 
 def test_disconnect_drops_the_waiting_channel(harness: Harness) -> None:
-    connect_subspace_then_log_in_as_second(harness)
+    connect_sample_then_log_in_as_second(harness)
     harness.simone.post("/connected-accounts/youtube/disconnect")
     assert account_now(harness)["other_channel"] is None
     assert harness.simone.post("/connected-accounts/youtube/switch").status_code == 409
@@ -937,13 +937,13 @@ THE_THREE_BUTTONS = (
 def test_a_foreign_website_cannot_press_a_button_and_nothing_changes(
     harness: Harness, path: str, body: dict[str, str] | None
 ) -> None:
-    connect_subspace_then_log_in_as_second(harness)
+    connect_sample_then_log_in_as_second(harness)
     before = account_now(harness)
     reply = harness.simone.post(path, json=body, headers={"Origin": "http://evil.example"})
     assert reply.status_code == 403
     assert reply.json() == {"error": FOREIGN_ORIGIN_REFUSED}
     assert account_now(harness) == before
-    assert saved_channel_id(harness) == "UC-pretend-subspace"
+    assert saved_channel_id(harness) == "UC-pretend-sample"
     assert harness.simone.post("/connected-accounts/youtube/switch").status_code == 204
 
 
@@ -993,7 +993,7 @@ def test_two_logins_to_different_channels_finishing_together_connect_one_and_hol
     harness_builder: HarnessBuilder, migrated_engine: sa.Engine
 ) -> None:
     h = harness_builder.start()
-    first_return = google_decides(h, start_login(h), GoogleChoices(account="subspace"))
+    first_return = google_decides(h, start_login(h), GoogleChoices(account="sample"))
     second_return = google_decides(h, start_login(h), GoogleChoices(account="second"))
     with action_beside_first_statement(
         migrated_engine,
@@ -1004,16 +1004,16 @@ def test_two_logins_to_different_channels_finishing_together_connect_one_and_hol
         come_back(h, first_return)
     time.sleep(0.2)
     account = account_now(h)
-    assert account["channel_title"] == "subspace"
+    assert account["channel_title"] == "sample"
     assert account["other_channel"] == {"title": "Second channel", "handle": "@second_channel"}
-    assert saved_channel_id(h) == "UC-pretend-subspace"
+    assert saved_channel_id(h) == "UC-pretend-sample"
 
 
 def test_disconnect_pressed_during_a_switch_ends_disconnected(
     harness_builder: HarnessBuilder, migrated_engine: sa.Engine
 ) -> None:
     h = harness_builder.start()
-    connect_subspace_then_log_in_as_second(h)
+    connect_sample_then_log_in_as_second(h)
     switcher = threading.Thread(target=lambda: h.simone.post("/connected-accounts/youtube/switch"))
     with action_beside_first_statement(
         migrated_engine,
@@ -1050,8 +1050,8 @@ def test_a_failed_switch_save_keeps_the_waiting_login_for_another_try(
     harness_builder: HarnessBuilder, migrated_engine: sa.Engine
 ) -> None:
     h = harness_builder.start()
-    connect_subspace_then_log_in_as_second(h)
-    failing_client = TestClient(h.simone.app, raise_server_exceptions=False)
+    connect_sample_then_log_in_as_second(h)
+    failing_client = TestClient(h.simone.app, base_url=THIS_COMPUTER, raise_server_exceptions=False)
     with saving_fails(migrated_engine):
         assert failing_client.post("/connected-accounts/youtube/switch").status_code == 500
     assert account_now(h)["other_channel"] is not None
@@ -1065,11 +1065,11 @@ def test_a_database_failure_during_switch_logs_no_refresh_token(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     h = harness_builder.start()
-    connect_subspace_then_log_in_as_second(h)
+    connect_sample_then_log_in_as_second(h)
     refresh_tokens = re.findall(r"pretend-refresh-[\w-]+", " ".join(h.transport.reply_texts))
     assert refresh_tokens
     caplog.set_level(logging.DEBUG)
-    failing_client = TestClient(h.simone.app, raise_server_exceptions=False)
+    failing_client = TestClient(h.simone.app, base_url=THIS_COMPUTER, raise_server_exceptions=False)
     with saving_fails(migrated_engine):
         failing_client.post("/connected-accounts/youtube/switch")
     logged = " ".join(f"{record.getMessage()} {record.exc_text}" for record in caplog.records)

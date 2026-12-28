@@ -20,6 +20,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from langfuse import Langfuse
 from sqlalchemy.exc import IntegrityError
@@ -148,16 +149,18 @@ from core.finished_video_store import (
 )
 from core.llm.client import LLMClient
 from core.model_error_reasons import WENT_WRONG_REASON
-from core.prompt_store import FetchedPrompt, LangfusePromptSource
+from core.prompt_source_choice import choose_prompt_source
+from core.prompt_store import FetchedPrompt, PromptFetcher
 from core.prompt_sync import PUBLISHER_AGENT_NAME, SCRIPTWRITER_AGENT_NAME
 from core.tracing import LangfusePostDraftTracer, LangfuseScriptTracer, LangfuseTracer
 
 logger = logging.getLogger(__name__)
 
+# The only addresses Simone answers to (any port). It never runs for other computers.
+NAMES_OF_THIS_COMPUTER = ("localhost", "127.0.0.1")
 NO_COVER_PICTURE = "This video has no cover picture"
 COVER_MAY_BE_KEPT_FOR_AN_HOUR = {"Cache-Control": "private, max-age=3600"}
 
-HOST = "127.0.0.1"  # localhost only; there is no auth
 # At shutdown the running video is told to stop and given this long; it ends sooner (the render
 # is killed at once, a chapter stream ends between chapters), and is otherwise marked Interrupted.
 VIDEO_SHUTDOWN_WAIT_SECONDS = 10.0
@@ -810,13 +813,16 @@ def _add_brief_routes(
     jobs: _BackgroundJobs,
     session_factory: SessionFactory,
     *,
+    settings: Settings,
     show_in_folder_works: bool,
 ) -> None:
     """The routes that start research and read briefs: POST /briefs, POST
     /briefs/{brief_id}/retry, GET /briefs/{brief_id} and GET /briefs."""
+    foreign_websites_refused = board_only_guard(settings)
 
     @app.post(
         "/briefs",
+        dependencies=foreign_websites_refused,
         status_code=202,
         response_model=CreateBriefResponse,
         responses={400: {"model": ErrorOut}, 503: {"model": ErrorOut}},
@@ -826,6 +832,7 @@ def _add_brief_routes(
 
     @app.post(
         "/briefs/{brief_id}/retry",
+        dependencies=foreign_websites_refused,
         status_code=202,
         response_model=CreateBriefResponse,
         responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 503: {"model": ErrorOut}},
@@ -954,12 +961,14 @@ def _start_script_job(
 
 
 def _add_script_routes(
-    app: FastAPI, jobs: _BackgroundJobs, session_factory: SessionFactory
+    app: FastAPI, jobs: _BackgroundJobs, session_factory: SessionFactory, *, settings: Settings
 ) -> None:
     """The route that writes a brief's script: POST /briefs/{brief_id}/script."""
+    foreign_websites_refused = board_only_guard(settings)
 
     @app.post(
         "/briefs/{brief_id}/script",
+        dependencies=foreign_websites_refused,
         status_code=202,
         response_model=WriteScriptResponse,
         responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 503: {"model": ErrorOut}},
@@ -1068,10 +1077,12 @@ def _add_video_routes(
 ) -> None:
     """The routes that make, stop and show a brief's video: POST /briefs/{brief_id}/video,
     .../video/stop, .../video/file, .../video/cover and .../video/show-in-folder."""
+    foreign_websites_refused = board_only_guard(settings)
     video_store = LocalFolderVideoStore(settings.videos_dir)
 
     @app.post(
         "/briefs/{brief_id}/video",
+        dependencies=foreign_websites_refused,
         status_code=202,
         response_model=MakeVideoResponse,
         responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 503: {"model": ErrorOut}},
@@ -1085,6 +1096,7 @@ def _add_video_routes(
 
     @app.post(
         "/briefs/{brief_id}/video/stop",
+        dependencies=foreign_websites_refused,
         status_code=202,
         response_model=StopVideoResponse,
         responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}},
@@ -1130,6 +1142,7 @@ def _add_video_routes(
 
     @app.post(
         "/briefs/{brief_id}/video/show-in-folder",
+        dependencies=foreign_websites_refused,
         status_code=204,
         responses={404: {"model": ErrorOut}, 409: {"model": ErrorOut}, 500: {"model": ErrorOut}},
     )
@@ -1205,13 +1218,18 @@ def create_app(
         allow_methods=["GET", "POST", "PUT"],  # PUT: saving a card's note
         allow_headers=["Content-Type"],
     )
+    # A website can point its own name at 127.0.0.1, and the browser then treats Simone as part of
+    # that website. Answering only to this computer's own names stops it.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(NAMES_OF_THIS_COMPUTER))
     app.add_exception_handler(RequestValidationError, _on_validation_error)
     app.add_exception_handler(StarletteHTTPException, _on_http_error)
     app.add_exception_handler(Exception, _on_unexpected_error)
 
-    _add_brief_routes(app, jobs, session_factory, show_in_folder_works=show_in_folder_works)
+    _add_brief_routes(
+        app, jobs, session_factory, settings=settings, show_in_folder_works=show_in_folder_works
+    )
     _add_issues_and_note_routes(app, settings=settings, session_factory=session_factory)
-    _add_script_routes(app, jobs, session_factory)
+    _add_script_routes(app, jobs, session_factory, settings=settings)
     _add_video_routes(
         app,
         settings=settings,
@@ -1271,11 +1289,26 @@ def build_pipeline_runner(settings: Settings, factory: SessionFactory) -> BuiltR
         sessions=factory,
         clock=lambda: datetime.now(UTC),
         pins=PINS,
-        prompts=LangfusePromptSource(llm.langfuse),  # fetched per run; no local fallback
+        # Langfuse: fetched every run. Local files: read once, at startup.
+        prompts=choose_prompt_source(settings, llm.langfuse),
         gate=build_gate_factory(settings, llm),
         tracer=LangfuseTracer(llm.langfuse),  # the client LLMClient configured, not a second one
     )
     return BuiltRunner(run=make_runner(deps), flush=llm.flush, langfuse=llm.langfuse)
+
+
+def _build_startup_prompt_check(
+    settings: Settings, langfuse: PromptFetcher, agent_name: str
+) -> Callable[[], None]:
+    """Build the function the server calls at startup to compare one agent's prompt files with
+    Langfuse production. With local prompts on, that function does nothing: the files are what
+    runs."""
+
+    def warn_if_differs() -> None:
+        if not settings.use_local_prompts:
+            warn_if_agent_prompt_differs(langfuse, agent_name)
+
+    return warn_if_differs
 
 
 @dataclass(frozen=True)
@@ -1287,22 +1320,22 @@ class BuiltScriptWriter:
 
 
 def build_board_script_writer(settings: Settings, factory: SessionFactory) -> BuiltScriptWriter:
-    """The board's script job, with a second LLM client on the scriptwriter's pins, and its
-    Langfuse client for the prompt and the ``simone-write-script`` traces (so the model call
+    """The board's script job, with a second LLM client on the scriptwriter's pins, its prompt
+    source, and its Langfuse client for the ``simone-write-script`` traces (so the model call
     nests under its trace). No network calls."""
     llm = LLMClient(settings, SCRIPTWRITER_PINS, tracing_enabled=True)
     deps = BoardScriptJobDeps(
         sessions=factory,
         llm_client=llm,
-        prompts=LangfusePromptSource(llm.langfuse),  # production, fetched at every job
+        prompts=choose_prompt_source(settings, llm.langfuse),
         tracer=LangfuseScriptTracer(llm.langfuse),
         model=SCRIPTWRITER_PINS.steps["write_script"].model,
     )
     return BuiltScriptWriter(
         write=lambda brief_id: write_board_script(brief_id, deps),
         flush=llm.flush,
-        warn_if_prompt_differs=lambda: warn_if_agent_prompt_differs(
-            llm.langfuse, SCRIPTWRITER_AGENT_NAME
+        warn_if_prompt_differs=_build_startup_prompt_check(
+            settings, llm.langfuse, SCRIPTWRITER_AGENT_NAME
         ),
         model=deps.model,
     )
@@ -1319,21 +1352,22 @@ class BuiltPostDraftWriter:
 def build_board_post_draft_writer(
     settings: Settings, factory: SessionFactory
 ) -> BuiltPostDraftWriter:
-    """The board's post draft job, with a third LLM client on the publisher's pins and its own
-    Langfuse client for the prompt and the ``simone-write-post`` traces. No network calls."""
+    """The board's post draft job, with a third LLM client on the publisher's pins, its prompt
+    source, and its own Langfuse client for the ``simone-write-post`` traces. No network
+    calls."""
     llm = LLMClient(settings, PUBLISHER_PINS, tracing_enabled=True)
     deps = PostDraftJobDeps(
         sessions=factory,
         llm_client=llm,
-        prompts=LangfusePromptSource(llm.langfuse),  # production, fetched at every job
+        prompts=choose_prompt_source(settings, llm.langfuse),
         tracer=LangfusePostDraftTracer(llm.langfuse),
         model=PUBLISHER_PINS.steps["write_post"].model,
     )
     return BuiltPostDraftWriter(
         write=lambda brief_id: write_board_post_draft(brief_id, deps),
         flush=llm.flush,
-        warn_if_prompt_differs=lambda: warn_if_agent_prompt_differs(
-            llm.langfuse, PUBLISHER_AGENT_NAME
+        warn_if_prompt_differs=_build_startup_prompt_check(
+            settings, llm.langfuse, PUBLISHER_AGENT_NAME
         ),
         model=deps.model,
     )
@@ -1422,7 +1456,8 @@ def build_app() -> FastAPI:
 
 
 def main() -> None:
-    """Load settings (environment, then ``.env``) and serve on 127.0.0.1 only."""
+    """Load settings (environment, then ``.env``) and serve on ``SIMONE_HOST``: this computer
+    only, unless set otherwise. Simone has no login."""
     logging.basicConfig(level=logging.INFO)
     try:
         settings = load_settings_from_env()
@@ -1430,7 +1465,7 @@ def main() -> None:
     except ConfigError as error:
         raise SystemExit(f"configuration error: {error}") from None
     install_secret_free_logs(settings.pretend_youtube_url, settings.pretend_instagram_url)
-    uvicorn.run(app, host=HOST, port=settings.port)
+    uvicorn.run(app, host=settings.host, port=settings.port)
 
 
 if __name__ == "__main__":

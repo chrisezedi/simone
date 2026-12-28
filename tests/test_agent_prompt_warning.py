@@ -41,7 +41,7 @@ def test_a_differing_prompt_logs_a_warning_naming_it(
             langfuse, SCRIPTWRITER_AGENT_NAME, prompts_folder(tmp_path, "New text.")
         )
     assert PROMPT_NAME in caplog.text
-    assert "production" in caplog.text
+    assert "scriptwriter prompts in Langfuse don't match" in caplog.text
 
 
 def test_langfuse_down_logs_a_warning_and_never_raises(
@@ -72,7 +72,7 @@ def test_a_differing_publisher_prompt_logs_a_warning_naming_it_and_the_agent(
             langfuse, PUBLISHER_AGENT_NAME, publisher_prompts_folder(tmp_path, "New text.")
         )
     assert "publisher/write_post" in caplog.text
-    assert "publisher prompt files" in caplog.text
+    assert "publisher prompts in Langfuse don't match" in caplog.text
     assert "scriptwriter" not in caplog.text
 
 

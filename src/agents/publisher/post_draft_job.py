@@ -46,7 +46,7 @@ from core.db.posts_repo import (
 from core.db.scripts_repo import get_script_for_brief
 from core.llm.errors import ErrorKind, LLMCallError
 from core.model_error_reasons import REASON_BY_MODEL_ERROR_ANY_JOB, WENT_WRONG_REASON
-from core.prompt_store import FetchedPrompt, PromptUnavailableError
+from core.prompt_store import FetchedPrompt, PromptUnavailableError, reason_for_the_card
 from core.tracing import PostDraftTrace, PostDraftTracer
 
 logger = logging.getLogger(__name__)
@@ -168,7 +168,8 @@ def _write_board_post_draft(draft_to_write: _DraftToWrite, deps: PostDraftJobDep
         logger.error(
             "post draft job for brief %s: %s", draft_to_write.brief_id, prompt_error.error_detail()
         )
-        _fail(deps, draft_to_write, PROMPT_UNREADABLE_REASON)
+        reason = reason_for_the_card(prompt_error, PROMPT_UNREADABLE_REASON)
+        _fail(deps, draft_to_write, reason)
         return
     with deps.sessions() as session:
         still_writing = record_draft_prompt_and_model(

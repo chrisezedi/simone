@@ -21,7 +21,7 @@ dependencies = [
 [project.scripts]
 # Start the API: uv run --env-file .env simone
 simone = "core.api.app:main"
-# Ask the running server for a board brief's 3D video: uv run make_video <brief_id>
+# Ask the running server for a board brief's video: uv run make_video <brief_id>
 make_video = "agents.video.make_video_command:run"
 
 [dependency-groups]

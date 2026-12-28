@@ -1,4 +1,4 @@
-/** "subspace (@example_channel)", or only the title when there is no handle. */
+/** "sample (@example_channel)", or only the title when there is no handle. */
 export function channelWithHandle(
   title: string | null,
   handle: string | null

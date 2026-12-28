@@ -25,6 +25,7 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 from agents.video.music import TRACKS_FILE_NAME, load_music_library
+from agents.video.video_program_environment import environment_for_video_programs
 from core.config import HYPERFRAMES_VERSION, Settings
 
 MIN_NODE_MAJOR_VERSION = 22
@@ -56,7 +57,7 @@ def run_command(arguments: Sequence[str], time_limit_seconds: float) -> CommandR
             text=True,
             stdin=subprocess.DEVNULL,
             timeout=time_limit_seconds,
-            env={**os.environ, "HYPERFRAMES_NO_TELEMETRY": "1"},
+            env=environment_for_video_programs(os.environ),
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):

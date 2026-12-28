@@ -15,15 +15,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from core.db.briefs_repo import Pins, StepPin
 
-REQUIRED_VARIABLES = (
-    "OPENROUTER_API_KEY",
-    "EXA_API_KEY",
-    "LANGFUSE_PUBLIC_KEY",
-    "LANGFUSE_SECRET_KEY",
-    "LANGFUSE_BASE_URL",
-    "DATABASE_URL",
-)
-
 DEFAULT_MAX_CONCURRENT_RUNS = 2
 # The video agent's folders (ADRs 0035, 0038): finished videos go to the video library in
 # Simone's own folder (``core.finished_video_store``), not Downloads, which macOS can stop the
@@ -44,6 +35,10 @@ DEFAULT_VIDEO_COST_LIMIT_USD = 4.0
 VIDEO_ATTEMPT_TIME_LIMIT_SECONDS = 60 * 60
 MOST_VIDEO_COST_LIMIT_USD = 100.0
 DEFAULT_PORT = 8000
+# The addresses the server may listen on (SIMONE_HOST). Simone has no login, so the default is
+# this computer only. 0.0.0.0 is for inside a container, whose published port is what's limited.
+ListeningHost = Literal["127.0.0.1", "0.0.0.0"]
+DEFAULT_HOST: ListeningHost = "127.0.0.1"
 # The board at Vite's default dev address, by name or by IP (CORS matches origins exactly).
 # Hosting it elsewhere is a settings change.
 DEFAULT_CORS_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
@@ -56,10 +51,11 @@ JUDGE_TRUE_PIN = StepPin(
     model="anthropic/claude-sonnet-5.5", provider="anthropic", reasoning_effort="medium"
 )
 
-# The judge version the gate runs is locked here, next to its model (ADR 0012): the exact
-# ``simone/judge-true`` prompt version, fetched from Langfuse by version, never by label.
-# Calibration runs this version by default. Change it only after the candidate's calibration
-# meets the thresholds below.
+# The tested judge wording is locked here, next to its model (ADR 0012). The app runs
+# ``prompts/judge-true.md``, which a test holds to that wording (with Langfuse on, the
+# ``production`` prompt must equal the file). This is the Langfuse version holding the same
+# wording, which calibration and the stress dataset command fetch by number. Change the file or
+# this number only after the candidate's calibration meets the thresholds below.
 JUDGE_TRUE_PROMPT_VERSION = 1
 
 # Copied into briefs.pins on every run. Writer steps are pinned to provider "openai"
@@ -224,46 +220,19 @@ AI_CLIP_SECOND_CHOICES = (4, 6, 8)
 # arrows and checks after them keep room under the video's cost limit.
 AI_CLIP_MOST_USD_PER_RUN = 1.20
 
-# The exact Langfuse versions the card video uses, so a pushed edit changes nothing until it is
-# locked here (ADR 0056).
-VIDEO_CARD_PROMPT_VERSIONS: dict[str, int] = {
-    # v2 (2026-12-09): a card whose photo search names a country, place or person names it in
-    # named_place_or_person too, photo searches are lower case except for names, and the
-    # title's words come from the topic or the script's lines.
-    # v4 (2026-12-16): each photo card has a backup photo search, for when its own finds nothing.
-    # v6 (2026-12-17): each photo card first says which person, animal, place or thing it must
-    # show, from the whole script when the line doesn't say, and searches for that. (v5 only
-    # asked for it in words, and "fossil bones" still came back for a video about humans.)
-    # v8 (2026-12-21): all the lines of one process no camera could film share a card, and an
-    # animated diagram explains it (owner: real photos for things, diagrams for processes).
-    "video/plan_cards": 8,
-    # v3 (2026-12-21): given the video's other diagrams, so shared things look the same in each;
-    # bigger labels.
-    "video/draw_diagram": 3,
-    # v2 (2026-12-09): a "none" still gives a place label when the candidates' Commons text
-    # clearly shows the search is about one real place.
-    # v3 (2026-12-16): how to pick a stand-in, the next closest thing to what the line names.
-    # v4 (2026-12-16): a stand-in is no longer also asked to show what the line talks about.
-    # v5 (2026-12-17): told the video's topic, and turns down whatever gives a wrong idea of it.
-    # v6 (2026-12-17): knows a tall photo is shown whole, with a blurred copy of it at the sides.
-    "video/pick_photo": 6,
-    # v1 (2026-12-17): the photos worth a closer look, from every result's title and description.
-    "video/shortlist_photos": 1,
-    "video/place_arrow": 1,
-    "video/check_arrow": 1,
-    # v1 (2026-12-09): yes or no on a card's AI image (subject clear, no text, no real person,
-    # no map or flag, no obvious AI mistakes). v2: also no if it looks like a specific,
-    # recognisable real place or landmark.
-    "video/check_ai_image": 2,
-    # v1 (2026-12-10): yes or no on a card's AI video clip from three of its frames: the AI
-    # image's checks, plus no sudden changes or morphing between frames.
-    "video/check_ai_clip": 1,
-    # v2 (2026-12-10): picks a card's real clip (Commons or Pexels) from a strip of three
-    # stills of each candidate, or none; turns down shaky home videos; a named place or
-    # person must clearly be them.
-    # v3 (2026-12-17): told the video's topic, as the photo pick is.
-    "video/pick_real_clip": 3,
-}
+# Every prompt the card video uses (ADR 0056). One job fetches and checks them all before its
+# first paid step.
+VIDEO_CARD_PROMPT_NAMES: tuple[str, ...] = (
+    "video/plan_cards",
+    "video/draw_diagram",
+    "video/pick_photo",
+    "video/shortlist_photos",
+    "video/place_arrow",
+    "video/check_arrow",
+    "video/check_ai_image",
+    "video/check_ai_clip",
+    "video/pick_real_clip",
+)
 
 
 @dataclass(frozen=True)
@@ -293,7 +262,7 @@ VIDEO_VOICE = VideoVoice(
 # A constant rather than a Pins field, so the stored briefs.pins shape does not change.
 JEV_MODEL = "typesafe/jev-1.14"
 
-# Reliability thresholds for every judge (owner, 2026-11-26; simone.md Phase 4): a judge is trusted
+# Reliability thresholds for every judge (owner, 2026-11-26): a judge is trusted
 # only while it agrees with the owner's grades at least this often and, over repeated runs, changes
 # its verdict on at most this share of facts.
 JUDGE_MIN_AGREEMENT = 0.95
@@ -348,12 +317,22 @@ class ConfigError(Exception):
 
 
 @dataclass(frozen=True)
+class LangfuseKeys:
+    """The three values that connect to one Langfuse project."""
+
+    public_key: str
+    secret_key: str
+    base_url: str
+
+
+@dataclass(frozen=True)
 class Settings:
     openrouter_api_key: str
     exa_api_key: str
-    langfuse_public_key: str
-    langfuse_secret_key: str
-    langfuse_base_url: str
+    # All three are set, or (only with local prompts) none of them: see ``find_langfuse_keys``.
+    langfuse_public_key: str | None
+    langfuse_secret_key: str | None
+    langfuse_base_url: str | None
     database_url: str
     test_database_url: str | None
     max_concurrent_runs: int
@@ -384,6 +363,38 @@ class Settings:
     instagram_access_token: str | None = field(default=None, repr=False)
     # Tests only (SIMONE_PRETEND_INSTAGRAM_URL): the address of the pretend Instagram.
     pretend_instagram_url: str | None = None
+    # SIMONE_USE_LOCAL_PROMPTS: read prompts from the repository's ``prompts/`` folder instead of
+    # Langfuse, which then isn't needed at all.
+    use_local_prompts: bool = False
+    # The address the server listens on (SIMONE_HOST).
+    host: ListeningHost = DEFAULT_HOST
+
+    def find_langfuse_keys(self) -> LangfuseKeys | None:
+        """The Langfuse connection, or ``None`` when Simone runs without one."""
+        if (
+            self.langfuse_public_key is None
+            or self.langfuse_secret_key is None
+            or self.langfuse_base_url is None
+        ):
+            return None
+        return LangfuseKeys(
+            public_key=self.langfuse_public_key,
+            secret_key=self.langfuse_secret_key,
+            base_url=self.langfuse_base_url,
+        )
+
+
+def require_langfuse_keys(settings: Settings) -> LangfuseKeys:
+    """The Langfuse connection, for a command that can't work without it; raises ``ConfigError``
+    naming the first missing variable."""
+    keys = settings.find_langfuse_keys()
+    if keys is not None:
+        return keys
+    if settings.langfuse_public_key is None:
+        raise _missing_variable("LANGFUSE_PUBLIC_KEY")
+    if settings.langfuse_secret_key is None:
+        raise _missing_variable("LANGFUSE_SECRET_KEY")
+    raise _missing_variable("LANGFUSE_BASE_URL")
 
 
 # The only shape a pretend server's address may have: this machine, a port, nothing after it.
@@ -403,11 +414,46 @@ def _optional(environ: Mapping[str, str], name: str) -> str | None:
     return value or None
 
 
+def _missing_variable(name: str) -> ConfigError:
+    return ConfigError(f"missing required environment variable {name}")
+
+
 def _required(environ: Mapping[str, str], name: str) -> str:
     value = _optional(environ, name)
     if value is None:
-        raise ConfigError(f"missing required environment variable {name}")
+        raise _missing_variable(name)
     return value
+
+
+def _true_or_false(environ: Mapping[str, str], name: str) -> bool:
+    """``true`` or ``false``, exactly; not set means ``false``."""
+    raw = _optional(environ, name)
+    if raw is None or raw == "false":
+        return False
+    if raw == "true":
+        return True
+    raise ConfigError(f"{name} must be true or false")
+
+
+def _listening_host(environ: Mapping[str, str], name: str) -> ListeningHost:
+    raw = _optional(environ, name)
+    if raw is None or raw == "127.0.0.1":
+        return DEFAULT_HOST
+    if raw == "0.0.0.0":
+        return "0.0.0.0"
+    raise ConfigError(f"{name} must be 127.0.0.1 or 0.0.0.0")
+
+
+def _langfuse_values(
+    environ: Mapping[str, str], *, use_local_prompts: bool
+) -> tuple[str | None, str | None, str | None]:
+    """The public key, secret key and base URL. With local prompts all three may be left out,
+    but setting only some of them is a mistake, so the missing one is named."""
+    names = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
+    if use_local_prompts and all(_optional(environ, name) is None for name in names):
+        return None, None, None
+    public_key, secret_key, base_url = (_required(environ, name) for name in names)
+    return public_key, secret_key, base_url
 
 
 def _int(environ: Mapping[str, str], name: str, default: int, *, minimum: int, maximum: int) -> int:
@@ -467,12 +513,19 @@ def _folder(environ: Mapping[str, str], name: str, default: Path) -> Path:
 
 def load_settings(environ: Mapping[str, str]) -> Settings:
     """Read settings from ``environ``; raise ``ConfigError`` naming the first bad variable."""
+    openrouter_api_key = _required(environ, "OPENROUTER_API_KEY")
+    exa_api_key = _required(environ, "EXA_API_KEY")
+    use_local_prompts = _true_or_false(environ, "SIMONE_USE_LOCAL_PROMPTS")
+    langfuse_public_key, langfuse_secret_key, langfuse_base_url = _langfuse_values(
+        environ, use_local_prompts=use_local_prompts
+    )
     return Settings(
-        openrouter_api_key=_required(environ, "OPENROUTER_API_KEY"),
-        exa_api_key=_required(environ, "EXA_API_KEY"),
-        langfuse_public_key=_required(environ, "LANGFUSE_PUBLIC_KEY"),
-        langfuse_secret_key=_required(environ, "LANGFUSE_SECRET_KEY"),
-        langfuse_base_url=_required(environ, "LANGFUSE_BASE_URL"),
+        openrouter_api_key=openrouter_api_key,
+        exa_api_key=exa_api_key,
+        use_local_prompts=use_local_prompts,
+        langfuse_public_key=langfuse_public_key,
+        langfuse_secret_key=langfuse_secret_key,
+        langfuse_base_url=langfuse_base_url,
         database_url=_required(environ, "DATABASE_URL"),
         test_database_url=_optional(environ, "TEST_DATABASE_URL"),
         max_concurrent_runs=_int(
@@ -483,6 +536,7 @@ def load_settings(environ: Mapping[str, str]) -> Settings:
             maximum=1_000,
         ),
         port=_int(environ, "SIMONE_PORT", DEFAULT_PORT, minimum=1, maximum=65_535),
+        host=_listening_host(environ, "SIMONE_HOST"),
         langfuse_tracing_environment=_optional(environ, "LANGFUSE_TRACING_ENVIRONMENT"),
         cors_origins=_origins(environ, "SIMONE_CORS_ORIGINS", DEFAULT_CORS_ORIGINS),
         videos_dir=_folder(environ, "SIMONE_VIDEOS_DIR", DEFAULT_VIDEOS_DIR),
@@ -535,6 +589,8 @@ EnvName = Literal[
     "SIMONE_PRETEND_YOUTUBE_URL",
     "INSTAGRAM_ACCESS_TOKEN",
     "SIMONE_PRETEND_INSTAGRAM_URL",
+    "SIMONE_USE_LOCAL_PROMPTS",
+    "SIMONE_HOST",
 ]
 
 
@@ -570,6 +626,8 @@ class _RawEnvironment(BaseSettings):
     simone_pretend_youtube_url: str | None = None
     instagram_access_token: str | None = None
     simone_pretend_instagram_url: str | None = None
+    simone_use_local_prompts: str | None = None
+    simone_host: str | None = None
 
     def as_environ(self) -> dict[str, str]:
         values = self.model_dump().items()

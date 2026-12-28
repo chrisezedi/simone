@@ -1,5 +1,6 @@
 """prompt_sync: local prompt files compared with, and pushed to, Langfuse production. No network."""
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -187,7 +188,30 @@ def test_the_repository_holds_simones_langfuse_prompts() -> None:
         "simone/reflect",
         "simone/revise",
         "simone/revise_for_main_answer",
+        "simone/judge-true",
     }
+
+
+# The judge's wording: the judge is trusted only with the exact text it was tested on.
+
+TESTED_JUDGE_PROMPT_SHA256 = "3ca124aa1e28d6269873d407a601480eefaf06c83c9a932b799c01b461a405b3"
+
+
+def assert_is_the_tested_judge_wording(judge_prompt_bytes: bytes) -> None:
+    assert hashlib.sha256(judge_prompt_bytes).hexdigest() == TESTED_JUDGE_PROMPT_SHA256, (
+        "prompts/judge-true.md no longer holds the wording the judge was tested with. "
+        "Test the judge again before changing this fingerprint."
+    )
+
+
+def test_the_judge_prompt_file_holds_the_tested_wording() -> None:
+    assert_is_the_tested_judge_wording((REPO_PROMPTS / "judge-true.md").read_bytes())
+
+
+def test_a_changed_judge_prompt_is_refused_with_a_message_to_test_the_judge_again() -> None:
+    changed_wording = (REPO_PROMPTS / "judge-true.md").read_bytes() + b" "
+    with pytest.raises(AssertionError, match="Test the judge again"):
+        assert_is_the_tested_judge_wording(changed_wording)
 
 
 # list_agent_names and read_prompt_files_of_every_agent: every agent's prompt files, for push

@@ -50,6 +50,7 @@ class FakeServices:
         default_factory=lambda: FakePromptLangfuse(live=SCRIPT_PROMPTS_IN_PRODUCTION)
     )
     send_count: int = 0
+    use_local_prompts: bool = False
 
     def connect(self) -> ScriptwriterConnections:
         return ScriptwriterConnections(
@@ -57,6 +58,7 @@ class FakeServices:
             langfuse_client=self.langfuse_client,
             prompt_fetcher=self.prompt_fetcher,
             send_pending_traces_to_langfuse=self.count_send,
+            use_local_prompts=self.use_local_prompts,
         )
 
     def count_send(self) -> None:
@@ -272,6 +274,8 @@ def test_a_stale_prompt_stops_the_run_before_any_model_call(
     assert "Couldn't start: " in printed
     assert "scriptwriter/why_story" in printed
     assert "uv run python -m scripts.push_prompts" in printed
+    assert "SIMONE_USE_LOCAL_PROMPTS=true" in printed
+    assert services.prompt_fetcher.created == []
     assert services.langfuse_client.datasets_asked_for == []
     assert services.llm_client.system_messages == []
     assert services.send_count == 1
@@ -403,3 +407,27 @@ def test_the_code_checks_are_summed_up_after_the_run(capsys: pytest.CaptureFixtu
         "voiceover_fits_frame_duration",
         "on_screen_text_is_short",
     ]
+
+
+def test_with_local_prompts_the_edited_files_run_and_the_run_says_so(
+    prompts_folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(prompts_folder, {"extract.md": "You extract facts."})  # the folder's usual layout
+    (prompts_folder / "scriptwriter" / "script_rules.md").write_text(
+        "Rules edited on a branch. [[STORYTELLING]]", encoding="utf-8"
+    )
+    services = FakeServices(use_local_prompts=True)
+
+    exit_code = main(
+        [], connect=services.connect, now=lambda: NOW, describe_git_commit=lambda: "abc1234"
+    )
+
+    assert exit_code == 0
+    assert "Running on the local prompt files (commit abc1234)." in capsys.readouterr().out
+    assert any("edited on a branch" in system for system in services.llm_client.system_messages)
+    metadata = services.langfuse_client.experiment_calls[0].metadata
+    assert metadata is not None
+    assert (metadata["prompt_source"], metadata["git_commit"]) == ("local files", "abc1234")
+    assert metadata["prompt_fingerprint"]
+    assert services.prompt_fetcher.fetches == []
+    assert services.prompt_fetcher.created == []

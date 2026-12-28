@@ -1,3 +1,11 @@
+# `docker compose up` starts all of Simone: the database, the server and the board.
+# `docker compose up -d postgres` starts only the database, for running Simone without Docker.
+# Use one way or the other, never both: they share the database, and a server that starts marks
+# the other one's unfinished work as stopped.
+#
+# SAFETY: every published port must start with 127.0.0.1, so only this computer can reach it.
+# Simone has no login: without 127.0.0.1, anyone on the same network could spend your credits
+# or post to your accounts.
 services:
   postgres:
     image: pgvector/pgvector:0.8.7-pg18
@@ -8,17 +16,59 @@ services:
       POSTGRES_PASSWORD: simone
       POSTGRES_DB: simone
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${SIMONE_DATABASE_PORT:-5433}:5432"
     volumes:
       # PG 18 official images moved PGDATA to /var/lib/postgresql/18/docker and
       # declare VOLUME /var/lib/postgresql; mount the parent, not .../data.
       - simone_pg:/var/lib/postgresql
       - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U simone"]
+      # Over the network (-h), as the server connects: on its very first start the database
+      # answers inside its container a moment before others can reach it.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U simone"]
       interval: 5s
       timeout: 5s
       retries: 10
 
+  server:
+    build: .
+    init: true # passes Ctrl+C on to the server
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    # These win over .env, whose addresses are for running Simone without Docker.
+    environment:
+      DATABASE_URL: postgresql://simone:simone@postgres:5432/simone
+      # A container is like a small separate computer. 127.0.0.1 in here would mean only the
+      # container itself, so Docker couldn't pass requests in. 0.0.0.0 lets it. Who can reach
+      # Simone from outside is decided by `ports` below: only this computer.
+      SIMONE_HOST: 0.0.0.0
+      # Drawing a video is about six times slower here than on a Mac without Docker: allow 45 minutes.
+      SIMONE_RENDER_TIME_LIMIT_SECONDS: ${SIMONE_RENDER_TIME_LIMIT_SECONDS:-2700}
+      SIMONE_PORT: ${SIMONE_PORT:-8000}
+      SIMONE_CORS_ORIGINS: http://localhost:${SIMONE_BOARD_PORT:-5173},http://127.0.0.1:${SIMONE_BOARD_PORT:-5173}
+      SIMONE_VIDEOS_DIR: /data/videos
+      SIMONE_VIDEO_WORK_DIR: /data/video-work
+    ports:
+      # The same number on both sides: the server gives Google this address to come back to.
+      - "127.0.0.1:${SIMONE_PORT:-8000}:${SIMONE_PORT:-8000}"
+    volumes:
+      - simone_files:/data
+      - ./prompts:/app/prompts:ro # so an edited prompt works after a restart, without a rebuild
+    shm_size: 1gb # Chromium's shared memory: Docker's usual 64 MB is too little to draw a video
+    # Docker's usual 10 seconds is too short: a video being made gets 10 seconds to stop by itself.
+    stop_grace_period: 30s
+
+  board:
+    build: ./frontend
+    init: true # passes Ctrl+C on to the board
+    environment:
+      # Not `server`: your browser calls this address, and it runs outside Docker.
+      VITE_SIMONE_API_URL: http://127.0.0.1:${SIMONE_PORT:-8000}
+    ports:
+      - "127.0.0.1:${SIMONE_BOARD_PORT:-5173}:5173"
+
 volumes:
   simone_pg:
+  simone_files:

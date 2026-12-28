@@ -8,7 +8,8 @@
 the splits run on ``simone/v1/<split>``.
 
 Before anything runs, Simone's prompt files in ``prompts/`` must match Langfuse ``production``;
-if any differ it stops and says to run ``uv run python -m scripts.push_prompts`` first.
+if any differ it stops and says what to do. With ``SIMONE_USE_LOCAL_PROMPTS=true`` it runs on the
+files as they are on this branch instead, and the run's metadata says so. It never uploads.
 Prints one line per finished topic (status, brief id, topic), then the Langfuse experiment link
 and a count by status. Each brief is also saved in Postgres with ``origin = experiment``.
 Exit codes: 0 the run finished (failed briefs are results), 1 bad arguments, 2 couldn't start
@@ -37,17 +38,25 @@ from agents.research.evals.experiment import (
     run_experiment,
 )
 from core.api.app import build_pipeline_runner
-from core.config import ConfigError, load_settings_from_env
+from core.config import (
+    ConfigError,
+    load_settings_from_env,
+    require_langfuse_keys,
+)
 from core.db.connection import make_engine, session_factory
 from core.prompt_store import PromptFetcher
 from core.prompt_sync import (
-    PUSH_PROMPTS_COMMAND,
     SIMONE_AGENT_NAME,
+    UPLOAD_OR_USE_LOCAL_PROMPTS,
     list_agent_prompts_differing_from_production,
+    read_agent_prompt_files,
 )
-from scripts.push_prompts import PROMPTS_FOLDER
+from scripts.local_prompt_run_record import (
+    build_local_prompt_run_metadata,
+    local_prompts_notice,
+)
+from scripts.push_prompts import PROMPTS_FOLDER, describe_current_git_commit
 
-PUSH_FIRST = f"run `{PUSH_PROMPTS_COMMAND}` first"
 STRESS_TEST_CHOICE = "stress-test"
 # Each command-line choice and the full name of the Langfuse dataset it runs on.
 DATASET_NAME_BY_CHOICE: dict[str, str] = {
@@ -67,11 +76,13 @@ class Setup:
     prompts: PromptFetcher  # for checking the prompt files against Langfuse production
     max_concurrency: int
     flush: Callable[[], None]
+    use_local_prompts: bool = False  # run on the prompt files; no comparison with Langfuse
 
 
 def real_setup() -> Setup:
     """Settings, a database check, and the same pipeline the API runs."""
     settings = load_settings_from_env()
+    require_langfuse_keys(settings)  # the dataset and the prompt check are both in Langfuse
     factory = session_factory(make_engine(settings.database_url))
     try:
         with factory() as session:
@@ -85,6 +96,7 @@ def real_setup() -> Setup:
         prompts=built.langfuse,
         max_concurrency=settings.max_concurrent_runs,
         flush=built.flush,
+        use_local_prompts=settings.use_local_prompts,
     )
 
 
@@ -121,6 +133,7 @@ def main(
     *,
     setup: Callable[[], Setup] = real_setup,
     now: Callable[[], datetime] = datetime.now,
+    describe_git_commit: Callable[[], str] = describe_current_git_commit,
 ) -> int:
     parser = argparse.ArgumentParser(description="Run Simone on a test-topic set in Langfuse.")
     parser.add_argument("dataset", choices=list(DATASET_NAME_BY_CHOICE))
@@ -142,10 +155,16 @@ def main(
         print(f"Couldn't start: {error}")
         return 2
     try:
-        stale = _stale_prompts(PROMPTS_FOLDER, ready.prompts)
-        if stale:
+        local_prompt_run_metadata: dict[str, str] | None = None
+        if ready.use_local_prompts:
+            git_commit = describe_git_commit()
+            local_prompt_run_metadata = build_local_prompt_run_metadata(
+                read_agent_prompt_files(PROMPTS_FOLDER, SIMONE_AGENT_NAME), git_commit
+            )
+            print(local_prompts_notice(git_commit))
+        elif stale := _stale_prompts(PROMPTS_FOLDER, ready.prompts):
             print(f"Couldn't start: prompts differ from Langfuse production: {', '.join(stale)}")
-            print(PUSH_FIRST)
+            print(UPLOAD_OR_USE_LOCAL_PROMPTS)
             return 2
         run = run_experiment(
             chosen_dataset_name,
@@ -154,6 +173,7 @@ def main(
             langfuse=ready.langfuse,
             max_concurrency=ready.max_concurrency,
             on_item=_print_item,
+            extra_run_metadata=local_prompt_run_metadata,
         )
     except (StartupError, DatasetUnavailableError) as error:
         print(f"Couldn't start: {error}")

@@ -1,6 +1,6 @@
 """The prompt files in the repository's ``prompts/`` folder, for tests that guard their wording.
 
-At run time Simone reads these prompts from Langfuse; the files are what gets pushed there.
+The files are what gets pushed to Langfuse, and what Simone reads with local prompts on.
 """
 
 from pathlib import Path

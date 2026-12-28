@@ -4,22 +4,23 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Commands
 
-- Start Postgres: `docker compose up -d` (pgvector on 127.0.0.1:5433, databases `simone` and `simone_test`)
+- Start Postgres: `docker compose up -d postgres` (pgvector on 127.0.0.1:5433, databases `simone` and `simone_test`)
+- Everything in Docker instead: `docker compose up` (database, server and board). One way or the other, never both: they share the database, and a server that starts marks the other one's unfinished work as stopped. An agent testing this uses its own `COMPOSE_PROJECT_NAME` and ports, never the owner's
 - Migrate: `uv run alembic upgrade head`
-- Run the server: `uv run simone` (localhost:8000; never bind 0.0.0.0)
+- Run the server: `uv run simone` (localhost:8000; never bind 0.0.0.0. The one exception is inside the container, set in `docker-compose.yml`, where every published port must start with `127.0.0.1:`)
 - All tests: `uv run pytest` · one file: `uv run pytest tests/path/test_file.py` · one test: add `::test_name`
 - Live tests (real services, cost money): `SIMONE_LIVE=1 uv run pytest -m live`
 - Lint / format / types: `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy`
 - Frontend (in `frontend/`, pnpm): `pnpm dev` · `pnpm test` · `pnpm typecheck` · `pnpm lint` · `pnpm gen:api` (regenerates the API client from the server's OpenAPI)
-- Push prompt files to Langfuse: `uv run python -m scripts.push_prompts`
+- Push prompt files to Langfuse (only from `main`, nothing uncommitted): `uv run python -m scripts.push_prompts`
 - Full HD posts to Instagram need `cloudflared` (`brew install cloudflared`): it opens a temporary public link to the one video while Instagram downloads it. Without it nothing is posted there: never send a smaller or softer video to any platform (owner's rule). Tests and the pretend Instagram never open a public link.
 - Make a video from a board brief (server running): `uv run make_video <brief_id>`
 
 ## How the pieces fit
 
 - `src/agents/` holds one folder per agent: `research` (topic → quote-verified brief), `scriptwriter` (brief → script), `video` (script → card video), `publisher` (finished video → post draft; Google login and, later, uploads). `src/core/` is what they share: board API, database, LLM client, settings, costs, tracing, prompt sync. New code shared by two agents goes in `core`.
-- Prompts live as files in `prompts/` (one subfolder per agent besides research) and are the source of truth; Langfuse `production` holds a copy. An agent's run command refuses to start, and the server warns at startup, when a prompt file differs from Langfuse, so push after editing a prompt.
-- The server reads video kit files from disk live, but Python code and prompt versions only at startup: restart `uv run simone` after changes.
+- Prompts live as files in `prompts/` (one subfolder per agent besides research) and are the source of truth; Langfuse `production` holds a copy. With `SIMONE_USE_LOCAL_PROMPTS=true` the app and the experiment and judge test commands run on the files (the app then needs no Langfuse), so test a prompt edit on a branch that way; `production` means merged, so push from `main` after merging. With Langfuse on, a board job or run command stops before spending money when a prompt it needs differs from its file, and the server warns at startup about script and post prompts.
+- The server reads video kit files from disk live, but Python code and prompts only at startup: restart `uv run simone` after changes.
 - Tests only ever touch `simone_test`; `TEST_DATABASE_URL` must point there because the schema is dropped every run.
 - mypy is strict with `disallow_any_explicit`; no `Any`, no casts as escape hatches.
 
@@ -27,14 +28,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - Readable code first: long, descriptive names; file and module names that can't be confused; one job per function; plain-English docstrings.
 - Fix problems with general rules that work for every topic, not fixes for one video or topic. Find the root cause for free before spending money.
-- Paid runs of $1 or more need the owner's OK (see Factory settings). Before a paid run, send any new or changed strict JSON answer format to Anthropic once via OpenRouter with `max_completion_tokens` ~16; read `error.metadata.raw` on refusal.
+- Paid runs use the developer's own keys and money: ask before any of them, unless `CLAUDE.local.md` (each developer's own, never committed) allows it. Before a paid run, send any new or changed strict JSON answer format to Anthropic once via OpenRouter with `max_completion_tokens` ~16; read `error.metadata.raw` on refusal.
 - Commit only what the code needs to run, plus `docs/glossary.md`, `docs/backlog.md`, `docs/dataset/*.json` and `prompts/`. Never commit specs, plans, briefs, ADRs, council or research notes, or diagrams (`docs/` is gitignored for this reason).
 - Langfuse allows only 50 score deletions per day: get score ids, names and dates right before uploading. Resending with the same id, name and date replaces a score without deleting.
 
 ## Factory settings (see ~/.claude/WORKFLOW.md)
 
 - Top layer the owner tests: the board UI (`frontend/`, `pnpm dev` on http://localhost:5173, talking to the API on :8000). For a backend-only slice, the API endpoints (http://localhost:8000/docs).
-- Paid services: OpenRouter (Opus, Veo, Seedream), Exa, voice. An agent may spend under $1 per slice test without asking; if a test's estimate reaches $1, skip it and list it under "Your decisions" with the estimate. Set `SIMONE_VIDEO_COST_LIMIT_USD=1` for test runs. Reports show "Cost so far".
+- Paid services: OpenRouter (Opus, Veo, Seedream), Exa, voice. Ask first, with an estimate, unless `CLAUDE.local.md` sets a limit. Set `SIMONE_VIDEO_COST_LIMIT_USD=1` for test runs. Reports show "Cost so far".
 - Feature tester's own instance (never the owner's server on :8000 or the real database). Run the full `uv run pytest` first: it drops and rebuilds the `simone_test` schema, so it must never run while the tester is using it. Then, with `TEST` = the `TEST_DATABASE_URL` value from `.env`:
   - `DATABASE_URL=$TEST uv run alembic upgrade head`
   - Finished videos to publish: `uv run python -m tests.seed_finished_videos` (puts four topics with finished videos in `simone_test` and prints each video's file path; run it after the migration, as many times as needed, and only ever on the test database)

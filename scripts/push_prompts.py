@@ -2,14 +2,16 @@
 
     uv run python -m scripts.push_prompts
 
+It uploads only what is merged: it refuses unless the branch is ``main``, nothing is uncommitted
+and, when there is a remote called ``origin``, ``HEAD`` is a freshly fetched ``origin/main``.
+An edited prompt is tried on a branch with ``SIMONE_USE_LOCAL_PROMPTS=true``.
+
 Only prompts whose text differs from Langfuse ``production`` are pushed; each push is read back
 to check it landed. Simone's files directly in ``prompts/`` and each agent's subfolder (e.g.
 ``prompts/scriptwriter/``) are all pushed. Prints one line per prompt (``pushed vN`` or
-``unchanged vN``). The commit message is the short git commit, noting uncommitted changes. Run it
-before every experiment: an agent's run command refuses to start while one of its own prompt
-files differs from Langfuse.
-Exit codes: 0 done, 1 bad arguments, 2 failed (settings missing, Langfuse failed, or a push did
-not land).
+``unchanged vN``). The commit message is the short git commit.
+Exit codes: 0 done, 1 bad arguments, 2 failed (not allowed from here, settings missing, Langfuse
+failed, or a push did not land).
 Needs only the Langfuse keys and base URL.
 """
 
@@ -43,13 +45,40 @@ def _run_git(args: list[str]) -> str:
     return done.stdout
 
 
-def git_commit_message(git: GitRunner = _run_git) -> str:
+UPLOAD_ONLY_AFTER_MERGING = (
+    "Prompts are uploaded from main, after your change is merged.\n"
+    "To try an edited prompt on a branch, set SIMONE_USE_LOCAL_PROMPTS=true."
+)
+
+
+def find_why_upload_is_refused(git: GitRunner) -> str | None:
+    """Why the files here may not be uploaded, or ``None`` when they are what is merged. A git
+    command that fails refuses too: not knowing is not permission."""
+    try:
+        branch = git(["rev-parse", "--abbrev-ref", "HEAD"]).strip()
+        if branch != "main":
+            return f"you are on {branch}, not main."
+        # Untracked files count: a new prompt file would be uploaded without being merged.
+        if git(["status", "--porcelain", "--untracked-files=normal"]).strip():
+            return "there are uncommitted changes."
+        # No shared copy to compare with, so a clean main is what is merged.
+        if "origin" not in git(["remote"]).split():
+            return None
+        git(["fetch", "origin", "main"])
+        if git(["rev-parse", "HEAD"]).strip() != git(["rev-parse", "FETCH_HEAD"]).strip():
+            return "your main isn't the same as origin/main."
+    except (OSError, subprocess.CalledProcessError):
+        return "git couldn't check the branch against what is merged."
+    return None
+
+
+def describe_current_git_commit(git: GitRunner = _run_git) -> str:
     """``<short HEAD>``, plus `` (uncommitted changes)`` when the tree is dirty."""
     try:
         head = git(["rev-parse", "--short", "HEAD"]).strip()
         dirty = bool(git(["status", "--porcelain"]).strip())
     except (OSError, subprocess.CalledProcessError):
-        return "manual push"
+        return "unknown commit"
     return f"{head} (uncommitted changes)" if dirty else head
 
 
@@ -76,13 +105,18 @@ def main(
     *,
     folder: Path = PROMPTS_FOLDER,
     client_factory: Callable[[], PromptSyncClient] = langfuse_client,
-    message: Callable[[], str] = git_commit_message,
+    message: Callable[[], str] = describe_current_git_commit,
+    git: GitRunner = _run_git,
 ) -> int:
     parser = argparse.ArgumentParser(description="Push changed prompt files to Langfuse.")
     try:
         parser.parse_args(argv)
     except SystemExit as stop:
         return 0 if stop.code == 0 else 1  # --help is fine; any argument is a mistake
+    refusal = find_why_upload_is_refused(git)
+    if refusal is not None:
+        print(f"Nothing was uploaded: {refusal}\n{UPLOAD_ONLY_AFTER_MERGING}")
+        return 2
     try:
         every_agent_prompt_texts_by_name = read_prompt_files_of_every_agent(folder)
         push(
@@ -93,8 +127,8 @@ def main(
         )
     except Exception as error:  # any settings, Langfuse or network failure: stop, don't retry
         print(
-            f"Push failed: {describe_push_failure(error)} — fix it and re-run "
-            "(pushed lines above stand)"
+            f"Upload failed: {describe_push_failure(error)}. Fix it and run this again. "
+            "Prompts listed above as pushed were uploaded."
         )
         return 2
     return 0

@@ -42,14 +42,14 @@ def test_the_channel_is_read_with_the_access_token() -> None:
                 "items": [
                     {
                         "id": "UC123",
-                        "snippet": {"title": "subspace", "customUrl": "@example_channel"},
+                        "snippet": {"title": "sample", "customUrl": "@example_channel"},
                     }
                 ]
             },
         )
 
     assert read(handler) == YouTubeChannel(
-        channel_id="UC123", title="subspace", handle="@example_channel"
+        channel_id="UC123", title="sample", handle="@example_channel"
     )
     (request,) = seen
     assert request.url.path == "/youtube/v3/channels"

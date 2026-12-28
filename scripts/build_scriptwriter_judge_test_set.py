@@ -54,7 +54,11 @@ from agents.scriptwriter.review_page_data import (
     SCRIPTWRITER_DATASET_NAMES_TO_SEARCH,
 )
 from agents.scriptwriter.script_judges import ALL_SCRIPT_JUDGE_NAMES, ScriptJudgeName
-from core.config import ConfigError, load_settings_from_env
+from core.config import (
+    ConfigError,
+    load_settings_from_env,
+    require_langfuse_keys,
+)
 
 LANGFUSE_TIMEOUT_SECONDS = 30
 LANGFUSE_PAGE_SIZE = 100
@@ -141,11 +145,11 @@ class CommandLineArguments:
 
 def connect_to_langfuse() -> JudgeTestSetLangfuseClient:
     """Read the settings and build the Langfuse client. Makes no network call."""
-    settings = load_settings_from_env()
+    keys = require_langfuse_keys(load_settings_from_env())
     return Langfuse(
-        public_key=settings.langfuse_public_key,
-        secret_key=settings.langfuse_secret_key,
-        base_url=settings.langfuse_base_url,
+        public_key=keys.public_key,
+        secret_key=keys.secret_key,
+        base_url=keys.base_url,
         # Scores, runs and datasets are read and written through the API, which works without
         # tracing.
         tracing_enabled=False,

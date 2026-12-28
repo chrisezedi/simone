@@ -39,7 +39,11 @@ from agents.scriptwriter.review_page_data import (
     ScriptwriterRunNotFoundError,
 )
 from agents.scriptwriter.run_scripts import ScriptwriterRunScripts, read_run_scripts
-from core.config import ConfigError, load_settings_from_env
+from core.config import (
+    ConfigError,
+    load_settings_from_env,
+    require_langfuse_keys,
+)
 from scripts.build_scriptwriter_review_page import REVIEWS_FOLDER, safe_file_name
 
 GRADING_PACK_FILE_SUFFIX = "-grading-pack.html"
@@ -66,11 +70,11 @@ class CommandLineArguments:
 
 def connect_to_langfuse() -> ReviewPageLangfuseClient:
     """Read the settings and build the Langfuse client. Makes no network call."""
-    settings = load_settings_from_env()
+    keys = require_langfuse_keys(load_settings_from_env())
     return Langfuse(
-        public_key=settings.langfuse_public_key,
-        secret_key=settings.langfuse_secret_key,
-        base_url=settings.langfuse_base_url,
+        public_key=keys.public_key,
+        secret_key=keys.secret_key,
+        base_url=keys.base_url,
         # The page only reads, so nothing is traced.
         tracing_enabled=False,
         timeout=LANGFUSE_TIMEOUT_SECONDS,

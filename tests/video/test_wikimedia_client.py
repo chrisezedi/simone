@@ -385,7 +385,7 @@ class TestPacing:
 
     def test_the_user_agent_says_who_to_contact_without_personal_details(self) -> None:
         # Wikimedia allows far fewer requests from a client that gives no contact.
-        assert "https://www.youtube.com/@example_channel" in USER_AGENT
+        assert "https://github.com/chrisezedi/simone" in USER_AGENT
         assert "bot" in USER_AGENT.casefold()
 
     def test_maxlag_is_sent_and_a_lagged_answer_is_retried_after_its_wait(self) -> None:

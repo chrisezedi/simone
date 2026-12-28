@@ -52,9 +52,9 @@ class PretendAccount:
 
 ACCOUNTS = (
     PretendAccount(
-        "subspace",
-        "Channel: subspace (@example_channel)",
-        PretendChannel("UC-pretend-subspace", "subspace", "@example_channel"),
+        "sample",
+        "Channel: sample (@example_channel)",
+        PretendChannel("UC-pretend-sample", "sample", "@example_channel"),
     ),
     PretendAccount(
         "second",

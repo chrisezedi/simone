@@ -44,7 +44,11 @@ from agents.scriptwriter.review_page_data import (
 )
 from agents.scriptwriter.review_page_html import LangfuseTraceUrlBuilder, render_review_page
 from agents.scriptwriter.review_page_layout import add_up_run_totals, lay_out_reviewed_briefs
-from core.config import ConfigError, load_settings_from_env
+from core.config import (
+    ConfigError,
+    load_settings_from_env,
+    require_langfuse_keys,
+)
 
 REVIEWS_FOLDER = Path("reviews")
 
@@ -113,18 +117,16 @@ class CommandLineArguments:
 
 def connect_to_langfuse() -> ReviewPageConnections:
     """Read the settings and build the Langfuse client. Makes no network call."""
-    settings = load_settings_from_env()
+    keys = require_langfuse_keys(load_settings_from_env())
     langfuse_client = Langfuse(
-        public_key=settings.langfuse_public_key,
-        secret_key=settings.langfuse_secret_key,
-        base_url=settings.langfuse_base_url,
+        public_key=keys.public_key,
+        secret_key=keys.secret_key,
+        base_url=keys.base_url,
         # The page only reads, so nothing is traced.
         tracing_enabled=False,
         timeout=LANGFUSE_TIMEOUT_SECONDS,
     )
-    return ReviewPageConnections(
-        langfuse_client=langfuse_client, langfuse_base_url=settings.langfuse_base_url
-    )
+    return ReviewPageConnections(langfuse_client=langfuse_client, langfuse_base_url=keys.base_url)
 
 
 def main(

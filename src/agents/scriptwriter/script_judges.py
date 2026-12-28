@@ -88,8 +88,9 @@ def judge_script(
 def find_locked_judge_problems(
     locked_judges: Mapping[str, LockedScriptJudge], judge_pins: Pins
 ) -> list[str]:
-    """What is wrong with the locked judges: a name that isn't a judge, or a model or reasoning
-    effort that differs from the judge's step pin (the two must never drift apart)."""
+    """What is wrong with the locked judges: a name that isn't a judge, a prompt version
+    below 1 (a local file, never tested), or a model or reasoning effort that differs
+    from the judge's step pin (the two must never drift apart)."""
     problems: list[str] = []
     for judge_name_text, locked_judge in locked_judges.items():
         judge_name = find_script_judge_name(judge_name_text)
@@ -97,6 +98,11 @@ def find_locked_judge_problems(
             problems.append(f'"{judge_name_text}" is not a scriptwriter judge name')
             continue
         step_pin = judge_pins.steps[JUDGE_STEP_BY_JUDGE_NAME[judge_name]]
+        if locked_judge.prompt_version < 1:
+            problems.append(
+                f"{judge_name}: locked prompt version {locked_judge.prompt_version} is not a "
+                "Langfuse version (version 0 is a local file, whose wording was never tested)"
+            )
         if locked_judge.model != step_pin.model:
             problems.append(
                 f"{judge_name}: locked model {locked_judge.model} differs from its step pin "

@@ -1,6 +1,8 @@
-"""LangfusePromptSource: returns name/version/text, turns every failure into one error."""
+"""The prompt sources (Langfuse, and the repository's files): each returns name/version/text and
+turns every failure into one error."""
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -9,6 +11,7 @@ from langfuse.api import NotFoundError, Prompt_Chat, Prompt_Text
 from langfuse.api.core.api_error import ApiError
 from langfuse.model import ChatPromptClient, TextPromptClient
 
+from core.local_prompt_source import LocalPromptSource
 from core.prompt_store import (
     CROSS_CHECK_PROMPT,
     EXTRACT_PROMPT,
@@ -171,3 +174,36 @@ def test_a_missing_prompt_is_not_tried_again() -> None:
     with pytest.raises(PromptUnavailableError):
         LangfusePromptSource(fake, sleep=lambda seconds: None).get_version("video/check", 9)
     assert len(fake.calls) == 1
+
+
+# --- prompts read from the repository's files (SIMONE_USE_LOCAL_PROMPTS) -------------------
+
+
+def make_prompts_folder(prompts_folder: Path) -> Path:
+    (prompts_folder / "reflect.md").write_bytes(b"Review {{criteria}}\r\n")
+    (prompts_folder / "scriptwriter").mkdir()
+    (prompts_folder / "scriptwriter" / "write_script.md").write_bytes(b"Write a script.")
+    return prompts_folder
+
+
+def test_a_local_prompt_is_the_files_exact_text_as_version_0(tmp_path: Path) -> None:
+    source = LocalPromptSource(make_prompts_folder(tmp_path))
+    assert source.get("simone/reflect") == FetchedPrompt(
+        name="simone/reflect", version=0, text="Review {{criteria}}\r\n"
+    )
+    assert source.get("scriptwriter/write_script").text == "Write a script."
+
+
+def test_local_prompts_are_read_once_when_the_source_is_built(tmp_path: Path) -> None:
+    source = LocalPromptSource(make_prompts_folder(tmp_path))
+    (tmp_path / "reflect.md").write_text("Edited after startup.")
+    assert source.get("simone/reflect").text == "Review {{criteria}}\r\n"
+
+
+def test_a_prompt_without_a_local_file_is_unavailable(tmp_path: Path) -> None:
+    source = LocalPromptSource(make_prompts_folder(tmp_path))
+    with pytest.raises(PromptUnavailableError) as raised:
+        source.get("simone/unknown")
+    assert raised.value.error_detail() == (
+        "prompts: could not fetch simone/unknown from the prompts folder (no such file)"
+    )

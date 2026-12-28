@@ -29,7 +29,7 @@ from agents.video.wikimedia_client import WikimediaClient
 from core.config import HYPERFRAMES_VERSION, VIDEO_SCENE_PINS, VIDEO_VOICE, Settings
 from core.finished_video_store import LocalFolderVideoStore
 from core.llm.client import LLMClient
-from core.prompt_store import LangfusePromptSource
+from core.prompt_source_choice import choose_prompt_source
 from core.tracing import LangfuseVideoTracer
 
 __all__ = ["CardVideoServices", "connect_card_services"]
@@ -53,7 +53,7 @@ def connect_card_services(settings: Settings) -> CardVideoServices:
         narrator=media,
         transcriber=media,
         llm=opus,
-        prompts=LangfusePromptSource(opus.langfuse),
+        prompts=choose_prompt_source(settings, opus.langfuse),
         renderer=HyperFramesRenderer(
             hyperframes_command(HYPERFRAMES_VERSION),
             time_limit_seconds=settings.render_time_limit_seconds,

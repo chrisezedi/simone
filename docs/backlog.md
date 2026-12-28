@@ -290,6 +290,60 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - **Where to look:** `SideBySide` in `frontend/src/board/Board.tsx`.
 - **Done when:** Tab follows newest to oldest, and a new card leaves the others' messages in place.
 
+### A refused key message names the right key, and a passing refusal is tried again
+- **What happens now:** on 2026-12-28 a script failed after 1.5 seconds with "OpenRouter refused the key" (401, "Provider returned error"), though the same key had just worked for research. Pressing Retry worked. Scripts go through OpenRouter on the owner's own Anthropic key, so the refusal probably came from Anthropic, not OpenRouter.
+- **Why it can wait:** it was seen once, nothing was lost, and Retry fixed it. But the message could make someone replace a key that works.
+- **Where to look:** `failure_for_status` in `src/core/llm/client.py` (401 is never tried again), `src/core/model_error_reasons.py`. OpenRouter's error body may name the provider: check a real one first.
+- **Done when:** a refusal from the model's provider says so, and one that passes is tried again before the card shows a failure.
+
+### A long video with diagrams has enough time in Docker
+- **What happens now:** each try at a video stops after one hour. Drawing is about six times slower in Docker (a 96-second video took 6.5 minutes on the owner's Mac, 2026-12-28), and diagram cards are drawn separately with the same tool. On a slow computer a try could end with "Took too long".
+- **Why it can wait:** it hasn't happened, and Retry keeps the finished work and gets a new hour.
+- **Where to look:** `VIDEO_ATTEMPT_TIME_LIMIT_SECONDS` in `src/core/config.py`, `SIMONE_RENDER_TIME_LIMIT_SECONDS` in `docker-compose.yml`.
+- **Done when:** a video with three diagrams finishes in Docker on a slow computer in one try.
+
+### The server warns at startup about every prompt that differs
+- **What happens now:** with Langfuse on, the startup warning covers the script and post prompts only. A research or video prompt that differs is noticed when a job needs it.
+- **Why it can wait:** that job stops before spending anything and says what to do.
+- **Where to look:** `_build_startup_prompt_check` in `src/core/api/app.py`.
+- **Done when:** the warning names any differing prompt of any agent.
+
+### The board doesn't say "prompt v0"
+- **What happens now:** with local prompts on, a script says "Written with prompt v0" and a brief "judge-true v0", because a local file has no version number.
+- **Why it can wait:** it is only the wording.
+- **Where to look:** `frontend/src/board/BriefDetail.tsx`.
+- **Done when:** it says "Written with the local prompt files" instead.
+
+### I can post to Instagram from Docker
+- **What happens now:** posting needs `cloudflared`, which isn't in the Docker image, so it only works without Docker. `.env.example` says so.
+- **Why it can wait:** the owner posts without Docker.
+- **Where to look:** `Dockerfile`, `src/agents/publisher/post_to_instagram_job.py`.
+- **Done when:** a post to the pretend Instagram works from the Docker server.
+
+### HyperFrames' own packages are locked
+- **What happens now:** HyperFrames is pinned to one version, but the packages it brings along aren't. A hijacked one could run on the computer of someone who runs Simone without Docker.
+- **Why it can wait:** very unlikely, and since 2026-12-28 those programs are never given Simone's keys. In Docker it stays inside the container.
+- **Where to look:** `hyperframes_command` in `src/agents/video/hyperframes_render.py`, the `npx` line in `Dockerfile`.
+- **Done when:** HyperFrames is installed from a lockfile with `npm ci`.
+
+### Picture downloads only come from the expected websites
+- **What happens now:** Commons and Pexels downloads follow a redirect to any address, and the size is checked after the whole file is read.
+- **Why it can wait:** the addresses come from those two services' own answers.
+- **Where to look:** `src/agents/video/wikimedia_client.py`, the Pexels client.
+- **Done when:** another website is refused, and reading stops at the size limit.
+
+### Printing the settings never shows a key
+- **What happens now:** nothing prints the whole settings object, but if something did, it would show the OpenRouter, Exa, Langfuse and Pexels keys.
+- **Why it can wait:** no code does it.
+- **Where to look:** `Settings` in `src/core/config.py`; the YouTube and Instagram secrets already use `repr=False`.
+- **Done when:** a test prints the settings and finds no key.
+
+### The Claude Code check is kind to people without uv
+- **What happens now:** `.claude/settings.json` runs lint and type checks when Claude finishes. For someone who only has Docker, `uv` is missing, so the check fails and tells Claude to keep working.
+- **Why it can wait:** it harms nothing, and only affects people who open Simone in Claude Code without `uv`.
+- **Where to look:** `.claude/hooks/fast_checks_before_finishing.sh`.
+- **Done when:** the check is skipped, with one line saying why, when `uv` isn't installed.
+
 ## Done
 
 - 2026-12-16: **Happy path first in the workflow.** Edge cases are marked now or later, the owner decides, and "later" goes in this file.

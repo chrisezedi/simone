@@ -1,6 +1,6 @@
-"""The test_scriptwriter_judge command: push the judge prompts, run one test, print the report.
+"""The test_scriptwriter_judge command: check the judge prompts, run one test, print the report.
 
-Every service is a fake (the prompt fake of ``push_prompts``, the experiment fake of the
+Every service is a fake (the prompt fake of ``prompt_sync``, the experiment fake of the
 scriptwriter run, and a datasets and projects API), so nothing here touches the network or a
 paid model.
 """
@@ -238,7 +238,7 @@ class JudgeClientWithVerdictsPerRun:
 class FakeServices:
     langfuse: FakeJudgeTestLangfuse = field(
         default_factory=lambda: FakeJudgeTestLangfuse(
-            prompts=FakePromptLangfuse(live={PROMPT_NAME: (2, "an older prompt")}),
+            prompts=FakePromptLangfuse(live={PROMPT_NAME: (3, PROMPT_TEXT)}),
             experiments=FakeExperimentLangfuse(
                 datasets={
                     SET_1: FakeDataset(items=set_items(SET_1)),
@@ -256,6 +256,7 @@ class FakeServices:
     )
     pins_connected_with: list[Pins] = field(default_factory=list)
     traces_sent: int = 0
+    use_local_prompts: bool = False
 
     def connect(self, judge_pins: Pins) -> JudgeTestConnections:
         self.pins_connected_with.append(judge_pins)
@@ -264,6 +265,7 @@ class FakeServices:
             langfuse_client=self.langfuse,
             langfuse_base_url=BASE_URL,
             send_pending_traces_to_langfuse=self.record_traces_sent,
+            use_local_prompts=self.use_local_prompts,
         )
 
     def record_traces_sent(self) -> None:
@@ -283,7 +285,7 @@ def prompts_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def run_command(arguments: list[str], services: FakeServices) -> int:
-    return main(arguments, connect=services.connect, commit_message=lambda: "abc1234")
+    return main(arguments, connect=services.connect, describe_git_commit=lambda: "abc1234")
 
 
 def never_connected(judge_pins: Pins) -> JudgeTestConnections:
@@ -315,13 +317,13 @@ def test_help_exits_0() -> None:
 # --- startup ------------------------------------------------------------------------------------
 
 
-def test_a_full_run_pushes_the_prompt_runs_the_newest_set_and_prints_the_report(
+def test_a_full_run_runs_the_newest_set_and_prints_the_report(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = FakeServices()
     assert run_command(["--judge", JUDGE, "--name", "hook-judge-v1"], services) == 0
     output = capsys.readouterr().out
-    assert f"{PROMPT_NAME}: pushed v3" in output
+    assert services.langfuse.prompts.created == []
     calls = services.langfuse.experiments.experiment_calls
     assert len(calls) == 1
     assert calls[0].name == "hook-judge-v1"
@@ -344,10 +346,50 @@ def test_a_full_run_pushes_the_prompt_runs_the_newest_set_and_prints_the_report(
     assert services.traces_sent == 1
 
 
-def test_only_the_judges_prompts_are_pushed() -> None:
+def test_a_prompt_that_differs_stops_the_test_and_is_not_uploaded(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     services = FakeServices()
-    run_command(["--judge", JUDGE], services)
-    assert [created.name for created in services.langfuse.prompts.created] == [PROMPT_NAME]
+    services.langfuse.prompts.live = {PROMPT_NAME: (2, "an older prompt")}
+    assert run_command(["--judge", JUDGE], services) == 2
+    output = capsys.readouterr().out
+    assert "Couldn't start: prompt files differ from Langfuse production" in output
+    assert PROMPT_NAME in output and "SIMONE_USE_LOCAL_PROMPTS=true" in output
+    assert services.langfuse.prompts.created == []
+    assert services.llm_client.calls == []
+
+
+def test_with_local_prompts_the_edited_file_is_tested_and_the_run_says_so(
+    prompts_folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (prompts_folder / "scriptwriter-judges" / f"{JUDGE}.md").write_text("Edited on a branch.")
+    services = FakeServices(use_local_prompts=True)
+    assert run_command(["--judge", JUDGE], services) == 0
+    assert "Running on the local prompt files (commit abc1234)." in capsys.readouterr().out
+    assert services.llm_client.calls[0][1] == "Edited on a branch."
+    metadata = services.langfuse.experiments.experiment_calls[0].metadata
+    assert metadata is not None
+    assert (metadata["prompt_source"], metadata["git_commit"]) == ("local files", "abc1234")
+    assert metadata["prompt_fingerprint"] and metadata["prompt_version"] == "0"
+    assert services.langfuse.prompt_versions_asked_for == []
+    assert services.langfuse.prompts.created == []
+
+
+@pytest.mark.parametrize(
+    ("options", "refusal"),
+    [
+        (["--final"], "--final can't be used with local prompts"),
+        (["--prompt-version", "1"], "--prompt-version can't be used with local prompts"),
+    ],
+)
+def test_local_prompts_can_never_lock_a_judge_or_pick_a_version(
+    options: list[str], refusal: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    services = FakeServices(use_local_prompts=True)
+    assert run_command(["--judge", JUDGE, *options], services) == 2
+    assert f"Couldn't start: {refusal}" in capsys.readouterr().out
+    assert services.llm_client.calls == []
+    assert services.langfuse.experiments.experiment_calls == []
 
 
 def test_the_scores_are_written_on_items_and_run() -> None:
@@ -447,11 +489,11 @@ def test_missing_settings_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
     assert "LANGFUSE_BASE_URL is not set" in capsys.readouterr().out
 
 
-def test_a_failed_push_exits_2_without_leaking_error_text(
+def test_a_failed_prompt_comparison_exits_2_without_leaking_error_text(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     services = FakeServices()
-    services.langfuse.prompts.create_error = RuntimeError(SECRET_IN_ERROR)
+    services.langfuse.prompts.get_error = RuntimeError(SECRET_IN_ERROR)
     assert run_command(["--judge", JUDGE], services) == 2
     output = capsys.readouterr().out
     assert "RuntimeError" in output and SECRET_IN_ERROR not in output
@@ -536,8 +578,8 @@ def test_final_starts_up_once_before_the_runs(capsys: pytest.CaptureFixture[str]
     run_command(["--judge", JUDGE], improving_services)
     services = final_check_services()
     run_command(["--judge", JUDGE, "--final"], services)
-    assert [created.name for created in services.langfuse.prompts.created] == [PROMPT_NAME]
-    # The push and the prompt fetch ask Langfuse exactly as often as one improving run does.
+    assert services.langfuse.prompts.created == []
+    # The prompt check and fetch ask Langfuse exactly as often as one improving run does.
     assert (
         services.langfuse.prompt_versions_asked_for
         == improving_services.langfuse.prompt_versions_asked_for

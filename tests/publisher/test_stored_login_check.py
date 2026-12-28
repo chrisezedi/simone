@@ -116,8 +116,8 @@ class Setup:
             save_connected_account(
                 session,
                 platform="youtube",
-                channel_id="UC-pretend-subspace",
-                channel_title="subspace",
+                channel_id="UC-pretend-sample",
+                channel_title="sample",
                 channel_handle="@example_channel",
                 refresh_token=refresh_token,
                 login_expires_at=login_expires_at,

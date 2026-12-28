@@ -60,7 +60,13 @@ from agents.scriptwriter.stress_dataset import (
     sort_brief_for_gate,
 )
 from core.api.app import build_gate_factory
-from core.config import JUDGE_TRUE_PROMPT_VERSION, PINS, ConfigError, load_settings_from_env
+from core.config import (
+    JUDGE_TRUE_PROMPT_VERSION,
+    PINS,
+    ConfigError,
+    load_settings_from_env,
+    require_langfuse_keys,
+)
 from core.db.briefs_repo import BriefRecord, get_brief_by_langfuse_trace_id, get_source_pages
 from core.db.connection import SessionFactory, make_engine, session_factory
 from core.llm.client import LLMClient
@@ -163,6 +169,7 @@ def connect_for_real() -> StressDatasetConnections:
     """Read the settings, check Postgres answers, and build the Langfuse client. The gate's
     clients are built only when ``build_gate_runner`` is called."""
     settings = load_settings_from_env()  # every key the gate needs, or ConfigError
+    keys = require_langfuse_keys(settings)
     sessions = session_factory(make_engine(settings.database_url))
     try:
         with sessions() as session:
@@ -170,9 +177,9 @@ def connect_for_real() -> StressDatasetConnections:
     except SQLAlchemyError as error:
         raise CouldNotStartError(f"Postgres unreachable ({type(error).__name__})") from None
     langfuse_client = Langfuse(
-        public_key=settings.langfuse_public_key,
-        secret_key=settings.langfuse_secret_key,
-        base_url=settings.langfuse_base_url,
+        public_key=keys.public_key,
+        secret_key=keys.secret_key,
+        base_url=keys.base_url,
         # Runs and datasets are read and written through the API, which works without tracing.
         tracing_enabled=False,
         timeout=LANGFUSE_TIMEOUT_SECONDS,

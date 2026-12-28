@@ -42,6 +42,9 @@ from core.db.briefs_repo import (
 from core.db.connection import session_factory
 from tests.db.test_briefs_repo import make_brief
 
+# The server answers only to this computer's names, and the test client's usual one is made up.
+THIS_COMPUTER = "http://localhost"
+
 TOPIC_ERROR = {"error": "topic must be 1\u2013200 characters"}
 DETAIL_FIELDS = {
     "id",
@@ -131,7 +134,7 @@ def client_for(
         reveal_in_folder=reveal_in_folder,
         can_show_in_folder=can_show_in_folder,
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url=THIS_COMPUTER) as client:
         yield client
 
 
@@ -346,9 +349,9 @@ class TestBackgroundRun:
             runner=noop_runner,
             script_writer=noop_script_writer,
         )
-        with TestClient(app):
+        with TestClient(app, base_url=THIS_COMPUTER):
             pass
-        with TestClient(app, raise_server_exceptions=False) as client:
+        with TestClient(app, base_url=THIS_COMPUTER, raise_server_exceptions=False) as client:
             # Lifespan runs again on re-entry, so the app must build a fresh pool each time.
             assert client.post("/briefs", json={"topic": "t"}).status_code == 202
 
@@ -425,7 +428,7 @@ class TestStartupCleanup:
             runner=noop_runner,
             script_writer=noop_script_writer,
         )
-        with TestClient(app, raise_server_exceptions=False):
+        with TestClient(app, base_url=THIS_COMPUTER, raise_server_exceptions=False):
             pass
         assert "could not mark interrupted runs at startup" in caplog.text
 
@@ -440,7 +443,7 @@ def test_unexpected_exception_is_a_generic_500_json(migrated_engine: sa.Engine) 
         runner=noop_runner,
         script_writer=noop_script_writer,
     )
-    with TestClient(app, raise_server_exceptions=False) as client:
+    with TestClient(app, base_url=THIS_COMPUTER, raise_server_exceptions=False) as client:
         response = client.get("/briefs")
     assert response.status_code == 500
     assert response.json() == {"error": "internal error"}
@@ -1162,7 +1165,7 @@ class TestCors:
             runner=noop_runner,
             script_writer=noop_script_writer,
         )
-        with TestClient(app) as client:
+        with TestClient(app, base_url=THIS_COMPUTER) as client:
             allowed = client.get("/briefs", headers={"Origin": "https://board.example.com"})
             local = client.get("/briefs", headers={"Origin": self.BOARD})
         assert allowed.headers["access-control-allow-origin"] == "https://board.example.com"

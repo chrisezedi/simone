@@ -1,4 +1,4 @@
-"""Push the scriptwriter prompt, write a script for each test brief, and build the review page.
+"""Write a script for each test brief with the scriptwriter prompt, and build the review page.
 
     uv run --env-file .env python -m scripts.run_scriptwriter_experiment --name scriptwriter-v2
     uv run --env-file .env python -m scripts.run_scriptwriter_experiment --name trial --limit 1
@@ -10,14 +10,12 @@
     --dataset  v2-dev (default, ``scriptwriter/v2/dev``) or stress-test
                (``scriptwriter/stress-test``); the review page finds the run on either
 
-One command for the three steps of trying a scriptwriter prompt change. Each step reuses the
+One command for the two steps of trying a scriptwriter prompt change. Each step reuses the
 command that does it on its own:
-1. push the scriptwriter's prompt files to Langfuse (``scripts.push_prompts``). Only the
-   scriptwriter's prompts are read and pushed, never Simone's; an unchanged prompt is left as
-   it is. A failed push stops everything before any paid model call;
-2. write a script for each brief as a Langfuse experiment (``scripts.run_scriptwriter``), with
-   all of its startup checks;
-3. build the review page of that exact run (``scripts.build_scriptwriter_review_page``).
+1. write a script for each brief as a Langfuse experiment (``scripts.run_scriptwriter``), with
+   all of its startup checks. With ``SIMONE_USE_LOCAL_PROMPTS=true`` the prompt files on this
+   branch are used; otherwise they must match Langfuse ``production``. Nothing is uploaded;
+2. build the review page of that exact run (``scripts.build_scriptwriter_review_page``).
    Langfuse takes in a run's briefs a little after the run ends, so this step first waits
    (up to 90 s, checking every 5 s) until Langfuse has every brief the run wrote. If some are
    still missing after that, the page is built with the briefs found and a warning says so.
@@ -42,13 +40,10 @@ from agents.scriptwriter.review_page_data import (
 )
 from agents.scriptwriter.run_on_dataset import ScriptwriterRunSummary
 from agents.scriptwriter.startup_checks import ScriptwriterStartupError
-from core.config import ConfigError, load_settings_from_env
-from core.prompt_sync import (
-    SCRIPTWRITER_AGENT_NAME,
-    PromptSyncClient,
-    PushResult,
-    push,
-    read_agent_prompt_files,
+from core.config import (
+    ConfigError,
+    load_settings_from_env,
+    require_langfuse_keys,
 )
 from scripts.build_scriptwriter_review_page import (
     ReviewPageConnections,
@@ -60,7 +55,7 @@ from scripts.build_scriptwriter_review_page import (
     read_run_and_briefs,
     write_review_page,
 )
-from scripts.push_prompts import PROMPTS_FOLDER, describe_push_failure, git_commit_message
+from scripts.push_prompts import PROMPTS_FOLDER, describe_current_git_commit
 from scripts.run_scriptwriter import (
     DATASET_NAME_BY_DATASET_CHOICE,
     ArgumentsStopTheRunError,
@@ -75,14 +70,13 @@ from scripts.run_scriptwriter import (
     describe_unexpected_startup_error,
 )
 
-# How long step 3 waits for Langfuse to take in every brief of the run, and how often it looks.
+# How long step 2 waits for Langfuse to take in every brief of the run, and how often it looks.
 # Langfuse takes traces in a few seconds after they are sent; 90 s leaves plenty of room, and
 # a page built too early can always be built again with build_scriptwriter_review_page.
 SECONDS_TO_WAIT_FOR_LANGFUSE = 90
 SECONDS_BETWEEN_LANGFUSE_CHECKS = 5
 
-STEP_COUNT = 3
-PUSH_STEP_NAME = "pushing the scriptwriter prompt"
+STEP_COUNT = 2
 WRITE_STEP_NAME = "writing scripts"
 REVIEW_PAGE_STEP_NAME = "building the review page"
 
@@ -101,15 +95,14 @@ BUILD_REVIEW_PAGE_COMMAND = (
 
 @dataclass(frozen=True)
 class ExperimentConnections:
-    """Every service the three steps talk to. Tests build this from fakes.
+    """Every service the two steps talk to. Tests build this from fakes.
 
-    In a real run all three hold the same Langfuse client, the one inside the LLM client; see
+    In a real run both hold the same Langfuse client, the one inside the LLM client; see
     ``connect_to_services``.
     """
 
-    prompt_sync_client: PromptSyncClient  # step 1
-    scriptwriter_connections: ScriptwriterConnections  # step 2
-    review_page_connections: ReviewPageConnections  # step 3
+    scriptwriter_connections: ScriptwriterConnections  # step 1
+    review_page_connections: ReviewPageConnections  # step 2
 
 
 @dataclass(frozen=True)
@@ -130,7 +123,7 @@ REAL_CLOCK = Clock(now=datetime.now, read_monotonic_seconds=time.monotonic, slee
 
 
 class StepFailedError(Exception):
-    """One of the three steps couldn't finish; the message is safe to print."""
+    """One of the two steps couldn't finish; the message is safe to print."""
 
     def __init__(self, step_number: int, step_name: str, reason: str) -> None:
         super().__init__(f"Stopped at step {step_number} of {STEP_COUNT} ({step_name}): {reason}")
@@ -139,18 +132,20 @@ class StepFailedError(Exception):
 def connect_to_services() -> ExperimentConnections:
     """Read the settings and build the clients. Makes no network call.
 
-    One Langfuse client serves all three steps: the LLM client's own, which the run needs so
+    One Langfuse client serves both steps: the LLM client's own, which the run needs so
     each model call nests under its brief's trace. A second client would not help: the Langfuse
     SDK keeps one set of connection settings per public key, and the first client's win.
     """
     settings = load_settings_from_env()
+    keys = require_langfuse_keys(settings)
     llm_client = build_scriptwriter_llm_client(settings)
     langfuse_client = llm_client.langfuse
     return ExperimentConnections(
-        prompt_sync_client=langfuse_client,
-        scriptwriter_connections=build_scriptwriter_connections(llm_client),
+        scriptwriter_connections=build_scriptwriter_connections(
+            llm_client, use_local_prompts=settings.use_local_prompts
+        ),
         review_page_connections=ReviewPageConnections(
-            langfuse_client=langfuse_client, langfuse_base_url=settings.langfuse_base_url
+            langfuse_client=langfuse_client, langfuse_base_url=keys.base_url
         ),
     )
 
@@ -163,9 +158,9 @@ def main(
     *,
     connect: Callable[[], ExperimentConnections] = connect_to_services,
     clock: Clock = REAL_CLOCK,
-    commit_message: Callable[[], str] = git_commit_message,
+    describe_git_commit: Callable[[], str] = describe_current_git_commit,
 ) -> int:
-    """Run the three steps and return the exit code (see the module docstring)."""
+    """Run the two steps and return the exit code (see the module docstring)."""
     try:
         run_options = read_run_options(argv)
     except ArgumentsStopTheRunError as stop:
@@ -180,7 +175,7 @@ def main(
         print(f"Couldn't start: {describe_unexpected_startup_error(error)}")
         return 2
     try:
-        run_the_three_steps(connections, run_options, clock, commit_message)
+        run_both_steps(connections, run_options, clock, describe_git_commit)
     except StepFailedError as step_failure:
         print_log_line(clock, str(step_failure))
         return 2
@@ -192,20 +187,19 @@ def main(
     return 0
 
 
-def run_the_three_steps(
+def run_both_steps(
     connections: ExperimentConnections,
     run_options: RunOptions,
     clock: Clock,
-    commit_message: Callable[[], str],
+    describe_git_commit: Callable[[], str],
 ) -> None:
-    """Push the prompt, write the scripts, build the page. Raises ``StepFailedError``."""
-    print_step_header(clock, 1, "Pushing the scriptwriter prompt …")
-    push_scriptwriter_prompt(connections.prompt_sync_client, clock, commit_message)
+    """Write the scripts, build the page. Raises ``StepFailedError``."""
+    print_step_header(clock, 1, "Running the scriptwriter experiment …")
+    run_summary = write_scripts(
+        connections.scriptwriter_connections, run_options, clock, describe_git_commit
+    )
 
-    print_step_header(clock, 2, "Running the scriptwriter experiment …")
-    run_summary = write_scripts(connections.scriptwriter_connections, run_options, clock)
-
-    print_step_header(clock, 3, "Building the review page …")
+    print_step_header(clock, 2, "Building the review page …")
     build_review_page_once_langfuse_has_the_run(
         connections.review_page_connections, run_summary, clock
     )
@@ -237,7 +231,7 @@ def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
     """Read --name, --limit and --dataset as typed. Raises ``ArgumentsStopTheRunError`` after
     --help or for an argument argparse can't read, such as an unknown --dataset."""
     parser = argparse.ArgumentParser(
-        description="Push the scriptwriter prompt, run it on the test briefs, build the page."
+        description="Run the scriptwriter on the test briefs and build the review page."
     )
     # Required, unlike run_scriptwriter's: the page's file name is made from it.
     parser.add_argument("--name", required=True, help="label for the run")
@@ -261,42 +255,14 @@ def parse_command_line(argv: Sequence[str] | None) -> CommandLineArguments:
     )
 
 
-# --- step 1: pushing the scriptwriter prompt ------------------------------------------------------
-
-
-def push_scriptwriter_prompt(
-    prompt_sync_client: PromptSyncClient, clock: Clock, commit_message: Callable[[], str]
-) -> None:
-    """Push each scriptwriter prompt file whose text differs from Langfuse ``production``.
-
-    Only ``prompts/scriptwriter/`` is read: an unfinished edit to one of Simone's prompts must
-    never be pushed by a scriptwriter run. Raises ``StepFailedError`` when anything fails.
-    """
-
-    def print_push_result(push_result: PushResult) -> None:
-        print_detail_line(
-            clock, f"{push_result.name}: {push_result.outcome} v{push_result.version}"
-        )
-
-    try:
-        scriptwriter_prompt_texts_by_name = read_agent_prompt_files(
-            PROMPTS_FOLDER, SCRIPTWRITER_AGENT_NAME
-        )
-        push(
-            scriptwriter_prompt_texts_by_name,
-            prompt_sync_client,
-            commit_message=commit_message(),
-            on_result=print_push_result,
-        )
-    except Exception as error:  # any settings, Langfuse or network failure stops the command
-        raise StepFailedError(1, PUSH_STEP_NAME, describe_push_failure(error)) from None
-
-
-# --- step 2: writing the scripts ------------------------------------------------------------------
+# --- step 1: writing the scripts ------------------------------------------------------------------
 
 
 def write_scripts(
-    scriptwriter_connections: ScriptwriterConnections, run_options: RunOptions, clock: Clock
+    scriptwriter_connections: ScriptwriterConnections,
+    run_options: RunOptions,
+    clock: Clock,
+    describe_git_commit: Callable[[], str],
 ) -> ScriptwriterRunSummary:
     """Make run_scriptwriter's startup checks, then write each brief's script, printing one
     line per brief, a summary line, and the code checks' results. Raises ``StepFailedError``
@@ -307,17 +273,21 @@ def write_scripts(
 
     try:
         run_summary = check_then_run(
-            scriptwriter_connections, run_options, PROMPTS_FOLDER, print_line=print_run_line
+            scriptwriter_connections,
+            run_options,
+            PROMPTS_FOLDER,
+            print_line=print_run_line,
+            describe_git_commit=describe_git_commit,
         )
-        # Send the run's traces now rather than at the end, so step 3 isn't waiting for briefs
+        # Send the run's traces now rather than at the end, so step 2 isn't waiting for briefs
         # that are still queued on this computer.
         scriptwriter_connections.send_pending_traces_to_langfuse()
     except ScriptwriterStartupError as startup_error:
-        raise StepFailedError(2, WRITE_STEP_NAME, f"couldn't start: {startup_error}") from None
+        raise StepFailedError(1, WRITE_STEP_NAME, f"couldn't start: {startup_error}") from None
     except Exception as error:
         # Its message could hold a key or a response body, so only its type is printed.
         reason = describe_unexpected_startup_error(error)
-        raise StepFailedError(2, WRITE_STEP_NAME, reason) from None
+        raise StepFailedError(1, WRITE_STEP_NAME, reason) from None
     print_detail_line(clock, describe_run_summary(run_summary))
     for check_line in describe_check_tallies(run_summary.code_check_tallies):
         print_detail_line(clock, check_line)
@@ -343,7 +313,7 @@ def describe_run_summary(run_summary: ScriptwriterRunSummary) -> str:
     return SUMMARY_SEPARATOR.join(summary_parts)
 
 
-# --- step 3: building the review page -------------------------------------------------------------
+# --- step 2: building the review page -------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -382,10 +352,10 @@ def build_review_page_once_langfuse_has_the_run(
             langfuse_trace_url_for,
         )
     except ScriptwriterRunNotFoundError as run_not_found:
-        raise StepFailedError(3, REVIEW_PAGE_STEP_NAME, str(run_not_found)) from None
+        raise StepFailedError(2, REVIEW_PAGE_STEP_NAME, str(run_not_found)) from None
     except Exception as error:
         reason = describe_unexpected_error(error)
-        raise StepFailedError(3, REVIEW_PAGE_STEP_NAME, reason) from None
+        raise StepFailedError(2, REVIEW_PAGE_STEP_NAME, reason) from None
     found_brief_count = len(run_as_langfuse_has_it.reviewed_briefs)
     expected_brief_count = run_summary.briefs_started_count
     print_detail_line(

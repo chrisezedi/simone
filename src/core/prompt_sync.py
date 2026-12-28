@@ -1,17 +1,19 @@
 """Keep the repository's prompt files and Langfuse prompt management in step.
 
-The prompt files live in ``prompts/`` at the repository root (outside the package, so the
-running app cannot read them). Each agent has its own prompts and its own Langfuse prefix:
+The prompt files live in ``prompts/`` at the repository root, outside the package. Each agent has
+its own prompts and its own Langfuse prefix:
 
 - files directly in ``prompts/`` are Simone's: ``prompts/<x>.md`` is ``simone/<x>``;
 - files in an agent's subfolder are that agent's: ``prompts/scriptwriter/<x>.md`` is
   ``scriptwriter/<x>``.
 
-At run time the agents read prompts only from Langfuse (``core.prompt_store``); this
-module is for the people editing them. Before a run starts, the agent's run command checks only
-its own prompts (``list_agent_prompts_differing_from_production``), so an unpushed edit to one
-agent's prompt never blocks another agent. ``push`` uploads the changed ones as new
-``production`` versions, and the push command gathers every agent's prompts.
+At run time the agents read prompts from Langfuse (``core.prompt_store``), where each must equal
+its file, or from these files when ``SIMONE_USE_LOCAL_PROMPTS`` is on
+(``core.local_prompt_source``). The rest of this module is for the people editing them. Before a
+run starts, the agent's run command checks only its own prompts
+(``list_agent_prompts_differing_from_production``), so an unpushed edit to one agent's prompt
+never blocks another agent. ``push`` uploads the changed ones as new ``production`` versions, and
+the push command gathers every agent's prompts.
 
 Texts are compared exactly, byte for byte. Reads skip the SDK cache (``cache_ttl_seconds=0``).
 A prompt Langfuse does not have counts as changed; every other client error propagates.
@@ -25,7 +27,10 @@ from typing import Literal, Protocol
 from langfuse.api import NotFoundError
 from langfuse.model import ChatPromptClient, TextPromptClient
 
-from core.prompt_store import LABEL, PromptFetcher
+from core.prompt_store import LABEL, PUSH_PROMPTS_COMMAND, PromptFetcher
+
+# The repository's ``prompts/`` folder: this file is ``src/core/<this>.py``.
+REPOSITORY_PROMPTS_FOLDER = Path(__file__).resolve().parents[2] / "prompts"
 
 # Simone's prompt files sit directly in ``prompts/`` because they were there before any other
 # agent existed; moving them into ``prompts/simone/`` was rejected (ADR 0020).
@@ -35,8 +40,12 @@ SCRIPTWRITER_AGENT_NAME = "scriptwriter"
 # The publisher's prompt files are in ``prompts/publisher/``, named ``publisher/<x>``.
 PUBLISHER_AGENT_NAME = "publisher"
 
-# The command that pushes every agent's prompt files; each run command names it in its hint.
-PUSH_PROMPTS_COMMAND = "uv run python -m scripts.push_prompts"
+# What to do when a run command finds a prompt file that Langfuse doesn't hold. Uploading works
+# only on ``main``, so a branch tries its files with local prompts.
+UPLOAD_OR_USE_LOCAL_PROMPTS = (
+    f"Upload them from main with `{PUSH_PROMPTS_COMMAND}`, or set "
+    "SIMONE_USE_LOCAL_PROMPTS=true to try the files on this branch."
+)
 
 
 class PromptSyncError(Exception):
@@ -107,7 +116,8 @@ def list_agent_names(prompts_folder: Path) -> list[str]:
 
 
 def read_prompt_files_of_every_agent(prompts_folder: Path) -> dict[str, str]:
-    """Langfuse name -> exact file text, for every agent's prompt files (what push uploads).
+    """Langfuse name -> exact file text, for every agent's prompt files: what push
+    uploads, and what Simone reads with local prompts on.
 
     Raises ``PromptSyncError`` when any agent has no prompt files.
     """

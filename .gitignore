@@ -26,7 +26,8 @@ build/
 # Office lock files (e.g. ~$simone_research_test_topics.xlsx)
 ~$*
 
-# Claude Code local settings (machine-specific; may hold permissions)
+# Claude Code local settings (machine-specific; may hold permissions), and each developer's rules
+CLAUDE.local.md
 .claude/settings.local.json
 
 # OS and editors
@@ -66,5 +67,6 @@ reviews/
 !/docs/dataset/
 /gemini-*.json
 /simone-video-style-guide.md
+/simone.md
 /docs/dataset/*
 !/docs/dataset/*.json

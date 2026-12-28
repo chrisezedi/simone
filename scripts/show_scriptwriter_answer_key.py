@@ -32,7 +32,12 @@ from agents.scriptwriter.answer_key import (
     keep_latest_score_per_trace,
     read_every_score,
 )
-from core.config import SCRIPT_JUDGE_MIN_FAILS, ConfigError, load_settings_from_env
+from core.config import (
+    SCRIPT_JUDGE_MIN_FAILS,
+    ConfigError,
+    load_settings_from_env,
+    require_langfuse_keys,
+)
 
 LANGFUSE_TIMEOUT_SECONDS = 30
 
@@ -82,11 +87,11 @@ class RubricTotals:
 
 def connect_to_langfuse() -> AnswerKeyLangfuseClient:
     """Read the settings and build the Langfuse client. Makes no network call."""
-    settings = load_settings_from_env()
+    keys = require_langfuse_keys(load_settings_from_env())
     return Langfuse(
-        public_key=settings.langfuse_public_key,
-        secret_key=settings.langfuse_secret_key,
-        base_url=settings.langfuse_base_url,
+        public_key=keys.public_key,
+        secret_key=keys.secret_key,
+        base_url=keys.base_url,
         # Scores are read through the API, which works without tracing.
         tracing_enabled=False,
         timeout=LANGFUSE_TIMEOUT_SECONDS,

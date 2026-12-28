@@ -9,7 +9,7 @@ Four calls, all free, keyless and read-only:
 - Commons ``imageinfo`` with ``extmetadata``: each file's licence, artist, restrictions,
   categories and date taken, and a URL scaled to about 1080 px wide.
 
-Every request sends a User-Agent with the owner's public YouTube channel as the contact
+Every request sends a User-Agent with the address of Simone's public code as the contact
 (Wikimedia asks automated clients for one) and no personal details. Requests are polite
 (Wikimedia's API etiquette): one at a time, at least a second apart, through one limiter shared
 by every call, downloads included; API calls send ``maxlag=5``, so a lagging server answers
@@ -54,9 +54,9 @@ logger = logging.getLogger(__name__)
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 # Wikimedia asks automated clients to say how to reach their owner, and allows 200 requests a minute
-# instead of 10 when they do. The link is the owner's public channel (their choice, 2026-12-16).
+# instead of 10 when they do. The link is Simone's public code, because anyone may run a copy.
 USER_AGENT = (
-    f"SimoneVideoBot/0.1 (https://www.youtube.com/@example_channel) httpx2/{httpx2.__version__}"
+    f"SimoneVideoBot/0.1 (https://github.com/chrisezedi/simone) httpx2/{httpx2.__version__}"
 )
 MAX_DOWNLOAD_BYTES = 25_000_000  # a photo bigger than this is skipped
 MAX_VIDEO_DOWNLOAD_BYTES = 80_000_000  # a card's video, in its 720p or 1080p version

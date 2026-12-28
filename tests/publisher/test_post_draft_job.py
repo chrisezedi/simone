@@ -3,7 +3,7 @@ real test database, with a fake model, prompt source and tracer (no network)."""
 
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pytest
 import sqlalchemy as sa
@@ -19,6 +19,7 @@ from agents.publisher.post_draft_job import (
     reason_for_post_model_error,
     write_board_post_draft,
 )
+from core.config import PUBLISHER_PINS
 from core.costs import add_cost
 from core.db.connection import session_factory
 from core.db.posts_repo import (
@@ -29,11 +30,20 @@ from core.db.posts_repo import (
     interrupt_writing_draft_for_brief,
     start_another_draft,
 )
+from core.llm.client import LLMClient
 from core.llm.errors import ErrorKind, LLMCallError, StepName
+from core.local_prompt_source import LocalPromptSource
 from core.model_error_reasons import WENT_WRONG_REASON
-from core.prompt_store import FetchedPrompt, PromptUnavailableError
-from core.tracing import JsonValue, NoopRunSpan, PostDraftTrace
+from core.prompt_store import (
+    PROMPT_DIFFERS_REASON,
+    FetchedPrompt,
+    PromptDiffersFromRepositoryError,
+    PromptUnavailableError,
+)
+from core.prompt_sync import REPOSITORY_PROMPTS_FOLDER
+from core.tracing import JsonValue, LangfusePostDraftTracer, NoopRunSpan, PostDraftTrace
 from tests.db.test_posts_repo import make_post
+from tests.local_prompt_mode import no_langfuse_in_this_process, settings_without_langfuse
 
 PROMPT = FetchedPrompt(name="publisher/write_post", version=5, text="You write post text.")
 CREDITS_LINE = "Photos edited, credited on screen. Licences: https://creativecommons.org/by/4.0/"
@@ -68,8 +78,11 @@ class FakePostModel:
 @dataclass
 class FakePrompts:
     unavailable: bool = False
+    differs: bool = False
 
     def get(self, name: str) -> FetchedPrompt:
+        if self.differs:
+            raise PromptDiffersFromRepositoryError(name)
         if self.unavailable:
             raise PromptUnavailableError(name, "NotFoundError 404")
         return PROMPT
@@ -226,6 +239,18 @@ def test_a_prompt_that_cannot_be_read_fails_only_this_draft(session: Session, jo
     assert (post.draft_status, post.draft_failure_reason) == ("failed", PROMPT_UNREADABLE_REASON)
     assert job.model.calls == []
     assert PROMPT_UNREADABLE_REASON == "The post-writing prompt couldn't be read"
+
+
+def test_a_prompt_that_was_not_uploaded_says_so_and_pays_for_nothing(
+    session: Session, job: Job
+) -> None:
+    brief_id = make_post(session)
+
+    write_board_post_draft(brief_id, replace(job.deps, prompts=FakePrompts(differs=True)))
+
+    post = stored_post(session, brief_id)
+    assert (post.draft_status, post.draft_failure_reason) == ("failed", PROMPT_DIFFERS_REASON)
+    assert job.model.calls == []
 
 
 def test_a_failed_model_call_fails_the_draft_in_plain_words_and_keeps_the_fallback_text(
@@ -420,3 +445,19 @@ def test_every_model_error_has_a_plain_reason_about_the_post(kind: ErrorKind) ->
     assert reason
     assert "_" not in reason
     assert "script" not in reason.lower()
+
+
+def test_without_langfuse_the_draft_is_saved_with_no_trace_id(
+    session: Session, job: Job, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    brief_id = make_post(session, credits_line=CREDITS_LINE, has_ai_content=True)
+
+    with no_langfuse_in_this_process(monkeypatch):
+        llm = LLMClient(settings_without_langfuse(), PUBLISHER_PINS)
+        tracer = LangfusePostDraftTracer(llm.langfuse)
+        prompts = LocalPromptSource(REPOSITORY_PROMPTS_FOLDER)
+        write_board_post_draft(brief_id, replace(job.deps, tracer=tracer, prompts=prompts))
+
+    post = stored_post(session, brief_id)
+    assert (post.draft_status, post.prompt_version) == ("ready", 0)
+    assert post.langfuse_trace_id is None

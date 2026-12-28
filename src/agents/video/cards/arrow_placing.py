@@ -19,7 +19,7 @@ A wrong arrow is worse than none, so an arrow is shown only when two separate Op
 
 A "no" from either call, or a tip by an edge, means no arrow. Each card's result is saved as
 ``arrows/<card id>.json`` with a mark of what it was made from (the photo file, the part and the
-two prompt versions), so a resume reuses it. A call that fails for a passing reason is not
+two prompt texts), so a resume reuses it. A call that fails for a passing reason is not
 saved, so Retry asks again. Each call is checked against the cost limit at its worst case before
 it is made, and what it cost goes on the ledger under "making_pictures" ("Finding pictures").
 """
@@ -46,7 +46,7 @@ from agents.video.resume_marks import fingerprint_of
 from agents.video.video_cost_ledger import IMAGE_AS_CHARACTERS, CostLedger, worst_case_call_cost_usd
 from agents.video.video_steps import VideoStepError, VideoStoppedError
 from agents.video.video_working_folder import save_text_in_one_piece
-from core.config import VIDEO_CARD_PROMPT_VERSIONS, VIDEO_OPUS_PRICE
+from core.config import VIDEO_OPUS_PRICE
 from core.costs import metered
 from core.llm.client import MAX_TOKENS, StructuredResult
 from core.llm.errors import LLMCallError, StepName
@@ -299,10 +299,11 @@ def place_card_arrows(
     should_stop: Callable[[], bool] = lambda: False,
 ) -> list[CardArrow]:
     """The arrow of every photo card with an ``arrow_part`` and a real photo, in plan order (a card
-    with no tip has ``tip_x`` None). ``fetch_prompt`` is only called when a card needs a paid
-    call. Raises ``VideoStoppedError`` when ``should_stop`` says so before a card,
-    ``CostLimitReachedError`` before a call that could go past the limit, and
-    ``VideoStepError`` when OpenRouter refuses the key or is out of credit."""
+    with no tip has ``tip_x`` None). ``fetch_prompt`` returns a prompt the job
+    fetched before its first step. Raises ``VideoStoppedError`` when
+    ``should_stop`` says so before a card, ``CostLimitReachedError`` before a call that could
+    go past the limit, and ``VideoStepError`` when OpenRouter refuses the key or is out of
+    credit."""
     # Real photos only: an AI image's parts may be wrong, so it never gets an arrow.
     photo_by_card = {
         picture.card_id: picture.file
@@ -332,7 +333,12 @@ class _ArrowPlacer:
     progress: ArrowPlacingProgress
 
     def arrow_for(self, card: PlannedCard, part: str, photo: Path) -> CardArrow:
-        made_from = _made_from(photo, part)
+        made_from = _made_from(
+            photo,
+            part,
+            place_arrow_prompt=self.fetch_prompt(PLACE_ARROW_PROMPT_NAME),
+            check_arrow_prompt=self.fetch_prompt(CHECK_ARROW_PROMPT_NAME),
+        )
         saved = self.saved_arrow(card, made_from)
         if saved is not None:
             return saved
@@ -432,7 +438,7 @@ class _ArrowPlacer:
         save_text_in_one_piece(self.record_path(card), record.model_dump_json(indent=2))
 
     def saved_arrow(self, card: PlannedCard, made_from: str) -> CardArrow | None:
-        """The saved arrow, when it was made from this photo, part and prompt versions."""
+        """The saved arrow, when it was made from this photo, part and prompt texts."""
         path = self.record_path(card)
         if not path.exists():
             return None
@@ -450,9 +456,15 @@ class _ArrowPlacer:
         return self.arrows_dir / f"{stem}.json"
 
 
-def _made_from(photo: Path, part: str) -> str:
+def _made_from(
+    photo: Path,
+    part: str,
+    *,
+    place_arrow_prompt: FetchedPrompt,
+    check_arrow_prompt: FetchedPrompt,
+) -> str:
     """The mark of what an arrow was made from: the photo file, the part and both prompts'
-    versions."""
+    texts."""
     try:
         photo_digest = hashlib.sha256(photo.read_bytes()).hexdigest()
     except OSError:
@@ -461,12 +473,7 @@ def _made_from(photo: Path, part: str) -> str:
         "arrow",
         photo_digest,
         part,
-        json.dumps(
-            [
-                VIDEO_CARD_PROMPT_VERSIONS[PLACE_ARROW_PROMPT_NAME],
-                VIDEO_CARD_PROMPT_VERSIONS[CHECK_ARROW_PROMPT_NAME],
-            ]
-        ),
+        json.dumps([place_arrow_prompt.text, check_arrow_prompt.text]),
     )
 
 

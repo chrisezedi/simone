@@ -3,7 +3,7 @@
 The model is a fake, so these tests make no network calls.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import get_args
 
 import pytest
@@ -199,6 +199,16 @@ def test_a_locked_judge_with_an_unknown_name_is_a_problem() -> None:
     problems = find_locked_judge_problems(locked_judges, SCRIPT_JUDGE_PINS)
 
     assert problems == ['"hook_judge" is not a scriptwriter judge name']
+
+
+def test_a_judge_locked_on_a_local_file_is_a_problem() -> None:
+    """Version 0 stands for a local file, whose wording was never tested."""
+    locked_judge = replace(make_locked_hook_judge(), prompt_version=0)
+
+    problems = find_locked_judge_problems({"hook_grabs_attention": locked_judge}, SCRIPT_JUDGE_PINS)
+
+    assert len(problems) == 1
+    assert "version 0" in problems[0]
 
 
 def test_the_locked_judges_in_config_have_no_problems() -> None:

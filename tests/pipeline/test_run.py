@@ -42,11 +42,24 @@ from core.db.briefs_repo import (
     retry_failed_research,
 )
 from core.db.connection import SessionFactory, session_factory
+from core.llm.client import LLMClient
 from core.llm.errors import ErrorKind, LLMCallError, StepName
+from core.local_prompt_source import LocalPromptSource
 from core.prompt_store import FetchedPrompt, PromptUnavailableError
-from core.tracing import JsonValue, RunSpan, Score, StageKind, StepScore, Tracer, excerpt
+from core.prompt_sync import REPOSITORY_PROMPTS_FOLDER
+from core.tracing import (
+    JsonValue,
+    LangfuseTracer,
+    RunSpan,
+    Score,
+    StageKind,
+    StepScore,
+    Tracer,
+    excerpt,
+)
 from tests.fake_judges import FakeGate, FakeJev, FakeJudgeLLM, FakeJudgeSearch
 from tests.fake_tracer import Node, RecordingRunSpan, RecordingSpan, RecordingTracer
+from tests.local_prompt_mode import no_langfuse_in_this_process, settings_without_langfuse
 
 NOW = datetime(2026, 11, 24, 9, 30, tzinfo=UTC)
 TOPIC = "why we procrastinate"
@@ -360,22 +373,14 @@ class FakePrompts:
     fail_name: str | None = None  # with ``error``: only this prompt fails (None: every prompt)
     asked: list[str] = field(default_factory=list)
 
-    versions: list[tuple[str, int]] = field(default_factory=list)  # exact-version fetches
-
     def get(self, name: str) -> FetchedPrompt:
         self.asked.append(name)
         if self.error is not None and self.fail_name in (None, name):
             raise self.error
+        if name == "simone/judge-true":
+            return FetchedPrompt(name=name, version=JUDGE_TRUE_PROMPT_VERSION, text=JUDGE_TEXT)
         version, text = PROMPT_TEXTS[name]
         return FetchedPrompt(name=name, version=version, text=text)
-
-    def get_version(self, name: str, version: int) -> FetchedPrompt:
-        self.asked.append(name)
-        self.versions.append((name, version))
-        if self.error is not None and self.fail_name in (None, name):
-            raise self.error
-        assert name == "simone/judge-true"
-        return FetchedPrompt(name=name, version=version, text=JUDGE_TEXT)
 
 
 @pytest.fixture
@@ -696,7 +701,6 @@ def test_prompts_are_fetched_once_per_run_and_used_by_reflect_and_revise(
         "simone/revise_for_main_answer",
         "simone/judge-true",
     ]
-    assert prompts.versions == [("simone/judge-true", JUDGE_TRUE_PROMPT_VERSION)]
     reflect_systems = [system for step, system in llm.systems if step == "reflect"]
     assert len(reflect_systems) == 2
     for system in reflect_systems:
@@ -3880,3 +3884,18 @@ class TestMainAnswerTrace:
             for text in strings_in(value)
         ]
         assert max(len(text) for text in shown) <= 520
+
+
+def test_without_langfuse_a_run_completes_with_no_trace_id(
+    factory: SessionFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    brief_id = new_brief(factory)
+    search = FakeSearch([hit("https://a.com/1", 1), hit("https://b.com/1", 2)])
+    with no_langfuse_in_this_process(monkeypatch):
+        tracer = LangfuseTracer(LLMClient(settings_without_langfuse(), PINS).langfuse)
+        deps = deps_for(factory, FakeLLM(), search, tracer=tracer)
+        local_prompts = LocalPromptSource(REPOSITORY_PROMPTS_FOLDER)
+        run_pipeline(brief_id, TOPIC, replace(deps, prompts=local_prompts))
+    record = load(factory, brief_id)
+    assert (record.status, record.passed, record.error_detail) == ("complete", True, None)
+    assert stored_trace_id(factory, brief_id) is None

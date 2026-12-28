@@ -13,9 +13,10 @@ Each brief in the chosen dataset gets a script, saved as its dataset item's outp
 STORYBOARD.md text written from it (see ``agents.scriptwriter.run_on_dataset``).
 
 Before anything runs it checks, in this order: the settings; that
-every file in ``prompts/scriptwriter/`` matches Langfuse ``production`` (if not, run
-``uv run python -m scripts.push_prompts`` first); it fetches that prompt once; and that the
-dataset exists and isn't empty (see ``agents.scriptwriter.startup_checks``).
+every file in ``prompts/scriptwriter/`` matches Langfuse ``production`` (if not, it says what to
+do); it fetches that prompt once; and that the dataset exists and isn't empty (see
+``agents.scriptwriter.startup_checks``). With ``SIMONE_USE_LOCAL_PROMPTS=true`` it writes with the
+files as they are on this branch instead, and the run's metadata says so. It never uploads.
 
 Prints one line per finished brief (ok or error, its topic, and the reason if it failed), then
 the Langfuse experiment link, the full run name, how many scripts were written or failed, and
@@ -44,12 +45,24 @@ from agents.scriptwriter.startup_checks import (
     check_scriptwriter_prompt_matches_production,
     fetch_dataset_items_to_run,
     fetch_script_prompt_parts_for_run,
+    fetch_script_prompt_parts_from_files,
 )
 from agents.scriptwriter.write_script import ScriptwriterLLMClient
-from core.config import SCRIPTWRITER_PINS, ConfigError, Settings, load_settings_from_env
+from core.config import (
+    SCRIPTWRITER_PINS,
+    ConfigError,
+    Settings,
+    load_settings_from_env,
+    require_langfuse_keys,
+)
 from core.llm.client import LLMClient
 from core.prompt_store import PromptFetcher
-from scripts.push_prompts import PROMPTS_FOLDER
+from core.prompt_sync import SCRIPTWRITER_AGENT_NAME, read_agent_prompt_files
+from scripts.local_prompt_run_record import (
+    build_local_prompt_run_metadata,
+    local_prompts_notice,
+)
+from scripts.push_prompts import PROMPTS_FOLDER, describe_current_git_commit
 
 # What --dataset accepts, and the Langfuse dataset each choice runs on.
 DATASET_NAME_BY_DATASET_CHOICE = {
@@ -73,6 +86,7 @@ class ScriptwriterConnections:
     prompt_fetcher: PromptFetcher
     # The Langfuse client sends traces in the background; this sends any still waiting.
     send_pending_traces_to_langfuse: Callable[[], None]
+    use_local_prompts: bool = False  # run on the prompt files; no comparison with Langfuse
 
 
 class ArgumentsStopTheRunError(Exception):
@@ -118,7 +132,10 @@ def default_run_name(now: datetime) -> str:
 def connect_to_services() -> ScriptwriterConnections:
     """Read the settings and build the clients. Makes no network call."""
     settings = load_settings_from_env()
-    return build_scriptwriter_connections(build_scriptwriter_llm_client(settings))
+    require_langfuse_keys(settings)  # the dataset and the prompts are both in Langfuse
+    return build_scriptwriter_connections(
+        build_scriptwriter_llm_client(settings), use_local_prompts=settings.use_local_prompts
+    )
 
 
 def build_scriptwriter_llm_client(settings: Settings) -> LLMClient:
@@ -127,13 +144,16 @@ def build_scriptwriter_llm_client(settings: Settings) -> LLMClient:
     return LLMClient(settings, SCRIPTWRITER_PINS, tracing_enabled=True)
 
 
-def build_scriptwriter_connections(llm_client: LLMClient) -> ScriptwriterConnections:
+def build_scriptwriter_connections(
+    llm_client: LLMClient, *, use_local_prompts: bool
+) -> ScriptwriterConnections:
     """Every service the run talks to, all reached through the one LLM client."""
     return ScriptwriterConnections(
         llm_client=llm_client,
         langfuse_client=llm_client.langfuse,
         prompt_fetcher=llm_client.langfuse,
         send_pending_traces_to_langfuse=llm_client.flush,
+        use_local_prompts=use_local_prompts,
     )
 
 
@@ -142,6 +162,7 @@ def main(
     *,
     connect: Callable[[], ScriptwriterConnections] = connect_to_services,
     now: Callable[[], datetime] = datetime.now,
+    describe_git_commit: Callable[[], str] = describe_current_git_commit,
 ) -> int:
     """Run the command and return its exit code.
 
@@ -163,7 +184,9 @@ def main(
         print(f"Couldn't start: {describe_unexpected_startup_error(error)}")
         return 2
     try:
-        run_summary = check_then_run(connections, run_options, PROMPTS_FOLDER)
+        run_summary = check_then_run(
+            connections, run_options, PROMPTS_FOLDER, describe_git_commit=describe_git_commit
+        )
     except ScriptwriterStartupError as startup_error:
         print(f"Couldn't start: {startup_error}")
         return 2
@@ -262,6 +285,7 @@ def check_then_run(
     run_options: RunOptions,
     prompts_folder: Path,
     print_line: Callable[[str], None] = print_now,
+    describe_git_commit: Callable[[], str] = describe_current_git_commit,
 ) -> ScriptwriterRunSummary:
     """Make the startup checks, then write every brief's script as one Langfuse experiment.
 
@@ -277,8 +301,17 @@ def check_then_run(
         # The checks cost nothing and are the likeliest to fail, so they all come before any
         # paid model call, and the prompt comes before the dataset, so a stale prompt never
         # starts a paid run.
-        check_scriptwriter_prompt_matches_production(prompts_folder, connections.prompt_fetcher)
-        prompt_parts = fetch_script_prompt_parts_for_run(connections.prompt_fetcher)
+        local_prompt_run_metadata: dict[str, str] | None = None
+        if connections.use_local_prompts:
+            prompt_parts = fetch_script_prompt_parts_from_files(prompts_folder)
+            git_commit = describe_git_commit()
+            local_prompt_run_metadata = build_local_prompt_run_metadata(
+                read_agent_prompt_files(prompts_folder, SCRIPTWRITER_AGENT_NAME), git_commit
+            )
+            print_line(local_prompts_notice(git_commit))
+        else:
+            check_scriptwriter_prompt_matches_production(prompts_folder, connections.prompt_fetcher)
+            prompt_parts = fetch_script_prompt_parts_for_run(connections.prompt_fetcher)
         dataset_items = fetch_dataset_items_to_run(
             connections.langfuse_client, run_options.dataset_name, run_options.max_briefs_to_write
         )
@@ -303,6 +336,7 @@ def check_then_run(
         llm_client=connections.llm_client,
         prompt_parts=prompt_parts,
         on_brief_finished=print_brief_outcome,
+        extra_run_metadata=local_prompt_run_metadata,
     )
 
 

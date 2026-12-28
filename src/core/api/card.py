@@ -27,6 +27,7 @@ from agents.video.cards.card_steps import CARD_STEP_LABELS, CARD_STEPS_IN_ORDER,
 from core.db.briefs_repo import INTERRUPTED, BriefSummary
 from core.db.post_deliveries_repo import DeliveryStatus, PostPlatform, is_posted_anywhere
 from core.finished_video_store import video_file_state_on_this_computer
+from core.prompt_store import PROMPT_DIFFERS_DETAIL_START, PROMPT_DIFFERS_REASON
 
 CardColumn = Literal[
     "researching", "brief_ready", "script_ready", "video_ready", "published", "issues"
@@ -242,6 +243,8 @@ def _plain_reason(error_detail: str | None) -> str:
     # Bare, or followed by the judge that was down: "fact check could not run: ...".
     if error_detail.startswith((GATE_ERROR, MAIN_ANSWER_CHECK_ERROR)):
         return FACT_CHECK_UNAVAILABLE
+    if error_detail.startswith(PROMPT_DIFFERS_DETAIL_START):
+        return PROMPT_DIFFERS_REASON
     if error_detail == INTERRUPTED:
         return SHOWN_INTERRUPTED
     # ORIGIN_UNREADABLE, INVALID_BRIEF, service errors (openrouter:, exa:, internal:) and

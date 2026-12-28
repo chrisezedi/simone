@@ -16,7 +16,7 @@ from agents.publisher.instagram_addresses import REAL_INSTAGRAM_ADDRESSES
 
 TOKEN = "secret-token-1"
 Answer = Callable[[httpx2.Request], httpx2.Response]
-SUBSPACE = InstagramAccount(account_id="178", username="example_account")
+SAMPLE = InstagramAccount(account_id="178", username="example_account")
 
 
 def answers(status_code: int, body: object) -> Answer:
@@ -50,7 +50,7 @@ def test_reads_the_account_with_the_token_only_in_a_header_and_a_four_second_lim
         sent.append(request)
         return connected(request)
 
-    assert read_with(answer) == SUBSPACE
+    assert read_with(answer) == SAMPLE
     [request] = sent
     assert request.url.path == "/v27.0/me/assigned_instagram_accounts"
     assert dict(request.url.params) == {"fields": "id,username"}
@@ -124,7 +124,7 @@ def test_an_answer_is_remembered_for_its_time_then_asked_again(
 
 def test_read_fresh_skips_the_memory_and_its_answer_is_remembered() -> None:
     harness = RememberingHarness()
-    assert harness.remembered.read() == SUBSPACE
+    assert harness.remembered.read() == SAMPLE
     harness.answer = refused_with_code(401, 190)
     assert harness.remembered.read_fresh() is AccountLookupProblem.TOKEN_REFUSED
     assert harness.remembered.read() is AccountLookupProblem.TOKEN_REFUSED

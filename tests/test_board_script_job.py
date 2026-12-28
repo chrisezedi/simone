@@ -3,7 +3,7 @@ database, with a fake model, prompt source and tracer (no network)."""
 
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pytest
 import sqlalchemy as sa
@@ -19,6 +19,7 @@ from core.board_script_job import (
     reason_for_model_error,
     write_board_script,
 )
+from core.config import SCRIPTWRITER_PINS
 from core.costs import add_cost
 from core.db.briefs_repo import complete_brief, create_running_brief
 from core.db.connection import session_factory
@@ -28,11 +29,20 @@ from core.db.scripts_repo import (
     fail_script,
     get_script_for_brief,
 )
+from core.llm.client import LLMClient
 from core.llm.errors import ErrorKind, LLMCallError, StepName
+from core.local_prompt_source import LocalPromptSource
 from core.model_error_reasons import WENT_WRONG_REASON
-from core.prompt_store import FetchedPrompt, PromptUnavailableError
-from core.tracing import JsonValue, NoopRunSpan, ScriptTrace
+from core.prompt_store import (
+    PROMPT_DIFFERS_REASON,
+    FetchedPrompt,
+    PromptDiffersFromRepositoryError,
+    PromptUnavailableError,
+)
+from core.prompt_sync import REPOSITORY_PROMPTS_FOLDER
+from core.tracing import JsonValue, LangfuseScriptTracer, NoopRunSpan, ScriptTrace
 from tests.db.test_briefs_repo import PINS
+from tests.local_prompt_mode import no_langfuse_in_this_process, settings_without_langfuse
 from tests.scriptwriter.small_script_prompts import SCRIPT_PROMPT_PARTS
 from tests.scriptwriter.test_brief_to_model_input import airplane_mode_brief
 from tests.scriptwriter.test_write_script import make_script
@@ -67,8 +77,11 @@ class FakeScriptwriterModel:
 @dataclass
 class FakePrompts:
     unavailable: bool = False
+    differs: bool = False
 
     def get(self, name: str) -> FetchedPrompt:
+        if self.differs:
+            raise PromptDiffersFromRepositoryError(name)
         if self.unavailable:
             raise PromptUnavailableError(name, "NotFoundError 404")
         return PROMPTS_BY_NAME[name]
@@ -210,6 +223,18 @@ def test_a_prompt_that_cannot_be_read_fails_only_this_script(session: Session, j
     assert PROMPT_UNREADABLE_REASON == "The scriptwriter prompt couldn't be read"
 
 
+def test_a_prompt_that_was_not_uploaded_says_so_and_pays_for_nothing(
+    session: Session, job: Job
+) -> None:
+    brief_id = passed_board_brief(session)
+
+    write_board_script(brief_id, replace(job.deps, prompts=FakePrompts(differs=True)))
+
+    script = stored_script(session, brief_id)
+    assert (script.status, script.failure_reason) == ("failed", PROMPT_DIFFERS_REASON)
+    assert job.model.calls == []
+
+
 def test_a_failed_model_call_fails_the_script_in_plain_words(session: Session, job: Job) -> None:
     brief_id = passed_board_brief(session)
     job.model.error = LLMCallError("write_script", "timeout", "request timed out")
@@ -270,3 +295,19 @@ def test_every_model_error_has_a_plain_reason(kind: ErrorKind) -> None:
     reason = reason_for_model_error(kind)
     assert reason
     assert "_" not in reason
+
+
+def test_without_langfuse_the_script_is_saved_with_no_trace_id(
+    session: Session, job: Job, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    brief_id = passed_board_brief(session)
+
+    with no_langfuse_in_this_process(monkeypatch):
+        llm = LLMClient(settings_without_langfuse(), SCRIPTWRITER_PINS)
+        tracer = LangfuseScriptTracer(llm.langfuse)
+        prompts = LocalPromptSource(REPOSITORY_PROMPTS_FOLDER)
+        write_board_script(brief_id, replace(job.deps, tracer=tracer, prompts=prompts))
+
+    script = stored_script(session, brief_id)
+    assert (script.status, script.prompt_version) == ("ready", 0)
+    assert script.langfuse_trace_id is None

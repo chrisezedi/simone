@@ -61,7 +61,7 @@ from core.db.posts_repo import (
     make_post_for_finished_video,
     start_another_draft,
 )
-from tests.api.test_briefs_api import noop_runner, noop_script_writer, wait_until
+from tests.api.test_briefs_api import THIS_COMPUTER, noop_runner, noop_script_writer, wait_until
 from tests.api.test_connected_accounts_api import (
     CLIENT_SECRET,
     INSTAGRAM_TOKEN,
@@ -256,7 +256,7 @@ class PostHarness:
             self.harness.session,
             platform="youtube",
             channel_id="UC1",
-            channel_title="subspace",
+            channel_title="sample",
             channel_handle="@example_channel",
             refresh_token="saved-token",
             login_expires_at=None,
@@ -499,7 +499,9 @@ def test_a_server_that_is_not_running_its_pool_is_503_and_makes_nothing_and_asks
         ),
     )
     brief_id = finished_video_brief(session)
-    stopped_server = TestClient(app)  # not started: the worker pool is not there
+    stopped_server = TestClient(
+        app, base_url=THIS_COMPUTER
+    )  # not started: the worker pool is not there
 
     reply = stopped_server.post(f"/briefs/{brief_id}/post/open")
 

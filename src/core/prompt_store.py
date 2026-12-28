@@ -1,14 +1,16 @@
-"""Prompts kept in Langfuse prompt management. There is no local fallback: a prompt that
-cannot be fetched stops the run.
+"""What a prompt source is, and the one that reads Langfuse prompt management.
 
-The text is edited in the repository's ``prompts/`` folder and pushed to Langfuse with
-``scripts.push_prompts`` (see ``core.prompt_sync``); the running app never reads those files.
+The text is edited in the repository's ``prompts/`` folder and, once merged, pushed to Langfuse
+with ``scripts.push_prompts`` (see ``core.prompt_sync``). The app runs the files themselves only
+when ``SIMONE_USE_LOCAL_PROMPTS`` is on (``core.local_prompt_source``). That is a setting, never
+a fallback: a prompt that cannot be fetched from Langfuse stops the run, and so does one that
+differs from its file (``core.repository_checked_prompt_source``).
 
 Caching is off (``cache_ttl_seconds=0``): the SDK's cache would serve a stale copy when a refresh
 fails, which would let runs carry on through an outage. Fetching fresh on every run also means an
-edit in Langfuse takes effect on the next run. A fetch that fails for a passing reason (a dropped
-connection, a busy server) is tried twice more, a few seconds apart: a video asks for some prompts
-only after ten minutes of paid work, and one blip there failed it (2026-12-22).
+edit made in Langfuse is noticed on the next run, which stops because it differs from the file.
+A fetch that fails for a passing reason (a dropped connection, a busy server) is tried twice more,
+a few seconds apart, so one blip doesn't fail a job.
 """
 
 import time
@@ -40,6 +42,15 @@ REFLECT_PROMPT = "simone/reflect"
 REVISE_FOR_MAIN_ANSWER_PROMPT = "simone/revise_for_main_answer"
 REVISE_PROMPT = "simone/revise"
 LABEL = "production"
+# The command that uploads every agent's prompt files; messages to the owner name it.
+PUSH_PROMPTS_COMMAND = "uv run python -m scripts.push_prompts"
+# What a card says when Langfuse holds other text than the repository's, or none at all.
+PROMPT_DIFFERS_REASON = (
+    "The prompts in Langfuse don't match the files in prompts/. Upload them from main with "
+    f"{PUSH_PROMPTS_COMMAND}, then restart Simone."
+)
+# How such a failure's stored detail starts, so the board can tell it from other failures.
+PROMPT_DIFFERS_DETAIL_START = "prompts: Langfuse differs from prompts/: "
 # The waits before the second and third tries of a fetch that failed for a passing reason.
 WAITS_BEFORE_TRYING_AGAIN_SECONDS = (2.0, 6.0)
 
@@ -52,25 +63,40 @@ class FetchedPrompt:
 
 
 class PromptUnavailableError(Exception):
-    """A prompt could not be fetched from Langfuse. Never carries response bodies or keys."""
+    """A prompt could not be fetched. Never carries response bodies or keys."""
 
-    def __init__(self, name: str, reason: str) -> None:
+    def __init__(self, name: str, reason: str, *, looked_in: str = "Langfuse") -> None:
         self.name = name
         self.reason = reason
+        self.looked_in = looked_in
         super().__init__(self.error_detail())
 
     def error_detail(self) -> str:
         """The ``briefs.error_detail`` string."""
-        return f"prompts: could not fetch {self.name} from Langfuse ({self.reason})"
+        return f"prompts: could not fetch {self.name} from {self.looked_in} ({self.reason})"
+
+
+class PromptDiffersFromRepositoryError(PromptUnavailableError):
+    """Langfuse's ``production`` prompt is not the repository's: other text, or none."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name, "differs from the prompts folder")
+
+    def error_detail(self) -> str:
+        return f"{PROMPT_DIFFERS_DETAIL_START}{self.name}. {PROMPT_DIFFERS_REASON}"
+
+
+def reason_for_the_card(error: PromptUnavailableError, reason_when_unreadable: str) -> str:
+    """The plain words a card shows for a prompt failure: what to do when the prompts differ,
+    else the job's own words."""
+    if isinstance(error, PromptDiffersFromRepositoryError):
+        return PROMPT_DIFFERS_REASON
+    return reason_when_unreadable
 
 
 class PromptSource(Protocol):
     def get(self, name: str) -> FetchedPrompt:
-        """The ``production`` version of a prompt."""
-        ...
-
-    def get_version(self, name: str, version: int) -> FetchedPrompt:
-        """Exactly this version of a prompt, whatever its labels (the judge's lock, ADR 0012)."""
+        """The current prompt: Langfuse's ``production`` version, or the local file."""
         ...
 
 
@@ -122,6 +148,7 @@ class LangfusePromptSource:
         return _text_prompt(name, found)
 
     def get_version(self, name: str, version: int) -> FetchedPrompt:
+        """Exactly this version, whatever its labels: for calibration and judge tests."""
         # By version only: a label would pick whatever version it points to now.
         found = self._fetch_trying_again(
             name,

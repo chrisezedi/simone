@@ -18,6 +18,7 @@ from core.db.briefs_repo import INTERRUPTED, BriefSummary, Status
 from core.db.post_deliveries_repo import DeliveryRecord, DeliveryStatus, PostPlatform
 from core.db.scripts_repo import ScriptStatus
 from core.db.videos_repo import VideoStatus, VideoStep
+from core.prompt_store import PROMPT_DIFFERS_REASON, PromptDiffersFromRepositoryError
 
 JUDGED: dict[str, JsonValue] = {"M2": {"model": "typesafe/jev-1.14"}}
 WHEN = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -647,3 +648,8 @@ def test_the_card_carries_the_owners_note_and_whether_it_was_addressed() -> None
 def test_a_card_with_no_note_has_none() -> None:
     card = card_for(summary("running"))
     assert (card.note, card.note_addressed) == (None, False)
+
+
+def test_a_prompt_that_was_not_uploaded_shows_what_to_do() -> None:
+    error_detail = PromptDiffersFromRepositoryError("simone/reflect").error_detail()
+    assert card_reason(error_detail) == PROMPT_DIFFERS_REASON

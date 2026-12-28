@@ -244,6 +244,8 @@ class Placing:
     progress: RecordedProgress = field(default_factory=RecordedProgress)
     cost_limit_usd: float = 3.0
     fetched: list[str] = field(default_factory=list)
+    prompt_version: int = 1
+    prompt_wording: str = "The"
 
     def __post_init__(self) -> None:
         self.pictures_dir.mkdir(parents=True, exist_ok=True)
@@ -261,7 +263,8 @@ class Placing:
 
     def fetch(self, name: str) -> FetchedPrompt:
         self.fetched.append(name)
-        return FetchedPrompt(name=name, version=1, text=f"The {name} prompt.")
+        text = f"{self.prompt_wording} {name} prompt."
+        return FetchedPrompt(name=name, version=self.prompt_version, text=text)
 
     def run(
         self, plan: CardPlan | None = None, pictures: list[CardPicture] | None = None
@@ -372,6 +375,27 @@ def test_a_new_photo_or_part_places_the_arrow_again(placing: Placing) -> None:
     plan = hydro_plan(blades={"arrow_part": "wheel", "arrow_draw_word": "wheel"})
     [new_part] = placing.run(plan)
     assert (new_part.part, new_part.tip_x) == ("wheel", 500)
+
+
+def test_a_prompt_with_a_new_number_but_the_same_text_keeps_the_saved_arrow(
+    placing: Placing,
+) -> None:
+    placing.llm.tips = [tip_at(700, 380)]
+    placing.llm.checks = [on_it()]
+    first = placing.run()
+    placing.llm.steps.clear()
+    placing.prompt_version = 9
+    assert placing.run() == first
+    assert placing.llm.steps == []
+
+
+def test_an_edited_prompt_places_the_arrow_again(placing: Placing) -> None:
+    placing.llm.tips = [tip_at(700, 380), tip_at(600, 300)]
+    placing.llm.checks = [on_it(), on_it()]
+    placing.run()
+    placing.prompt_wording = "An edited"
+    [arrow] = placing.run()
+    assert (arrow.tip_x, arrow.tip_y) == (600, 300)
 
 
 def test_each_call_is_checked_against_the_cost_limit_first(placing: Placing) -> None:

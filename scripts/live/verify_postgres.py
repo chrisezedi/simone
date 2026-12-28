@@ -1,6 +1,6 @@
 """Live check that psycopg connects to both databases and whether pgvector is available.
 
-Run (free; needs `docker compose up -d` first):
+Run (free; needs `docker compose up -d postgres` first):
 
     uv run --env-file .env python -m scripts.live.verify_postgres
 
