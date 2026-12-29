@@ -314,12 +314,6 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - **Where to look:** `frontend/src/board/BriefDetail.tsx`.
 - **Done when:** it says "Written with the local prompt files" instead.
 
-### I can post to Instagram from Docker
-- **What happens now:** posting needs `cloudflared`, which isn't in the Docker image, so it only works without Docker. `.env.example` says so.
-- **Why it can wait:** the owner posts without Docker.
-- **Where to look:** `Dockerfile`, `src/agents/publisher/post_to_instagram_job.py`.
-- **Done when:** a post to the pretend Instagram works from the Docker server.
-
 ### HyperFrames' own packages are locked
 - **What happens now:** HyperFrames is pinned to one version, but the packages it brings along aren't. A hijacked one could run on the computer of someone who runs Simone without Docker.
 - **Why it can wait:** very unlikely, and since 2026-12-28 those programs are never given Simone's keys. In Docker it stays inside the container.
@@ -354,3 +348,4 @@ Work pushed to later. The most important task is at the top, and the owner contr
 - 2026-12-25: **One Post button for YouTube and Instagram.** A finished video goes to every ticked account; Instagram gets the full HD video through a temporary link.
 - 2026-12-25: **Instagram gets full HD or nothing.** The small, soft copies are gone; a big video gets a lighter full HD copy, and when it doesn't get through the card says why.
 - 2026-12-25: **A tidier board with pictures.** Finished videos show a picture on their card, empty stages fold to strips, cards say less, and time per stage is in the panel.
+- 2026-12-29: **Instagram posts from Docker.** The server image has `cloudflared`, so the full HD video goes through a temporary link there too.

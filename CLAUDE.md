@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Lint / format / types: `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy`
 - Frontend (in `frontend/`, pnpm): `pnpm dev` · `pnpm test` · `pnpm typecheck` · `pnpm lint` · `pnpm gen:api` (regenerates the API client from the server's OpenAPI)
 - Push prompt files to Langfuse (only from `main`, nothing uncommitted): `uv run python -m scripts.push_prompts`
-- Full HD posts to Instagram need `cloudflared` (`brew install cloudflared`): it opens a temporary public link to the one video while Instagram downloads it. Without it nothing is posted there: never send a smaller or softer video to any platform (owner's rule). Tests and the pretend Instagram never open a public link.
+- Full HD posts to Instagram need `cloudflared` (in the Docker image; without Docker, `brew install cloudflared`): it opens a temporary public link to the one video while Instagram downloads it. Without it nothing is posted there: never send a smaller or softer video to any platform (owner's rule). Tests and the pretend Instagram never open a public link.
 - Make a video from a board brief (server running): `uv run make_video <brief_id>`
 
 ## How the pieces fit

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import IO
 
 import httpx2
+from pydantic import BaseModel, Field, ValidationError
 
 from agents.publisher.instagram_addresses import REAL_INSTAGRAM_ADDRESSES, InstagramAddresses
 
@@ -33,10 +34,12 @@ CLOUDFLARED = "cloudflared"
 PUBLIC_ADDRESS = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 CONNECTED_MESSAGE = "Registered tunnel connection"
 MOST_SECONDS_TO_START = 40.0
-# A new address takes a moment to become known. Asking too early can make this computer remember
-# that it doesn't exist, so the first check waits as well.
+# A new address can take minutes to exist (seen live, 2026-12-29: from 5 seconds to nearly 4
+# minutes). Opening it too early makes the network remember for a while that it doesn't, so Simone
+# first asks Cloudflare whether it does.
+CLOUDFLARE_ADDRESS_BOOK = "https://cloudflare-dns.com/dns-query"
 SECONDS_BETWEEN_CHECKS = 5.0
-MOST_SECONDS_UNTIL_THE_LINK_WORKS = 60.0
+MOST_SECONDS_UNTIL_THE_LINK_WORKS = 600.0
 CHECK_TIMEOUT_SECONDS = 10.0
 SECONDS_TO_STOP = 10.0
 SECONDS_TO_NOTICE_A_STOP = 0.05
@@ -248,10 +251,33 @@ def _wait_until_it_works(link: str) -> bool:
     give_up_at = time.monotonic() + MOST_SECONDS_UNTIL_THE_LINK_WORKS
     while time.monotonic() < give_up_at:
         time.sleep(SECONDS_BETWEEN_CHECKS)
-        if _link_works(link):
+        if _address_exists(link) and _link_works(link):
             return True
     logger.warning("the link to the full HD video never started working")
     return False
+
+
+class _AddressBookAnswer(BaseModel):
+    """Cloudflare's answer about one name. No addresses means the name doesn't exist yet."""
+
+    addresses: list[object] = Field(default_factory=list, alias="Answer")
+
+
+def _address_exists(link: str) -> bool:
+    """Ask Cloudflare about the link's name, never its secret path. True when there is no clear
+    answer (a network may block the question): then trying the link is the only way to know."""
+    try:
+        response = httpx2.get(
+            CLOUDFLARE_ADDRESS_BOOK,
+            params={"name": httpx2.URL(link).host, "type": "A"},
+            headers={"Accept": "application/dns-json"},
+            timeout=CHECK_TIMEOUT_SECONDS,
+        )
+        if response.status_code != 200:
+            return True
+        return bool(_AddressBookAnswer.model_validate_json(response.content).addresses)
+    except (httpx2.HTTPError, ValidationError):
+        return True
 
 
 def _link_works(link: str) -> bool:

@@ -110,6 +110,7 @@ def test_the_public_link_is_cloudflares_address_with_the_secret_path(
         links_checked.append(link)
         return True
 
+    monkeypatch.setattr(temporary_video_link, "_address_exists", lambda link: True)
     monkeypatch.setattr(temporary_video_link, "_link_works", works)
     monkeypatch.setattr(temporary_video_link, "SECONDS_BETWEEN_CHECKS", 0.05)
 
@@ -139,11 +140,66 @@ def test_a_link_that_never_works_is_not_given(
     video_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install_made_up_cloudflared(tmp_path, monkeypatch, ANNOUNCES_A_LINK)
+    monkeypatch.setattr(temporary_video_link, "_address_exists", lambda link: True)
     monkeypatch.setattr(temporary_video_link, "_link_works", lambda link: False)
     monkeypatch.setattr(temporary_video_link, "SECONDS_BETWEEN_CHECKS", 0.05)
     monkeypatch.setattr(temporary_video_link, "MOST_SECONDS_UNTIL_THE_LINK_WORKS", 0.2)
     with open_public_link(video_path) as link:
         assert link is None
+
+
+def test_the_link_is_not_opened_before_its_address_exists(
+    video_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opening it too early makes the network remember that it doesn't exist."""
+    install_made_up_cloudflared(tmp_path, monkeypatch, ANNOUNCES_A_LINK)
+    steps: list[str] = []
+
+    def exists_the_third_time(link: str) -> bool:
+        steps.append("asked whether it exists")
+        return len(steps) == 3
+
+    def works(link: str) -> bool:
+        steps.append("opened it")
+        return True
+
+    monkeypatch.setattr(temporary_video_link, "_address_exists", exists_the_third_time)
+    monkeypatch.setattr(temporary_video_link, "_link_works", works)
+    monkeypatch.setattr(temporary_video_link, "SECONDS_BETWEEN_CHECKS", 0.05)
+
+    with open_public_link(video_path) as link:
+        assert link is not None
+    assert steps == ["asked whether it exists"] * 3 + ["opened it"]
+
+
+LINK = "https://made-up-words.trycloudflare.com/secret.mp4"
+
+
+@pytest.mark.parametrize(
+    ("answer", "exists"),
+    [
+        (httpx2.Response(200, json={"Status": 0, "Answer": [{"data": "104.16.230.132"}]}), True),
+        (httpx2.Response(200, json={"Status": 3}), False),
+        # Without a clear answer, Simone just tries the link.
+        (httpx2.Response(503, text="busy"), True),
+        (httpx2.Response(200, text="not an answer"), True),
+        (httpx2.ConnectError("blocked on this network"), True),
+    ],
+)
+def test_cloudflare_says_whether_the_address_exists_and_never_sees_the_secret_path(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx2.Response | httpx2.ConnectError, exists: bool
+) -> None:
+    names_asked_for: list[str] = []
+
+    def ask(address: str, *, params: dict[str, str], **_: object) -> httpx2.Response:
+        names_asked_for.append(params["name"])
+        if isinstance(answer, httpx2.ConnectError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(httpx2, "get", ask)
+    assert temporary_video_link._address_exists(LINK) is exists
+    assert names_asked_for == ["made-up-words.trycloudflare.com"]
 
 
 def test_without_cloudflared_there_is_no_link(

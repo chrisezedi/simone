@@ -16,6 +16,8 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && apt-get update \
     && apt-get install --yes --no-install-recommends chromium ffmpeg \
     && rm -rf /var/lib/apt/lists/*
+# Posting to Instagram: cloudflared opens the temporary link Instagram downloads the video from.
+COPY --from=cloudflare/cloudflared:2026.12.2 /usr/local/bin/cloudflared /usr/local/bin/
 ENV HYPERFRAMES_BROWSER_PATH=/usr/bin/chromium HYPERFRAMES_NO_TELEMETRY=1
 
 # An ordinary user, who can only write to its own home and /data (finished videos and working
