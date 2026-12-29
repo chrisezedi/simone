@@ -190,6 +190,21 @@ class TestTheTimingStep:
         assert timings.rough_reason == "the voice couldn't be transcribed"
         assert saved_word_alignment(folder) is None  # so there are no captions
 
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (MediaCallError("credits", "status 402", 402), "OpenRouter is out of credits"),
+            (MediaCallError("auth", "status 401", 401), "OpenRouter refused the key"),
+        ],
+    )
+    def test_a_problem_only_the_owner_can_fix_is_named(
+        self, tmp_path: Path, error: MediaCallError, reason: str
+    ) -> None:
+        folder = voiced_folder(tmp_path)
+        transcriber = FakeTranscriber(error=error)
+        timings = time_the_frames(VOICEOVERS, 4.0, folder, transcriber=transcriber, trace=NOOP)
+        assert timings.rough_reason == reason
+
     def test_any_unexpected_error_also_falls_back(self, tmp_path: Path) -> None:
         folder = voiced_folder(tmp_path)
         transcriber = FakeTranscriber(error=RuntimeError("boom"))

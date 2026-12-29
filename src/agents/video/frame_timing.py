@@ -18,10 +18,12 @@ twice; ``timing.json`` is what the step's "already done" check reads.
 
 import logging
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
+from agents.video.openrouter_media_client import MediaCallError
 from agents.video.video_working_folder import VideoWorkingFolder, save_text_in_one_piece
 from agents.video.voice_transcript import VoiceTranscript
 from agents.video.word_timing import (
@@ -31,6 +33,7 @@ from agents.video.word_timing import (
     script_words_of,
 )
 from core.config import VIDEO_TRANSCRIPTION_MODEL
+from core.llm.errors import ErrorKind
 from core.tracing import RunSpan
 
 logger = logging.getLogger(__name__)
@@ -41,6 +44,11 @@ MIN_FRAME_SECONDS = 0.3  # a frame shorter than this means the word times are wr
 MIN_MATCHED_SHARE = 0.7  # ADR 0037: fewer words heard as written than this, and it's rough
 TIMED_ROUGHLY_NOTE = "Frames timed roughly"
 COULDNT_TRANSCRIBE = "the voice couldn't be transcribed"
+# Problems with the OpenRouter account, which trying again can't fix, are named.
+_REASON_BY_ACCOUNT_PROBLEM: dict[ErrorKind, str] = {
+    "credits": "OpenRouter is out of credits",
+    "auth": "OpenRouter refused the key",
+}
 FRAMES_DIDNT_FIT = "the words' times didn't give every frame time to be seen"
 
 TimingMethod = Literal["share_of_characters", "word_timings"]
@@ -215,8 +223,8 @@ def time_the_frames(
     the timings. Never raises for a transcription problem: timing never fails the video."""
     folder.word_timings_path.unlink(missing_ok=True)  # only an exact timing leaves these
     transcript = _saved_transcript(folder) or _transcribe(folder, voice_seconds, transcriber, trace)
-    if transcript is None:
-        return time_and_save_frames(voiceovers, voice_seconds, folder, COULDNT_TRANSCRIBE)
+    if isinstance(transcript, _NotTranscribed):
+        return time_and_save_frames(voiceovers, voice_seconds, folder, transcript.reason)
     alignment = align_script_with_transcript(script_words_of(voiceovers), transcript.words)
     if alignment.matched_share < MIN_MATCHED_SHARE:
         reason = f"only {alignment.matched_share:.0%} of the words were heard as written"
@@ -227,6 +235,19 @@ def time_the_frames(
     save_text_in_one_piece(folder.word_timings_path, alignment.model_dump_json(indent=2))
     save_text_in_one_piece(folder.timing_path, timings.model_dump_json(indent=2))
     return timings
+
+
+@dataclass(frozen=True)
+class _NotTranscribed:
+    """The voice couldn't be transcribed, and why, in plain words."""
+
+    reason: str
+
+
+def _reason_not_transcribed(error: Exception) -> str:
+    if isinstance(error, MediaCallError):
+        return _REASON_BY_ACCOUNT_PROBLEM.get(error.kind, COULDNT_TRANSCRIBE)
+    return COULDNT_TRANSCRIBE
 
 
 def _saved_transcript(folder: VideoWorkingFolder) -> VoiceTranscript | None:
@@ -241,9 +262,9 @@ def _transcribe(
     voice_seconds: float,
     transcriber: VoiceTranscriber,
     trace: RunSpan,
-) -> VoiceTranscript | None:
-    """Transcribe the voice inside its own trace stage, and save what was heard. ``None`` on
-    any failure: the caller falls back to rough timing."""
+) -> VoiceTranscript | _NotTranscribed:
+    """Transcribe the voice inside its own trace stage, and save what was heard. Any failure
+    gives its reason instead: the caller falls back to rough timing."""
     with trace.stage(
         "transcribe_voice",
         "span",
@@ -259,7 +280,7 @@ def _transcribe(
         except Exception as error:  # timing never fails the video (ADR 0037, amended)
             logger.warning("transcribing the voice failed, timing roughly: %s", error)
             span.mark_error(f"{type(error).__name__}: {str(error)[:200]}")
-            return None
+            return _NotTranscribed(_reason_not_transcribed(error))
         span.set_output({"words_heard": len(transcript.words), "cost_usd": transcript.cost_usd})
     save_text_in_one_piece(folder.transcript_path, transcript.model_dump_json(indent=2))
     return transcript
