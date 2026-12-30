@@ -3,6 +3,8 @@
 Simone takes a topic, researches it, writes a script and can turn it into a short video. Every fact
 carries an exact quote that code has checked against its source page.
 
+**See videos Simone has made:** [@subspace_daily on Instagram](https://www.instagram.com/subspace_daily)
+
 ## Start it
 
 You need [Docker](https://docs.docker.com/get-started/get-docker/) and two keys:
