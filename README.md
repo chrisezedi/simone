@@ -70,9 +70,3 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy
 ```
-
-## Licence
-
-Simone is free for anyone to use, under the [MIT licence](LICENSE). The fonts in
-`src/agents/video/cards/fonts/` have their own open licence, kept beside them, and the sounds in
-`src/agents/video/cards/sounds/` are public domain.

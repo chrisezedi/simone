@@ -1,7 +1,7 @@
 # `docker compose up` starts all of Simone: the database, the server and the board.
-# `docker compose up -d postgres` starts only the database, for running Simone without Docker.
-# Use one way or the other, never both: they share the database, and a server that starts marks
-# the other one's unfinished work as stopped.
+# `docker compose up -d postgres` starts only the database, for running the tests.
+# Never run two servers on one database: a server that starts marks the other one's unfinished
+# work as stopped.
 #
 # SAFETY: every published port must start with 127.0.0.1, so only this computer can reach it.
 # Simone has no login: without 127.0.0.1, anyone on the same network could spend your credits
@@ -37,14 +37,14 @@ services:
       postgres:
         condition: service_healthy
     env_file: .env
-    # These win over .env, whose addresses are for running Simone without Docker.
+    # These win over .env, whose addresses are for commands run outside Docker, such as the tests.
     environment:
       DATABASE_URL: postgresql://simone:simone@postgres:5432/simone
       # A container is like a small separate computer. 127.0.0.1 in here would mean only the
       # container itself, so Docker couldn't pass requests in. 0.0.0.0 lets it. Who can reach
       # Simone from outside is decided by `ports` below: only this computer.
       SIMONE_HOST: 0.0.0.0
-      # Drawing a video is about six times slower here than on a Mac without Docker: allow 45 minutes.
+      # Drawing a video is slow inside a container: allow 45 minutes.
       SIMONE_RENDER_TIME_LIMIT_SECONDS: ${SIMONE_RENDER_TIME_LIMIT_SECONDS:-2700}
       SIMONE_PORT: ${SIMONE_PORT:-8000}
       SIMONE_CORS_ORIGINS: http://localhost:${SIMONE_BOARD_PORT:-5173},http://127.0.0.1:${SIMONE_BOARD_PORT:-5173}
